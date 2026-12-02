@@ -134,3 +134,53 @@ pub fn visible_workspace_has_windows(tree: &Value, visible: &[String]) -> bool {
         })
         .any(has_window)
 }
+
+/// A window (leaf container) as shown in the bar's taskbar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinInfo {
+    pub id: i64,
+    pub class: String,
+    pub title: String,
+    pub focused: bool,
+    pub urgent: bool,
+}
+
+/// Windows (tiled + floating) on the workspace called `ws`, in tree order.
+pub fn windows_on_workspace(tree: &Value, ws: &str) -> Vec<WinInfo> {
+    fn find<'a>(n: &'a Value, ws: &str) -> Option<&'a Value> {
+        if n.get("type").and_then(Value::as_str) == Some("workspace") && n.get("name").and_then(Value::as_str) == Some(ws) {
+            return Some(n);
+        }
+        for key in ["nodes", "floating_nodes"] {
+            for c in n.get(key).and_then(Value::as_array).into_iter().flatten() {
+                if let Some(f) = find(c, ws) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+    fn collect(n: &Value, out: &mut Vec<WinInfo>) {
+        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) {
+            let props = n.get("window_properties");
+            let get = |k: &str| props.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
+            out.push(WinInfo {
+                id: n.get("id").and_then(Value::as_i64).unwrap_or(0),
+                class: get("class"),
+                title: n.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                focused: n.get("focused").and_then(Value::as_bool).unwrap_or(false),
+                urgent: n.get("urgent").and_then(Value::as_bool).unwrap_or(false),
+            });
+        }
+        for key in ["nodes", "floating_nodes"] {
+            for c in n.get(key).and_then(Value::as_array).into_iter().flatten() {
+                collect(c, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    if let Some(w) = find(tree, ws) {
+        collect(w, &mut out);
+    }
+    out
+}

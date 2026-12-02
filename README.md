@@ -3,7 +3,11 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. The colours are Catppuccin
 Mocha with the backgrounds 30% darker.
 
-![desktop](docs/desktop.png)
+![bar](docs/bar.png)
+
+| Dashboard + clock panel | Notifications |
+|---|---|
+| ![panels](docs/panels.png) | ![notifications](docs/notifications.png) |
 
 | Dusk Settings | Lock screen |
 |---|---|
@@ -18,8 +22,9 @@ Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt, and no 
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | 22 px top bar: workspaces, clock, CPU/RAM, Bluetooth, volume, Wi-Fi, battery, power |
-| `dusk-pick` | Popup pickers: apps, Wi-Fi (with password prompt), Bluetooth, audio, power, calendar |
+| `dusk-bar` | Top bar of rounded "islands": logo, workspaces, window icons, volume, Wi-Fi, Bluetooth, battery, clock, power |
+| `dusk-pick` | Popups: **dashboard** (profile, power, app buttons, quick toggles, folders, meters), **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power |
+| `dusk-notify` | Notification popups (the standard D-Bus notification service), Do-Not-Disturb aware |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
 | `dusk-greet` | Login screen for greetd, drawn on the text console |
 | `dusk-lock` | Lock screen: clock, avatar, quiet password dots (no ring); checks your password through PAM |
@@ -63,11 +68,13 @@ Ctrl+S). Your config is saved, the i3 and kitty configs are regenerated, and the
 reloads in place.
 
 - **Appearance:** accent colour (14 Mocha colours), background darkness, gaps, borders,
-  and a live preview.
+  rounded corners, and a live preview.
 - **Top bar:** position, height, clock format, refresh interval, and which modules show, in what order.
 - **Wallpaper:** pick a GIF/PNG/JPG with the built-in browser, fill or fit, frame-rate cap, pause rules.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, preview button.
 - **Keyboard & apps:** modifier key, terminal, font and size, and a shortcut cheat sheet.
+- **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
+  Do-Not-Disturb, and a test button.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
 
@@ -80,7 +87,8 @@ reloads in place.
 | `mod+Shift+n` | Wi-Fi picker |
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
-| `mod+c` | calendar (Enter copies the date) |
+| `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
+| `` mod+` `` | dashboard |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
 | `mod+Shift+x` | lock the screen |
 | `mod+comma` | Dusk Settings |
@@ -89,7 +97,8 @@ reloads in place.
 | `mod+1…0` | workspaces |
 | `mod+r` | resize mode |
 
-Bar: click the clock, Wi-Fi, Bluetooth, volume or power module to open its picker.
+Bar: click the logo for the dashboard and the clock for the clock panel. Click Wi-Fi, Bluetooth,
+volume or power to open its picker, and click a window icon to focus it (middle-click closes it).
 Scroll on volume to change it, right-click to mute, scroll on workspaces to switch.
 
 ## Config
@@ -105,8 +114,18 @@ terminal = "kitty"
 
 [i3]
 modkey = "auto"      # auto | super | alt
-gaps = 5
+gaps = 6
 border = 2
+rounded = true       # picom, xrender backend, no shadows/blur
+radius = 10
+
+[panels]
+weather_location = ""   # "" = from your IP
+units = "c"
+notifications = true
+notify_timeout = 6
+apps = [["\U000F0239", "firefox"], ["\U000F018D", "kitty"]]   # dashboard buttons: [icon, command]
+folders = ["Downloads", "Documents", "Pictures", "Videos", "Projects", ""]
 
 [lock]
 style = "dusk"       # dusk | i3lock
@@ -116,7 +135,8 @@ show_wallpaper = true
 [bar]
 height = 22
 position = "top"
-right = ["cpu", "mem", "bluetooth", "volume", "wifi", "battery", "power"]
+right = ["volume", "wifi", "bluetooth", "battery", "clock", "power"]   # also: cpu, mem
+window_icons = true
 
 [wallpaper]
 path = "~/Pictures/night.gif"
@@ -129,8 +149,13 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 
 ## Why it's low power
 
-- **No compositor and no GPU rendering.** The bar and pickers draw with cairo on the CPU,
-  and only when a value changes.
+- **No GPU rendering.** The bar and pickers draw with cairo on the CPU, and only when a value
+  changes. Rounded corners use picom with its cheapest settings (CPU backend, damage-only
+  repaints, no shadows/fading/blur), and fullscreen apps bypass it. Turn rounded corners off in
+  Settings for zero compositor cost.
+- **Panels only tick while open.** The clock panel updates every second and the dashboard
+  meters every 2 s, only while they're on screen. Weather is fetched from wttr.in when you open
+  the clock panel, cached for 30 minutes.
 - **No busy loops.** The clock wakes once a minute. Workspaces come from i3 events and
   volume from PipeWire events. CPU/RAM are read every 5 s, Wi-Fi/battery every 20 s.
   When idle, `dusk-bar` uses about 15 MB of RAM and almost no CPU (it measured 0 CPU ticks
@@ -161,9 +186,10 @@ crates/bar     dusk-bar
 crates/pick    dusk-pick (list UI + sources + calendar)
 crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
+crates/notify  dusk-notify (D-Bus notification server + popups)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding)
 crates/setup   dusk (Settings GUI + installer)
-templates/     i3, kitty, xinitrc, greetd, dusk.toml — rendered with the palette
+templates/     i3, kitty, picom, xinitrc, greetd — rendered with your settings
 ```
 
 To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).

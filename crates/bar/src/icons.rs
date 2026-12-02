@@ -1,6 +1,5 @@
 //! Nerd Font (v3) glyphs. Needs `ttf-jetbrains-mono-nerd` (or any Nerd Font).
 
-pub const CLOCK: &str = "\u{f0150}";
 pub const CPU: &str = "\u{f4bc}";
 pub const MEM: &str = "\u{f035b}";
 pub const ETHERNET: &str = "\u{f0200}";
@@ -38,4 +37,45 @@ pub fn battery(p: u8, charging: bool) -> &'static str {
         "\u{f007f}", "\u{f0080}", "\u{f0081}", "\u{f0082}", "\u{f0079}",
     ];
     LEVELS[((p as usize).saturating_sub(1) / 10).min(9)]
+}
+
+pub const CALENDAR: &str = "\u{f00ed}";
+
+/// Icon + colour for a window class in the taskbar.
+pub fn app(class: &str, p: &dusk_core::Palette) -> (&'static str, dusk_core::Rgb) {
+    let c = class.to_lowercase();
+    let has = |k: &str| c.contains(k);
+    if has("firefox") || has("librewolf") || has("zen") {
+        ("\u{f0239}", p.peach)
+    } else if has("chrom") || has("brave") || has("vivaldi") {
+        ("\u{f02af}", p.blue)
+    } else if has("kitty") || has("alacritty") || has("term") || has("foot") || has("wezterm") {
+        ("\u{f018d}", p.green)
+    } else if has("code") || has("codium") {
+        ("\u{f0a1e}", p.sapphire)
+    } else if has("discord") || has("vesktop") || has("webcord") {
+        ("\u{f066f}", p.lavender)
+    } else if has("spotify") {
+        ("\u{f04c7}", p.green)
+    } else if has("thunar") || has("nautilus") || has("pcmanfm") || has("nemo") || has("dolphin") || has("files") {
+        ("\u{f024b}", p.yellow)
+    } else if has("telegram") {
+        ("\u{f0501}", p.sky)
+    } else if has("steam") {
+        ("\u{f04d3}", p.blue)
+    } else if has("obs") {
+        ("\u{f044b}", p.red)
+    } else if has("gimp") || has("inkscape") || has("krita") {
+        ("\u{f03d8}", p.pink)
+    } else if has("mpv") || has("vlc") || has("celluloid") {
+        ("\u{f040a}", p.peach)
+    } else if has("libreoffice") || has("soffice") {
+        ("\u{f0219}", p.blue)
+    } else if has("dusk") {
+        ("\u{f0493}", p.accent)
+    } else if has("obsidian") || has("notes") {
+        ("\u{f082e}", p.mauve)
+    } else {
+        ("\u{f08c6}", p.subtext0)
+    }
 }

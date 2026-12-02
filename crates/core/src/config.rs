@@ -17,6 +17,47 @@ pub struct Config {
     pub bar: BarConfig,
     pub wallpaper: WallConfig,
     pub lock: LockConfig,
+    pub panels: PanelsConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelsConfig {
+    /// City for the weather card ("" = guess from your IP).
+    pub weather_location: String,
+    /// "c" or "f"
+    pub units: String,
+    /// Run dusk-notify (notification popups).
+    pub notifications: bool,
+    /// Seconds a normal notification stays up.
+    pub notify_timeout: u32,
+    /// Dashboard app buttons: [icon, command].
+    pub apps: Vec<[String; 2]>,
+    /// Dashboard folder shortcuts (relative to home).
+    pub folders: Vec<String>,
+}
+
+impl Default for PanelsConfig {
+    fn default() -> Self {
+        let a = |i: &str, c: &str| [i.to_string(), c.to_string()];
+        PanelsConfig {
+            weather_location: String::new(),
+            units: "c".into(),
+            notifications: true,
+            notify_timeout: 6,
+            apps: vec![
+                a("\u{f0239}", "firefox"),
+                a("\u{f018d}", "kitty"),
+                a("\u{f024b}", "thunar"),
+                a("\u{f0a1e}", "code"),
+                a("\u{f0349}", "dusk-pick apps"),
+                a("\u{f0493}", "dusk"),
+                a("\u{f04c7}", "spotify"),
+                a("\u{f066f}", "discord"),
+            ],
+            folders: ["Downloads", "Documents", "Pictures", "Videos", "Projects", ""].map(String::from).to_vec(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,6 +67,9 @@ pub struct I3Config {
     pub modkey: String,
     pub gaps: u16,
     pub border: u16,
+    /// Round window corners (runs picom, the lightweight compositor).
+    pub rounded: bool,
+    pub radius: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -41,7 +85,7 @@ pub struct LockConfig {
 
 impl Default for I3Config {
     fn default() -> Self {
-        I3Config { modkey: "auto".into(), gaps: 5, border: 2 }
+        I3Config { modkey: "auto".into(), gaps: 6, border: 2, rounded: true, radius: 10 }
     }
 }
 
@@ -65,6 +109,10 @@ pub struct BarConfig {
     pub slow_interval: u64,
     /// strftime format for the clock.
     pub clock_format: String,
+    /// Icons of the windows on the current workspace, in the middle of the bar.
+    pub window_icons: bool,
+    /// Glyph on the leftmost pill (opens the dashboard).
+    pub logo: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,6 +143,7 @@ impl Default for Config {
             bar: BarConfig::default(),
             wallpaper: WallConfig::default(),
             lock: LockConfig::default(),
+            panels: PanelsConfig::default(),
         }
     }
 }
@@ -102,14 +151,16 @@ impl Default for Config {
 impl Default for BarConfig {
     fn default() -> Self {
         BarConfig {
-            height: 22,
+            height: 28,
             position: "top".into(),
-            right: ["cpu", "mem", "bluetooth", "volume", "wifi", "battery", "power"]
+            right: ["volume", "wifi", "bluetooth", "battery", "clock", "power"]
                 .map(String::from)
                 .to_vec(),
             sys_interval: 5,
             slow_interval: 20,
             clock_format: "%a %d %b  %H:%M".into(),
+            window_icons: true,
+            logo: "\u{f303}".into(),
         }
     }
 }
@@ -141,8 +192,16 @@ impl Config {
     pub fn load_from(p: impl AsRef<std::path::Path>) -> Config {
         let p = p.as_ref();
         match std::fs::read_to_string(p) {
-            Ok(s) => match toml::from_str(&s) {
-                Ok(c) => c,
+            Ok(s) => match toml::from_str::<Config>(&s) {
+                Ok(mut c) => {
+                    // Configs from before the island bar: the clock was fixed in the centre,
+                    // now it's a module — add it so it doesn't disappear.
+                    if !s.contains("window_icons") && !c.bar.right.iter().any(|m| m == "clock") {
+                        let at = c.bar.right.iter().position(|m| m == "power").unwrap_or(c.bar.right.len());
+                        c.bar.right.insert(at, "clock".into());
+                    }
+                    c
+                }
                 Err(e) => {
                     eprintln!("dusk: {} is invalid, using defaults: {e}", p.display());
                     Config::default()

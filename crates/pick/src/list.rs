@@ -433,11 +433,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
     let (w, h) = (ui.w as f64, ui.h as f64);
     {
         let cr = cairo::Context::new(&surf)?;
-        x::set(&cr, p.surface1);
-        cr.paint()?;
-        x::set(&cr, p.base);
-        cr.rectangle(1.0, 1.0, w - 2.0, h - 2.0);
-        cr.fill()?;
+        x::panel_bg(&cr, w, h, p.base, p.surface1);
 
         // header
         let hy = PAD + HEAD / 2.0;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup", "crates/lock"]
+members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup", "crates/lock", "crates/notify"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,8 +10,8 @@ repository = "https://github.com/YOUR_NAME/dusk"
 
 [workspace.dependencies]
 dusk-core = { path = "crates/core" }
-x11rb = { version = "0.14", features = ["randr", "render"] }
-cairo-rs = "0.22"
+x11rb = { version = "0.14", features = ["randr", "render", "shape"] }
+cairo-rs = { version = "0.22", features = ["png"] }
 pango = "0.22"
 pangocairo = "0.22"
 serde = { version = "1", features = ["derive"] }

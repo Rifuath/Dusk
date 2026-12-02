@@ -30,19 +30,22 @@ enum Page {
     Wallpaper,
     Lock,
     Keyboard,
+    Panels,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 6] = [
+const PAGES: [(Page, &str, &str); 7] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
+    (Page::Panels, "\u{f009a}", "Panels & alerts"),
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 7] = [
+const MODULES: [(&str, &str); 8] = [
+    ("clock", "Clock & date"),
     ("cpu", "CPU usage"),
     ("mem", "Memory"),
     ("bluetooth", "Bluetooth"),
@@ -275,6 +278,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
                 Page::Wallpaper => page_wallpaper(&mut ui, app, area),
                 Page::Lock => page_lock(&mut ui, app, area),
                 Page::Keyboard => page_keyboard(&mut ui, app, area),
+                Page::Panels => page_panels(&mut ui, app, area),
                 Page::System => page_system(&mut ui, app, area, tx),
             }
             footer(&mut ui, app, fw, fh);
@@ -443,6 +447,14 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("border", right(area), cy, &mut b, 0.0, 6.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.i3.border = b as u16;
     }
+    let cy = row(ui, area, &mut y, "Rounded corners", "Runs picom in its cheapest mode (no blur/shadows)");
+    if app.cfg.i3.rounded {
+        let mut r = app.cfg.i3.radius as f64;
+        if ui.stepper("radius", right(area) - 52.0, cy, &mut r, 2.0, 20.0, 1.0, &|v| format!("{v} px")) {
+            app.cfg.i3.radius = r as u16;
+        }
+    }
+    ui.toggle("rounded", right(area), cy, &mut app.cfg.i3.rounded);
 }
 
 /// Miniature desktop drawn with the current settings.
@@ -497,11 +509,8 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
     }
     let cy = row(ui, area, &mut y, "Clock format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
     ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%H:%M", false);
-    let cy = row(ui, area, &mut y, "CPU / memory refresh", "Longer = less power");
-    let mut si = app.cfg.bar.sys_interval as f64;
-    if ui.stepper("sysint", right(area), cy, &mut si, 1.0, 60.0, 1.0, &|v| format!("{v} s")) {
-        app.cfg.bar.sys_interval = si as u64;
-    }
+    let cy = row(ui, area, &mut y, "Window icons", "Apps on this workspace, in the middle of the bar");
+    ui.toggle("winicons", right(area), cy, &mut app.cfg.bar.window_icons);
 
     y += 10.0;
     section(ui, area, &mut y, "Modules on the right (top = leftmost)");
@@ -685,7 +694,8 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     let keys = [
         ("mod+Enter", "terminal"),
         ("mod+d", "apps"),
-        ("mod+c", "calendar"),
+        ("mod+c", "clock & calendar"),
+        ("mod+`", "dashboard"),
         ("mod+Shift+n", "Wi-Fi"),
         ("mod+Shift+b", "Bluetooth"),
         ("mod+Shift+a", "audio"),
@@ -693,6 +703,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Shift+x", "lock"),
         ("mod+comma", "these settings"),
         ("mod+q", "close window"),
+        ("mod+r", "resize mode"),
     ];
     let colw = area.w / 2.0;
     for (i, (k, d)) in keys.iter().enumerate() {
@@ -702,6 +713,41 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
     }
+}
+
+fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Panels & alerts", "Dashboard (click the logo), clock panel (click the clock), notifications");
+    section(ui, area, &mut y, "Weather (clock panel)");
+    let cy = row(ui, area, &mut y, "Location", "City name; empty = guess from your connection");
+    ui.text_input("wloc", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
+    let cy = row(ui, area, &mut y, "Units", "");
+    ui.segmented("units", right(area), cy, &mut app.cfg.panels.units, &[("c", "°C"), ("f", "°F")]);
+    y += 8.0;
+    section(ui, area, &mut y, "Notifications");
+    let cy = row(ui, area, &mut y, "Show notifications", "dusk-notify popups under the bar");
+    ui.toggle("notif", right(area), cy, &mut app.cfg.panels.notifications);
+    let cy = row(ui, area, &mut y, "Stay on screen", "Critical ones stay until clicked");
+    let mut t = app.cfg.panels.notify_timeout as f64;
+    if ui.stepper("ntime", right(area), cy, &mut t, 2.0, 30.0, 1.0, &|v| format!("{v} s")) {
+        app.cfg.panels.notify_timeout = t as u32;
+    }
+    let cy = row(ui, area, &mut y, "Do not disturb", "Same as the bell in the dashboard");
+    let dnd = dusk_core::config::home().join(".cache/dusk/dnd");
+    let mut on = dnd.exists();
+    if ui.toggle("dnd", right(area), cy, &mut on) {
+        if on {
+            let _ = std::fs::create_dir_all(dnd.parent().unwrap());
+            let _ = std::fs::write(&dnd, "");
+        } else {
+            let _ = std::fs::remove_file(&dnd);
+        }
+        ui.changed = false; // not a config change
+    }
+    y += 14.0;
+    if ui.button("testnote", R::new(area.x, y, 170.0, 32.0), "Send a test", false) {
+        dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
+    }
+    ui.f.small.draw_clipped(ui.cr, "Dashboard buttons & folders: edit [panels] in config.toml", area.x + 184.0, y + 16.0, area.w - 184.0, ui.p.overlay1);
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

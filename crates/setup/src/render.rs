@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub const T_I3: &str = include_str!("../../../templates/i3.conf");
 pub const T_KITTY: &str = include_str!("../../../templates/kitty.conf");
 pub const T_XINITRC: &str = include_str!("../../../templates/xinitrc");
+pub const T_PICOM: &str = include_str!("../../../templates/picom.conf");
 pub const T_GREETD: &str = include_str!("../../../templates/greetd.toml");
 pub const PAM_LOCK: &str = "#%PAM-1.0\n# dusk-lock: unlock with your normal login password\nauth include system-auth\n";
 
@@ -50,7 +51,17 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{idle_secs}}", &idle.to_string())
         .replace("{{dpms_secs}}", &dpms.to_string())
         .replace("{{lock_cmd}}", &lock_cmd(cfg))
-        .replace("{{vm_lines}}", vm);
+        .replace("{{vm_lines}}", vm)
+        .replace("{{radius}}", &cfg.i3.radius.to_string())
+        .replace(
+            "{{picom_line}}",
+            if cfg.i3.rounded {
+                "exec_always --no-startup-id sh -c 'pkill -x picom; sleep 0.2; exec picom --config ~/.config/picom/picom.conf'"
+            } else {
+                "exec_always --no-startup-id pkill -x picom"
+            },
+        )
+        .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
     cfg.palette().render(&out)
 }
 
@@ -60,6 +71,7 @@ pub fn user_files(cfg: &Config, hw: &Hw) -> Vec<(PathBuf, String)> {
     vec![
         (c.join("i3/config"), render(T_I3, cfg, hw)),
         (c.join("kitty/kitty.conf"), render(T_KITTY, cfg, hw)),
+        (c.join("picom/picom.conf"), render(T_PICOM, cfg, hw)),
         (home().join(".xinitrc"), T_XINITRC.to_string()),
     ]
 }

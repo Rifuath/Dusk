@@ -16,7 +16,7 @@ const CW: f64 = 32.0;
 const CH: f64 = 26.0;
 const FOOT: f64 = 24.0;
 
-fn add_months(d: NaiveDate, m: i32) -> NaiveDate {
+pub(crate) fn add_months(d: NaiveDate, m: i32) -> NaiveDate {
     let total = d.year() * 12 + d.month0() as i32 + m;
     let (y, mo) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
     let mut day = d.day();
@@ -28,7 +28,7 @@ fn add_months(d: NaiveDate, m: i32) -> NaiveDate {
     }
 }
 
-fn grid_start(d: NaiveDate) -> NaiveDate {
+pub(crate) fn grid_start(d: NaiveDate) -> NaiveDate {
     let first = d.with_day(1).unwrap();
     first - Duration::days(first.weekday().num_days_from_monday() as i64)
 }
@@ -52,11 +52,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         {
             let cr = cairo::Context::new(&surf)?;
             let (fw, fh) = (w as f64, h as f64);
-            x::set(&cr, p.surface1);
-            cr.paint()?;
-            x::set(&cr, p.base);
-            cr.rectangle(1.0, 1.0, fw - 2.0, fh - 2.0);
-            cr.fill()?;
+            x::panel_bg(&cr, fw, fh, p.base, p.surface1);
 
             let hy = PAD + HEAD / 2.0;
             let title = sel.format("%B %Y").to_string();

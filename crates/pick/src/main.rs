@@ -7,6 +7,7 @@
 
 mod calendar;
 mod list;
+mod panels;
 mod sources;
 
 use dusk_core::x::{Rect, Res, Xc};
@@ -34,7 +35,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar> [--x N] [--y N] [--up]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|dashboard> [--x N] [--y N] [--up]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -56,6 +57,8 @@ fn run(args: Args) -> Res<()> {
     let xc = Xc::connect()?;
     match args.kind.as_str() {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
+        "clock" => panels::run(xc, &cfg, &args, panels::Which::Clock),
+        "dashboard" | "dash" => panels::run(xc, &cfg, &args, panels::Which::Dashboard),
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "wifi" => list::run(xc, &cfg, &args, sources::Kind::Wifi),
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),
@@ -76,8 +79,8 @@ pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
     if args.up {
         y -= h as i32;
     }
-    let min_x = mon.x as i32 + 4;
-    let max_x = mon.x as i32 + mon.w as i32 - w as i32 - 4;
+    let min_x = mon.x as i32 + 6;
+    let max_x = mon.x as i32 + mon.w as i32 - w as i32 - 6;
     let x = (cx - w as i32 / 2).clamp(min_x, max_x.max(min_x));
     Rect { x: x as i16, y: y as i16, w, h }
 }

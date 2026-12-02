@@ -1,13 +1,15 @@
-//! dusk-bar — a compact top bar for i3.
+//! dusk-bar — a compact top bar for i3, drawn as rounded "islands".
+//!
+//!   [ logo ] [ 1 2 3 ]        [ window icons ]        [ vol ] [ wifi ] [ bt ] [ bat ] [ clock ] [ ⏻ ]
 //!
 //! Power notes: nothing polls faster than once every few seconds. The clock wakes once a
-//! minute, workspaces and volume are pushed by i3 / PipeWire events, and the bar is only
-//! repainted when a value actually changes.
+//! minute (unless your format has seconds), workspaces/windows and volume are pushed by i3 /
+//! PipeWire events, and the bar is only repainted when a value actually changes.
 
 mod icons;
 
 use chrono::Local;
-use dusk_core::i3::{Workspace, I3};
+use dusk_core::i3::{self, WinInfo, Workspace, I3};
 use dusk_core::sys::{self, Battery, WifiStatus};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
@@ -22,7 +24,7 @@ use std::time::Duration;
 
 enum Msg {
     X(Event),
-    Workspaces(Vec<Workspace>),
+    Workspaces(Vec<Workspace>, Vec<WinInfo>),
     Mode(String),
     Clock(String),
     Sys(u8, u8),
@@ -34,7 +36,8 @@ enum Msg {
 #[derive(Clone)]
 enum Action {
     Workspace(String),
-    Spawn(String),
+    Window(i64),
+    Picker(&'static str),
     Volume,
 }
 
@@ -47,6 +50,7 @@ struct Hit {
 #[derive(Default)]
 struct State {
     ws: Vec<Workspace>,
+    wins: Vec<WinInfo>,
     mode: String,
     clock: String,
     cpu: u8,
@@ -113,14 +117,30 @@ fn run() -> Res<()> {
     let (tx, rx) = channel::<Msg>();
     let (poke_tx, poke_rx) = channel::<()>();
     spawn_x(xc.clone(), tx.clone());
-    spawn_i3(tx.clone());
+    spawn_i3(tx.clone(), cfg.bar.window_icons);
     spawn_clock(tx.clone(), cfg.bar.clock_format.clone());
-    spawn_sys(tx.clone(), cfg.bar.sys_interval.max(1));
+    if cfg.bar.right.iter().any(|m| m == "cpu" || m == "mem") {
+        spawn_sys(tx.clone(), cfg.bar.sys_interval.max(1));
+    }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2));
     spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
 
     let mut st = State::default();
-    let mut bar = Bar { xc: xc.clone(), win, gc, w: mon.w, h, pal, font: Font::new(&cfg.font), cfg, hits: vec![], mon_x: mon.x, bar_y: y };
+    let mut bar = Bar {
+        xc: xc.clone(),
+        win,
+        gc,
+        w: mon.w,
+        h,
+        bold: Font::new(&cfg.font).bold(),
+        icon: Font::new(&format!("{} {}", cfg.font_parts().0, cfg.font_parts().1 + 1.5)),
+        font: Font::new(&cfg.font),
+        pal,
+        cfg,
+        hits: vec![],
+        mon_x: mon.x,
+        bar_y: y,
+    };
     bar.draw(&st)?;
     loop {
         let Ok(msg) = rx.recv() else { break };
@@ -149,16 +169,15 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
             }
         }
         Msg::X(Event::ButtonPress(e)) => {
-            bar.click(e.event_x as f64, e.detail, st, poke);
+            bar.click(e.event_x as f64, e.detail, poke);
             false
         }
         Msg::X(_) => false,
         Msg::XGone => std::process::exit(0),
-        Msg::Workspaces(w) => replace(&mut st.ws, w),
+        Msg::Workspaces(w, wins) => replace(&mut st.ws, w) | replace(&mut st.wins, wins),
         Msg::Mode(m) => replace(&mut st.mode, m),
         Msg::Clock(c) => replace(&mut st.clock, c),
         Msg::Sys(c, m) => {
-            // Only repaint when the rounded value moves a little — saves wakeups of the X server.
             let changed = st.cpu.abs_diff(c) >= 2 || st.mem != m || (c == 0) != (st.cpu == 0);
             if changed {
                 st.cpu = c;
@@ -198,24 +217,47 @@ fn spawn_x(xc: Arc<Xc>, tx: Sender<Msg>) {
     });
 }
 
-fn spawn_i3(tx: Sender<Msg>) {
+fn snapshot(q: &mut I3, with_windows: bool) -> Option<Msg> {
+    let ws = q.workspaces().ok()?;
+    let wins = if with_windows {
+        let focused = ws.iter().find(|w| w.focused).map(|w| w.name.clone()).unwrap_or_default();
+        q.tree().map(|t| i3::windows_on_workspace(&t, &focused)).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    Some(Msg::Workspaces(ws, wins))
+}
+
+fn spawn_i3(tx: Sender<Msg>, with_windows: bool) {
     std::thread::spawn(move || loop {
         // Reconnect forever: i3 restarts (Mod+Shift+R) drop the socket.
         if let (Ok(mut q), Ok(mut ev)) = (I3::connect(), I3::connect()) {
-            if let Ok(w) = q.workspaces() {
-                let _ = tx.send(Msg::Workspaces(w));
+            if let Some(m) = snapshot(&mut q, with_windows) {
+                let _ = tx.send(m);
             }
-            if ev.subscribe(&["workspace", "mode", "output"]).unwrap_or(false) {
+            let mut events = vec!["workspace", "mode", "output"];
+            if with_windows {
+                events.push("window");
+            }
+            if ev.subscribe(&events).unwrap_or(false) {
                 while let Ok((kind, v)) = ev.recv() {
                     if kind & 0x8000_0000 == 0 {
                         continue;
                     }
-                    if kind & 0x7f == 2 {
-                        // mode event
-                        let m = v.get("change").and_then(|c| c.as_str()).unwrap_or("default");
-                        let _ = tx.send(Msg::Mode(if m == "default" { String::new() } else { m.to_string() }));
-                    } else if let Ok(w) = q.workspaces() {
-                        let _ = tx.send(Msg::Workspaces(w));
+                    let change = v.get("change").and_then(|c| c.as_str()).unwrap_or("");
+                    match kind & 0x7f {
+                        2 => {
+                            let _ = tx.send(Msg::Mode(if change == "default" { String::new() } else { change.to_string() }));
+                            continue;
+                        }
+                        // window: ignore title / mark noise
+                        3 if !matches!(change, "new" | "close" | "focus" | "move" | "floating" | "urgent") => continue,
+                        _ => {}
+                    }
+                    if let Some(m) = snapshot(&mut q, with_windows) {
+                        if tx.send(m).is_err() {
+                            return;
+                        }
                     }
                 }
             }
@@ -225,7 +267,7 @@ fn spawn_i3(tx: Sender<Msg>) {
 }
 
 fn spawn_clock(tx: Sender<Msg>, fmt: String) {
-    let has_secs = fmt.contains("%S") || fmt.contains("%T") || fmt.contains("%s");
+    let has_secs = fmt.contains("%S") || fmt.contains("%T") || fmt.contains("%s") || fmt.contains("%r");
     std::thread::spawn(move || loop {
         let now = Local::now();
         if tx.send(Msg::Clock(now.format(&fmt).to_string())).is_err() {
@@ -296,10 +338,8 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
         if let Ok(mut c) = child {
             if let Some(out) = c.stdout.take() {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if line.contains("sink") || line.contains("server") {
-                        if tx.send(Msg::Volume(sys::volume())).is_err() {
-                            return;
-                        }
+                    if (line.contains("sink") || line.contains("server")) && tx.send(Msg::Volume(sys::volume())).is_err() {
+                        return;
                     }
                 }
             }
@@ -323,82 +363,156 @@ struct Bar {
     h: u16,
     pal: Palette,
     font: Font,
+    bold: Font,
+    icon: Font,
     cfg: Config,
     hits: Vec<Hit>,
     mon_x: i16,
     bar_y: i16,
 }
 
+/// One item inside a pill: (icon, icon colour, text).
+type Seg = (String, Rgb, String);
+
 impl Bar {
+    fn pill_geom(&self) -> (f64, f64, f64) {
+        let h = self.h as f64;
+        let pad = (h * 0.16).round().max(3.0);
+        (pad, h - pad * 2.0, ((h - pad * 2.0) * 0.32).round())
+    }
+
+    /// Width of a pill holding `segs`.
+    fn pill_width(&self, cr: &cairo::Context, segs: &[Seg]) -> f64 {
+        let mut w = 0.0;
+        for (i, (ic, _, t)) in segs.iter().enumerate() {
+            if i > 0 {
+                w += 10.0;
+            }
+            if !ic.is_empty() {
+                w += self.icon.measure(cr, ic).0;
+            }
+            if !ic.is_empty() && !t.is_empty() {
+                w += 6.0;
+            }
+            if !t.is_empty() {
+                w += self.font.measure(cr, t).0;
+            }
+        }
+        w + 20.0
+    }
+
+    fn draw_pill(&self, cr: &cairo::Context, x: f64, segs: &[Seg], bg: Rgb) -> f64 {
+        let (pad, ph, r) = self.pill_geom();
+        let w = self.pill_width(cr, segs);
+        fill_rounded(cr, x, pad, w, ph, r, bg);
+        let cy = self.h as f64 / 2.0;
+        let mut cx = x + 10.0;
+        for (i, (ic, c, t)) in segs.iter().enumerate() {
+            if i > 0 {
+                cx += 10.0;
+            }
+            if !ic.is_empty() {
+                cx += self.icon.draw(cr, ic, cx, cy, *c);
+            }
+            if !ic.is_empty() && !t.is_empty() {
+                cx += 6.0;
+            }
+            if !t.is_empty() {
+                cx += self.font.draw(cr, t, cx, cy, self.pal.text);
+            }
+        }
+        w
+    }
+
     fn draw(&mut self, st: &State) -> Res<()> {
         let surf = x::new_surface(self.w, self.h);
         let p = self.pal.clone();
+        let pill_bg = p.base.mix(p.surface0, 0.55);
         let (w, h) = (self.w as f64, self.h as f64);
         let cy = h / 2.0;
+        let (pad, ph, r) = self.pill_geom();
+        let gap = 6.0;
         let mut hits = Vec::new();
         {
             let cr = cairo::Context::new(&surf)?;
             x::set(&cr, p.mantle);
             cr.paint()?;
-            // thin bottom/top hairline
-            x::set(&cr, p.crust);
-            let ly = if self.cfg.bar.position == "bottom" { 0.0 } else { h - 1.0 };
-            cr.rectangle(0.0, ly, w, 1.0);
-            cr.fill()?;
 
-            // ---- left: workspaces
-            let mut x = 4.0;
-            let pill_h = h - 6.0;
-            for ws in &st.ws {
-                let label = ws.name.as_str();
-                let (tw, _) = self.font.measure(&cr, label);
-                let pw = (tw + 12.0).max(pill_h + 4.0);
-                let (bg, fg) = if ws.urgent {
-                    (Some(p.red), p.crust)
-                } else if ws.focused {
-                    (Some(p.accent), p.crust)
-                } else if ws.visible {
-                    (Some(p.surface1), p.text)
-                } else {
-                    (None, p.overlay1)
-                };
-                if let Some(bg) = bg {
-                    fill_rounded(&cr, x, 3.0, pw, pill_h, 4.0, bg);
+            // ---- left: logo, workspaces, mode
+            let mut x = gap;
+            let logo: Vec<Seg> = vec![(self.cfg.bar.logo.clone(), p.accent, String::new())];
+            let lw = self.draw_pill(&cr, x, &logo, pill_bg);
+            hits.push(Hit { x0: x, x1: x + lw, action: Action::Picker("dashboard") });
+            x += lw + gap;
+
+            if !st.ws.is_empty() {
+                // one pill, a small square per workspace
+                let cell_h = ph - 6.0;
+                let widths: Vec<f64> = st.ws.iter().map(|ws| (self.bold.measure(&cr, &ws.name).0 + 12.0).max(cell_h + 2.0)).collect();
+                let total: f64 = widths.iter().sum::<f64>() + 3.0 * (widths.len() as f64 - 1.0) + 8.0;
+                fill_rounded(&cr, x, pad, total, ph, r, pill_bg);
+                let mut cx = x + 4.0;
+                for (ws, cw) in st.ws.iter().zip(&widths) {
+                    let (bg, fg, f) = if ws.urgent {
+                        (Some(p.red), p.crust, &self.bold)
+                    } else if ws.focused {
+                        (Some(p.accent), p.crust, &self.bold)
+                    } else if ws.visible {
+                        (Some(p.surface1), p.text, &self.font)
+                    } else {
+                        (None, p.overlay2, &self.font)
+                    };
+                    if let Some(bg) = bg {
+                        fill_rounded(&cr, cx, pad + 3.0, *cw, cell_h, (r - 2.0).max(2.0), bg);
+                    }
+                    let tw = f.measure(&cr, &ws.name).0;
+                    f.draw(&cr, &ws.name, cx + (cw - tw) / 2.0, cy, fg);
+                    hits.push(Hit { x0: cx, x1: cx + cw, action: Action::Workspace(ws.name.clone()) });
+                    cx += cw + 3.0;
                 }
-                self.font.draw(&cr, label, x + (pw - tw) / 2.0, cy, fg);
-                hits.push(Hit { x0: x, x1: x + pw, action: Action::Workspace(ws.name.clone()) });
-                x += pw + 3.0;
+                x += total + gap;
             }
             if !st.mode.is_empty() {
-                let (tw, _) = self.font.measure(&cr, &st.mode);
-                fill_rounded(&cr, x + 4.0, 3.0, tw + 12.0, pill_h, 4.0, p.peach);
-                self.font.draw(&cr, &st.mode, x + 10.0, cy, p.crust);
+                let seg: Vec<Seg> = vec![("\u{f0a4a}".into(), p.crust, String::new())];
+                let mw = self.pill_width(&cr, &seg) + self.bold.measure(&cr, &st.mode).0;
+                fill_rounded(&cr, x, pad, mw, ph, r, p.peach);
+                self.bold.draw(&cr, &st.mode, x + 10.0, cy, p.crust);
             }
 
-            // ---- centre: clock
-            let clock = format!("{}  {}", icons::CLOCK, st.clock);
-            let (cw, _) = self.font.measure(&cr, &clock);
-            let cx = (w - cw) / 2.0;
-            self.font.draw(&cr, &clock, cx, cy, p.text);
-            hits.push(Hit { x0: cx - 6.0, x1: cx + cw + 6.0, action: Action::Spawn("calendar".into()) });
+            // ---- centre: window icons on this workspace
+            if self.cfg.bar.window_icons && !st.wins.is_empty() {
+                let cell = ph - 4.0;
+                let n = st.wins.len().min(16);
+                let total = n as f64 * (cell + 4.0) + 8.0;
+                let mut cx = ((w - total) / 2.0).round();
+                fill_rounded(&cr, cx, pad, total, ph, r, pill_bg);
+                cx += 4.0;
+                for wi in st.wins.iter().take(n) {
+                    let (glyph, color) = icons::app(&wi.class, &p);
+                    if wi.focused {
+                        fill_rounded(&cr, cx, pad + 2.0, cell + 4.0, cell, (r - 2.0).max(2.0), p.accent);
+                    } else if wi.urgent {
+                        fill_rounded(&cr, cx, pad + 2.0, cell + 4.0, cell, (r - 2.0).max(2.0), p.red);
+                    }
+                    let gw = self.icon.measure(&cr, glyph).0;
+                    let gc = if wi.focused || wi.urgent { p.crust } else { color };
+                    self.icon.draw(&cr, glyph, cx + (cell + 4.0 - gw) / 2.0, cy, gc);
+                    hits.push(Hit { x0: cx, x1: cx + cell + 4.0, action: Action::Window(wi.id) });
+                    cx += cell + 4.0;
+                }
+            }
 
-            // ---- right: modules, laid out right-to-left
-            let mut rx = w - 8.0;
+            // ---- right: one pill per module, right-to-left
+            let mut rx = w - gap;
             for name in self.cfg.bar.right.iter().rev() {
-                let Some((icon, color, text, action)) = module(name, st, &p) else { continue };
-                let full = if text.is_empty() { icon.to_string() } else { format!("{icon} {text}") };
-                let (tw, _) = self.font.measure(&cr, &full);
-                let x0 = rx - tw;
-                let iw = self.font.draw(&cr, icon, x0, cy, color);
-                if !text.is_empty() {
-                    let (sw, _) = self.font.measure(&cr, &format!("{icon} "));
-                    let _ = iw;
-                    self.font.draw(&cr, &text, x0 + sw, cy, p.subtext1);
-                }
+                let Some((segs, action)) = module(name, st, &p) else { continue };
+                let pw = self.pill_width(&cr, &segs);
+                let x0 = rx - pw;
+                self.draw_pill(&cr, x0, &segs, pill_bg);
                 if let Some(a) = action {
-                    hits.push(Hit { x0: x0 - 5.0, x1: rx + 5.0, action: a });
+                    hits.push(Hit { x0, x1: rx, action: a });
                 }
-                rx = x0 - 12.0;
+                rx = x0 - gap;
             }
         }
         self.hits = hits;
@@ -407,9 +521,8 @@ impl Bar {
         Ok(())
     }
 
-    fn click(&self, x: f64, button: u8, st: &State, poke: &Sender<()>) {
+    fn click(&self, x: f64, button: u8, poke: &Sender<()>) {
         let Some(hit) = self.hits.iter().find(|h| x >= h.x0 && x <= h.x1) else {
-            // Scroll anywhere empty → cycle workspaces.
             match button {
                 4 => i3_cmd("workspace prev_on_output"),
                 5 => i3_cmd("workspace next_on_output"),
@@ -421,22 +534,24 @@ impl Bar {
             (Action::Workspace(n), 1) => i3_cmd(&format!("workspace \"{}\"", n.replace('"', "\\\""))),
             (Action::Workspace(_), 4) => i3_cmd("workspace prev_on_output"),
             (Action::Workspace(_), 5) => i3_cmd("workspace next_on_output"),
+            (Action::Window(id), 1) => i3_cmd(&format!("[con_id={id}] focus")),
+            (Action::Window(id), 2) => i3_cmd(&format!("[con_id={id}] kill")),
             (Action::Volume, 1) => self.picker("audio", hit),
             (Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             (Action::Volume, 4) => sys::spawn("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"),
             (Action::Volume, 5) => sys::spawn("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),
-            (Action::Spawn(p), 1) => {
+            (Action::Picker(p), 1) => {
                 self.picker(p, hit);
                 let _ = poke.send(());
             }
             _ => {}
         }
-        let _ = st;
     }
 
     fn picker(&self, name: &str, hit: &Hit) {
         let anchor = self.mon_x as f64 + (hit.x0 + hit.x1) / 2.0;
-        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - 4 } else { self.bar_y as i32 + self.h as i32 + 4 };
+        let gap = 6;
+        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.h as i32 + gap };
         let up = if self.cfg.bar.position == "bottom" { " --up" } else { "" };
         sys::spawn(&format!("dusk-pick {name} --x {} --y {y}{up}", anchor.round() as i32));
     }
@@ -448,37 +563,33 @@ fn i3_cmd(c: &str) {
     }
 }
 
-/// (icon, icon colour, text, click action)
-fn module(name: &str, st: &State, p: &Palette) -> Option<(&'static str, Rgb, String, Option<Action>)> {
+fn seg(icon: &str, c: Rgb, text: impl Into<String>) -> Vec<Seg> {
+    vec![(icon.to_string(), c, text.into())]
+}
+
+/// Pill contents and click action for a right-side module.
+fn module(name: &str, st: &State, p: &Palette) -> Option<(Vec<Seg>, Option<Action>)> {
     Some(match name {
-        "cpu" => {
-            let c = if st.cpu >= 85 { p.red } else { p.blue };
-            (icons::CPU, c, format!("{}%", st.cpu), None)
-        }
-        "mem" => {
-            let c = if st.mem >= 85 { p.red } else { p.green };
-            (icons::MEM, c, format!("{}%", st.mem), None)
-        }
+        "cpu" => (seg(icons::CPU, if st.cpu >= 85 { p.red } else { p.blue }, format!("{}%", st.cpu)), None),
+        "mem" => (seg(icons::MEM, if st.mem >= 85 { p.red } else { p.green }, format!("{}%", st.mem)), None),
         "wifi" => {
             let w = st.wifi.as_ref()?;
-            let act = Some(Action::Spawn("wifi".into()));
-            if w.wired && w.ssid.is_none() {
-                (icons::ETHERNET, p.teal, String::new(), act)
+            let act = Some(Action::Picker("wifi"));
+            let s = if w.wired && w.ssid.is_none() {
+                seg(icons::ETHERNET, p.teal, "wired")
             } else if !w.enabled {
-                (icons::WIFI_OFF, p.overlay0, String::new(), act)
+                seg(icons::WIFI_OFF, p.overlay1, "off")
             } else if let Some(s) = &w.ssid {
-                (icons::wifi(w.signal), p.sapphire, truncate(s, 14), act)
+                seg(icons::wifi(w.signal), p.pink, truncate(s, 14))
             } else {
-                (icons::WIFI_OFF, p.overlay1, String::new(), act)
-            }
+                seg(icons::WIFI_OFF, p.overlay1, "—")
+            };
+            (s, act)
         }
         "volume" => {
             let (v, muted) = st.vol?;
-            if muted {
-                (icons::VOL_MUTE, p.overlay0, "mute".into(), Some(Action::Volume))
-            } else {
-                (icons::volume(v), p.peach, format!("{v}%"), Some(Action::Volume))
-            }
+            let s = if muted { seg(icons::VOL_MUTE, p.overlay1, "mute") } else { seg(icons::volume(v), p.peach, format!("{v}%")) };
+            (s, Some(Action::Volume))
         }
         "battery" => {
             let b = st.bat.as_ref()?;
@@ -491,18 +602,19 @@ fn module(name: &str, st: &State, p: &Palette) -> Option<(&'static str, Rgb, Str
             } else {
                 p.green
             };
-            (icons::battery(b.percent, b.charging), c, format!("{}%", b.percent), None)
+            (seg(icons::battery(b.percent, b.charging), c, format!("{}%", b.percent)), None)
         }
         "bluetooth" => {
             let (on, dev) = st.bt.as_ref()?;
-            let act = Some(Action::Spawn("bluetooth".into()));
-            match (on, dev) {
-                (false, _) => (icons::BT_OFF, p.overlay0, String::new(), act),
-                (true, Some(d)) if !d.is_empty() => (icons::BT_CONNECTED, p.blue, truncate(d, 12), act),
-                _ => (icons::BT, p.blue, String::new(), act),
-            }
+            let s = match (on, dev) {
+                (false, _) => seg(icons::BT_OFF, p.overlay1, "off"),
+                (true, Some(d)) if !d.is_empty() => seg(icons::BT_CONNECTED, p.blue, truncate(d, 12)),
+                _ => seg(icons::BT, p.blue, "on"),
+            };
+            (s, Some(Action::Picker("bluetooth")))
         }
-        "power" => (icons::POWER, p.red, String::new(), Some(Action::Spawn("power".into()))),
+        "clock" => (seg(icons::CALENDAR, p.accent, st.clock.clone()), Some(Action::Picker("clock"))),
+        "power" => (seg(icons::POWER, p.red, ""), Some(Action::Picker("power"))),
         _ => return None,
     })
 }

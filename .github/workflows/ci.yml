@@ -19,3 +19,4 @@ jobs:
             target/release/dusk-wall
             target/release/dusk-greet
 	    target/release/dusk-lock
+	    target/release/dusk-notify
