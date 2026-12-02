@@ -1,0 +1,14 @@
+[package]
+name = "dusk-setup"
+description = "Sets up the dusk i3 desktop on a fresh Arch Linux install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dusk"
+path = "src/main.rs"
+
+[dependencies]
+dusk-core.workspace = true
+clap.workspace = true

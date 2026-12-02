@@ -1,0 +1,10 @@
+//! Shared pieces for every dusk component.
+
+pub mod config;
+pub mod i3;
+pub mod sys;
+pub mod theme;
+pub mod x;
+
+pub use config::Config;
+pub use theme::{Palette, Rgb};

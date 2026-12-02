@@ -1,0 +1,12 @@
+[package]
+name = "dusk-pick"
+description = "Compact popup pickers for dusk: apps, wifi, bluetooth, audio, power, calendar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,23 @@
+# ~/.config/dusk/config.toml — read by dusk-bar, dusk-pick and dusk-wall.
+# Every line is optional. Restart i3 (mod+Shift+r) after editing.
+
+# 0.0 = stock Catppuccin Mocha, 0.3 = backgrounds 30% darker
+darken = {{darken}}
+font = "{{font}}"
+terminal = "{{terminal}}"
+
+[bar]
+height = 22
+position = "top"            # or "bottom"
+right = ["cpu", "mem", "bluetooth", "volume", "wifi", "battery", "power"]
+sys_interval = 5            # seconds between cpu/mem updates
+slow_interval = 20          # seconds between wifi/battery/bluetooth updates
+clock_format = "%a %d %b  %H:%M"
+
+[wallpaper]
+{{wallpaper_line}}
+max_fps = 15                # GIF frame-rate cap (frames are merged, speed is kept)
+pause_on_battery = true     # freeze the animation when unplugged
+pause_when_covered = true   # freeze while the visible workspace has windows
+budget_mb = 192             # memory for pre-scaled frames; over this, frames are dropped
+mode = "cover"              # "cover" fills the screen, "contain" fits inside it

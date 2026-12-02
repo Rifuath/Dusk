@@ -1,0 +1,12 @@
+[package]
+name = "dusk-wall"
+description = "Low-power animated GIF (or static) wallpaper for X11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+x11rb = { workspace = true, features = ["dpms"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }

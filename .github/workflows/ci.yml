@@ -1,0 +1,20 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dusk-x86_64-linux
+          path: |
+            target/release/dusk
+            target/release/dusk-bar
+            target/release/dusk-pick
+            target/release/dusk-wall
+            target/release/dusk-greet

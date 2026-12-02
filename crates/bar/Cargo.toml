@@ -1,0 +1,12 @@
+[package]
+name = "dusk-bar"
+description = "Compact, event-driven X11 top bar for i3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+serde_json.workspace = true

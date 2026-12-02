@@ -1,0 +1,108 @@
+//! dusk-pick — small popup pickers.
+//!
+//!   dusk-pick apps | wifi | bluetooth | audio | power | calendar  [--x N] [--y N] [--up]
+//!
+//! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
+//! resident, so pickers cost zero power when closed.
+
+mod calendar;
+mod list;
+mod sources;
+
+use dusk_core::x::{Rect, Res, Xc};
+use dusk_core::Config;
+
+pub struct Args {
+    pub kind: String,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub up: bool,
+}
+
+fn parse_args() -> Option<Args> {
+    let mut it = std::env::args().skip(1);
+    let kind = it.next()?;
+    let mut a = Args { kind, x: None, y: None, up: false };
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
+            "--y" => a.y = it.next().and_then(|v| v.parse().ok()),
+            "--up" => a.up = true,
+            _ => {}
+        }
+    }
+    Some(a)
+}
+
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar> [--x N] [--y N] [--up]";
+
+fn main() {
+    let Some(args) = parse_args() else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    };
+    if let Err(e) = run(args) {
+        eprintln!("dusk-pick: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(args: Args) -> Res<()> {
+    // Only one picker at a time: a second invocation closes the first (toggle behaviour).
+    if single_instance_toggle(&args.kind) {
+        return Ok(());
+    }
+    let cfg = Config::load();
+    let xc = Xc::connect()?;
+    match args.kind.as_str() {
+        "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
+        "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
+        "wifi" => list::run(xc, &cfg, &args, sources::Kind::Wifi),
+        "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),
+        "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
+        "power" => list::run(xc, &cfg, &args, sources::Kind::Power),
+        _ => {
+            eprintln!("{USAGE}");
+            Ok(())
+        }
+    }
+}
+
+/// Place a w×h popup centred on `--x`, just under (or above, with `--up`) `--y`.
+pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
+    let mon = xc.primary_monitor();
+    let cx = args.x.unwrap_or(mon.x as i32 + mon.w as i32 / 2);
+    let mut y = args.y.unwrap_or(mon.y as i32 + mon.h as i32 / 5);
+    if args.up {
+        y -= h as i32;
+    }
+    let min_x = mon.x as i32 + 4;
+    let max_x = mon.x as i32 + mon.w as i32 - w as i32 - 4;
+    let x = (cx - w as i32 / 2).clamp(min_x, max_x.max(min_x));
+    Rect { x: x as i16, y: y as i16, w, h }
+}
+
+/// Closes any open picker. Returns true if it was the same kind (so this call just toggles it off).
+fn single_instance_toggle(kind: &str) -> bool {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let pidfile = std::path::Path::new(&dir).join("dusk-pick.pid");
+    if let Ok(s) = std::fs::read_to_string(&pidfile) {
+        let mut parts = s.split_whitespace();
+        let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
+        let old_kind = parts.next().unwrap_or("").to_string();
+        if let Some(pid) = pid {
+            let alive = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|c| c.trim() == "dusk-pick")
+                .unwrap_or(false);
+            if alive && pid != std::process::id() {
+                let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+                let _ = std::fs::remove_file(&pidfile);
+                if old_kind == kind {
+                    return true;
+                }
+            }
+        }
+    }
+    let _ = std::fs::write(&pidfile, format!("{} {kind}", std::process::id()));
+    false
+}

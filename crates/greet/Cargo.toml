@@ -1,0 +1,13 @@
+[package]
+name = "dusk-greet"
+description = "Compact Catppuccin login screen for greetd (runs on the text console)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+crossterm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

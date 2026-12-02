@@ -1,0 +1,537 @@
+//! Where each picker's items come from, and what choosing one does.
+//! Everything goes through the standard CLI tools (nmcli, bluetoothctl, pactl, systemctl).
+
+use dusk_core::sys::{self, nmcli_fields, output, run_ok};
+use dusk_core::{Palette, Rgb};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Apps,
+    Wifi,
+    Bluetooth,
+    Audio,
+    Power,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub icon: &'static str,
+    pub icon_color: Rgb,
+    pub label: String,
+    pub detail: String,
+    /// Opaque id used by `activate` (ssid, MAC, sink name, command …).
+    pub id: String,
+    pub active: bool,
+    /// Section header rows are not selectable.
+    pub header: bool,
+    pub extra: String,
+}
+
+impl Item {
+    pub fn new(icon: &'static str, c: Rgb, label: impl Into<String>) -> Item {
+        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new() }
+    }
+    fn header(label: &str, p: &Palette) -> Item {
+        Item { header: true, ..Item::new("", p.overlay1, label) }
+    }
+}
+
+pub mod ic {
+    pub const CHECK: &str = "\u{f012c}";
+    pub const LOCK: &str = "\u{f033e}";
+    pub const APP: &str = "\u{f08c6}";
+    pub const TERM: &str = "\u{f018d}";
+    pub const BT: &str = "\u{f00af}";
+    pub const BT_ON: &str = "\u{f00b1}";
+    pub const SPEAKER: &str = "\u{f04c3}";
+    pub const HEADPHONES: &str = "\u{f02cb}";
+    pub const MIC: &str = "\u{f036c}";
+    pub const SLEEP: &str = "\u{f04b2}";
+    pub const LOGOUT: &str = "\u{f0343}";
+    pub const REBOOT: &str = "\u{f0709}";
+    pub const POWER: &str = "\u{f0425}";
+    pub const WIFI: [&str; 4] = ["\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
+}
+
+pub struct Spec {
+    pub title: &'static str,
+    pub filterable: bool,
+    pub rows: usize,
+    pub width: u16,
+    pub placeholder: &'static str,
+}
+
+pub fn spec(k: Kind) -> Spec {
+    match k {
+        Kind::Apps => Spec { title: "Apps", filterable: true, rows: 9, width: 380, placeholder: "Search apps or type a command…" },
+        Kind::Wifi => Spec { title: "Wi-Fi", filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
+        Kind::Bluetooth => Spec { title: "Bluetooth", filterable: false, rows: 7, width: 300, placeholder: "" },
+        Kind::Audio => Spec { title: "Audio", filterable: false, rows: 8, width: 330, placeholder: "" },
+        Kind::Power => Spec { title: "Power", filterable: false, rows: 5, width: 220, placeholder: "" },
+    }
+}
+
+/// Initial (fast) load. Slow work like scanning happens in `refresh`.
+pub fn load(k: Kind, p: &Palette) -> Vec<Item> {
+    match k {
+        Kind::Apps => apps(p),
+        Kind::Wifi => wifi(p),
+        Kind::Bluetooth => bluetooth(p),
+        Kind::Audio => audio(p),
+        Kind::Power => power(p),
+    }
+}
+
+/// Background refresh after opening (wifi rescan, bluetooth discovery). Returns new items.
+pub fn refresh(k: Kind, p: &Palette) -> Option<Vec<Item>> {
+    match k {
+        Kind::Wifi => {
+            let _ = run_ok("nmcli", &["device", "wifi", "rescan"]);
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            Some(wifi(p))
+        }
+        Kind::Bluetooth => {
+            if !bt_powered() {
+                return None;
+            }
+            let _ = run_ok("bluetoothctl", &["--timeout", "6", "scan", "on"]);
+            Some(bluetooth(p))
+        }
+        _ => None,
+    }
+}
+
+pub fn toggle_state(k: Kind) -> Option<bool> {
+    match k {
+        Kind::Wifi => Some(output("nmcli", &["radio", "wifi"]).trim() == "enabled"),
+        Kind::Bluetooth => Some(bt_powered()),
+        _ => None,
+    }
+}
+
+pub fn set_toggle(k: Kind, on: bool) {
+    let v = if on { "on" } else { "off" };
+    match k {
+        Kind::Wifi => {
+            run_ok("nmcli", &["radio", "wifi", v]);
+        }
+        Kind::Bluetooth => {
+            if on {
+                // rfkill may block the adapter after boot.
+                run_ok("rfkill", &["unblock", "bluetooth"]);
+            }
+            run_ok("bluetoothctl", &["power", v]);
+        }
+        _ => {}
+    }
+}
+
+pub enum Outcome {
+    Close,
+    /// Keep the picker open and show this status line.
+    Status(String),
+    /// Ask for a secret for this item, then call `activate_with_secret`.
+    NeedPassword,
+    Reload,
+}
+
+/// What happens when an item is chosen. May block (runs on a worker thread).
+pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
+    match k {
+        Kind::Apps => {
+            bump_usage(&it.id);
+            let cmd = if it.extra == "terminal" { format!("{cfg_terminal} -e {}", it.id) } else { it.id.clone() };
+            sys::spawn(&cmd);
+            Outcome::Close
+        }
+        Kind::Wifi => {
+            if it.active {
+                return result(run_ok("nmcli", &["connection", "down", "id", &it.id]), "Disconnected", "Could not disconnect");
+            }
+            let known = output("nmcli", &["-t", "-f", "NAME", "connection", "show"]);
+            if known.lines().any(|l| nmcli_fields(l).first().map(|s| s == &it.id).unwrap_or(false)) {
+                return result(run_ok("nmcli", &["connection", "up", "id", &it.id]), "Connected", "Saved network failed — try forgetting it");
+            }
+            if !it.extra.is_empty() && it.extra != "--" {
+                return Outcome::NeedPassword;
+            }
+            result(run_ok("nmcli", &["device", "wifi", "connect", &it.id]), "Connected", "Could not connect")
+        }
+        Kind::Bluetooth => {
+            if it.active {
+                return result(run_ok("bluetoothctl", &["disconnect", &it.id]), "Disconnected", "Could not disconnect");
+            }
+            if it.extra != "paired" {
+                if !run_ok("bluetoothctl", &["--timeout", "20", "pair", &it.id]) {
+                    return Outcome::Status("Pairing failed — is the device in pairing mode?".into());
+                }
+                run_ok("bluetoothctl", &["trust", &it.id]);
+            }
+            result(run_ok("bluetoothctl", &["--timeout", "15", "connect", &it.id]), "Connected", "Could not connect")
+        }
+        Kind::Audio => {
+            let which = if it.extra == "source" { "set-default-source" } else { "set-default-sink" };
+            run_ok("pactl", &[which, &it.id]);
+            Outcome::Reload
+        }
+        Kind::Power => {
+            sys::spawn(&it.id);
+            Outcome::Close
+        }
+    }
+}
+
+pub fn activate_with_secret(k: Kind, it: &Item, secret: &str) -> Outcome {
+    match k {
+        Kind::Wifi => {
+            let ok = run_ok("nmcli", &["device", "wifi", "connect", &it.id, "password", secret]);
+            if !ok {
+                // Don't leave a broken profile behind on a wrong password.
+                run_ok("nmcli", &["connection", "delete", "id", &it.id]);
+            }
+            result(ok, "Connected", "Wrong password or network unreachable")
+        }
+        _ => Outcome::Close,
+    }
+}
+
+fn result(ok: bool, good: &str, bad: &str) -> Outcome {
+    if ok {
+        let _ = good;
+        Outcome::Close
+    } else {
+        Outcome::Status(bad.into())
+    }
+}
+
+/// Audio volume step for the default sink (left/right keys, scroll).
+pub fn volume_step(up: bool) {
+    let arg = if up { "5%+" } else { "5%-" };
+    if up {
+        run_ok("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", arg]);
+    } else {
+        run_ok("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", arg]);
+    }
+}
+
+// ---------------------------------------------------------------- wifi
+
+fn wifi(p: &Palette) -> Vec<Item> {
+    let raw = output("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"]);
+    let mut best: HashMap<String, (bool, u8, String)> = HashMap::new();
+    for l in raw.lines() {
+        let f = nmcli_fields(l);
+        let ssid = f.get(1).cloned().unwrap_or_default();
+        if ssid.is_empty() {
+            continue;
+        }
+        let active = f.first().map(|s| s == "*").unwrap_or(false);
+        let sig: u8 = f.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let sec = f.get(3).cloned().unwrap_or_default();
+        let e = best.entry(ssid).or_insert((false, 0, sec.clone()));
+        e.0 |= active;
+        if sig > e.1 {
+            e.1 = sig;
+            e.2 = sec;
+        }
+    }
+    let mut v: Vec<_> = best.into_iter().collect();
+    v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(b.1 .1.cmp(&a.1 .1)));
+    v.into_iter()
+        .map(|(ssid, (active, sig, sec))| {
+            let lvl = ((sig as usize).saturating_sub(1) / 25).min(3);
+            let secured = !sec.is_empty() && sec != "--";
+            Item {
+                icon: ic::WIFI[lvl],
+                icon_color: if active { p.green } else { p.sapphire },
+                detail: format!("{}{sig}%", if secured { "\u{f033e} " } else { "" }),
+                id: ssid.clone(),
+                label: ssid,
+                active,
+                header: false,
+                extra: sec,
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- bluetooth
+
+fn bt_powered() -> bool {
+    output("bluetoothctl", &["show"]).lines().any(|l| l.trim() == "Powered: yes")
+}
+
+fn bt_list(args: &[&str]) -> Vec<(String, String)> {
+    output("bluetoothctl", args)
+        .lines()
+        .filter_map(|l| {
+            let mut s = l.splitn(3, ' ');
+            if s.next()? != "Device" {
+                return None;
+            }
+            Some((s.next()?.to_string(), s.next().unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+fn bluetooth(p: &Palette) -> Vec<Item> {
+    if !bt_powered() {
+        return vec![];
+    }
+    let connected: Vec<String> = bt_list(&["devices", "Connected"]).into_iter().map(|d| d.0).collect();
+    let paired: Vec<String> = bt_list(&["devices", "Paired"]).into_iter().map(|d| d.0).collect();
+    let mut all = bt_list(&["devices"]);
+    // Hide nameless discoveries (shown as the MAC with dashes).
+    all.retain(|(mac, name)| !name.is_empty() && name.replace('-', ":") != *mac);
+    all.sort_by_key(|(mac, _)| (!connected.contains(mac), !paired.contains(mac)));
+    all.into_iter()
+        .map(|(mac, name)| {
+            let active = connected.contains(&mac);
+            let is_paired = paired.contains(&mac);
+            Item {
+                icon: if active { ic::BT_ON } else { ic::BT },
+                icon_color: if active { p.green } else { p.blue },
+                label: name,
+                detail: if active { "connected".into() } else if is_paired { "paired".into() } else { "new".into() },
+                id: mac,
+                active,
+                header: false,
+                extra: if is_paired { "paired".into() } else { String::new() },
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- audio
+
+fn audio(p: &Palette) -> Vec<Item> {
+    let mut out = vec![];
+    for (kind, def_cmd, list_kind) in [("sink", "get-default-sink", "sinks"), ("source", "get-default-source", "sources")] {
+        let def = output("pactl", &[def_cmd]);
+        let json = output("pactl", &["-f", "json", "list", list_kind]);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        let Some(arr) = v.as_array() else { continue };
+        let mut rows = vec![];
+        for d in arr {
+            let name = d["name"].as_str().unwrap_or("").to_string();
+            if kind == "source" && name.ends_with(".monitor") {
+                continue;
+            }
+            let desc = d["description"].as_str().unwrap_or(&name).to_string();
+            let active = name == def;
+            let lower = desc.to_lowercase();
+            let icon = if kind == "source" {
+                ic::MIC
+            } else if lower.contains("headphone") || lower.contains("headset") || lower.contains("buds") {
+                ic::HEADPHONES
+            } else {
+                ic::SPEAKER
+            };
+            let vol = d["volume"]
+                .as_object()
+                .and_then(|m| m.values().next())
+                .and_then(|c| c["value_percent"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let muted = d["mute"].as_bool().unwrap_or(false);
+            rows.push(Item {
+                icon,
+                icon_color: if active { p.peach } else { p.overlay2 },
+                label: desc,
+                detail: if muted { "muted".into() } else { vol },
+                id: name,
+                active,
+                header: false,
+                extra: kind.into(),
+            });
+        }
+        if !rows.is_empty() {
+            out.push(Item::header(if kind == "sink" { "OUTPUT" } else { "INPUT" }, p));
+            out.extend(rows);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- power
+
+fn power(p: &Palette) -> Vec<Item> {
+    let lock = format!("i3lock -n -e -f -c {}", p.base.to_hex().trim_start_matches('#'));
+    let mk = |icon, c, label: &str, id: String, confirm: bool| Item {
+        id,
+        extra: if confirm { "confirm".into() } else { String::new() },
+        ..Item::new(icon, c, label)
+    };
+    vec![
+        mk(ic::LOCK, p.lavender, "Lock", lock.clone(), false),
+        mk(ic::SLEEP, p.blue, "Suspend", format!("sh -c '{lock} & sleep 0.5; systemctl suspend'"), false),
+        mk(ic::LOGOUT, p.yellow, "Log out", "i3-msg exit".into(), true),
+        mk(ic::REBOOT, p.peach, "Reboot", "systemctl reboot".into(), true),
+        mk(ic::POWER, p.red, "Shut down", "systemctl poweroff".into(), true),
+    ]
+}
+
+// ---------------------------------------------------------------- apps
+
+fn data_dirs() -> Vec<PathBuf> {
+    let home = dusk_core::config::home();
+    let mut v = vec![std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"))];
+    let sys = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    v.extend(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
+    v.into_iter().map(|d| d.join("applications")).collect()
+}
+
+fn usage_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".cache"));
+    base.join("dusk/launch-counts")
+}
+
+pub fn usage() -> HashMap<String, u32> {
+    std::fs::read_to_string(usage_path())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (n, c) = l.split_once('\t')?;
+            Some((c.to_string(), n.parse().ok()?))
+        })
+        .collect()
+}
+
+fn bump_usage(cmd: &str) {
+    let mut u = usage();
+    *u.entry(cmd.to_string()).or_insert(0) += 1;
+    let p = usage_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let body: String = u.iter().map(|(c, n)| format!("{n}\t{c}\n")).collect();
+    let _ = std::fs::write(p, body);
+}
+
+fn strip_field_codes(exec: &str) -> String {
+    let mut out = String::new();
+    let mut chars = exec.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            if chars.next() == Some('%') {
+                out.push('%');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn apps(p: &Palette) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    let mut items = vec![];
+    for dir in data_dirs() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
+                continue;
+            }
+            let id = e.file_name().to_string_lossy().to_string();
+            if !seen.insert(id) {
+                continue; // earlier dirs (user) win
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let mut in_entry = false;
+            let (mut name, mut exec, mut comment) = (None, None, String::new());
+            let (mut hidden, mut terminal, mut is_app) = (false, false, false);
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_entry = line == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('=') else { continue };
+                match k.trim() {
+                    "Name" => name = Some(v.trim().to_string()),
+                    "Exec" => exec = Some(strip_field_codes(v.trim())),
+                    "GenericName" if comment.is_empty() => comment = v.trim().to_string(),
+                    "NoDisplay" | "Hidden" if v.trim() == "true" => hidden = true,
+                    "Terminal" => terminal = v.trim() == "true",
+                    "Type" => is_app = v.trim() == "Application",
+                    _ => {}
+                }
+            }
+            if hidden || !is_app {
+                continue;
+            }
+            let (Some(name), Some(exec)) = (name, exec) else { continue };
+            items.push(Item {
+                icon: if terminal { ic::TERM } else { ic::APP },
+                icon_color: if terminal { p.green } else { p.mauve },
+                label: name,
+                detail: comment,
+                id: exec,
+                active: false,
+                header: false,
+                extra: if terminal { "terminal".into() } else { String::new() },
+            });
+        }
+    }
+    let u = usage();
+    items.sort_by(|a, b| {
+        let ua = u.get(&a.id).copied().unwrap_or(0);
+        let ub = u.get(&b.id).copied().unwrap_or(0);
+        ub.cmp(&ua).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    items
+}
+
+/// Fuzzy score: higher is better, None = no match.
+pub fn score(label: &str, q: &str) -> Option<i32> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    let l = label.to_lowercase();
+    let q = q.to_lowercase();
+    if l.starts_with(&q) {
+        return Some(1000 - l.len() as i32);
+    }
+    if let Some(i) = l.find(&q) {
+        // word-start match ranks above mid-word match
+        let word = i == 0 || !l.as_bytes()[i - 1].is_ascii_alphanumeric();
+        return Some(if word { 800 } else { 600 } - i as i32);
+    }
+    // subsequence
+    let mut it = l.chars().enumerate();
+    let mut last = 0usize;
+    let mut gaps = 0i32;
+    for qc in q.chars() {
+        loop {
+            let (i, c) = it.next()?;
+            if c == qc {
+                gaps += (i - last) as i32;
+                last = i;
+                break;
+            }
+        }
+    }
+    Some(300 - gaps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fuzzy() {
+        assert!(score("Firefox", "fire").unwrap() > score("Firefox", "fox").unwrap());
+        assert!(score("Firefox", "ffx").is_some());
+        assert!(score("Firefox", "zz").is_none());
+    }
+    #[test]
+    fn exec_codes() {
+        assert_eq!(strip_field_codes("firefox %u"), "firefox");
+        assert_eq!(strip_field_codes("app --x=100%% %F"), "app --x=100%");
+    }
+}

@@ -1,0 +1,205 @@
+//! Cheap system readers (sysfs/procfs) and process helpers. No polling loops live here.
+
+use std::fs;
+use std::process::{Command, Stdio};
+
+/// Run a shell command fully detached (the intermediate `sh` exits immediately,
+/// so no zombies are left behind).
+pub fn spawn(cmd: &str) {
+    let _ = Command::new("sh")
+        .arg("-c")
+        .arg(format!("setsid -f {cmd} >/dev/null 2>&1 &"))
+        .stdin(Stdio::null())
+        .status();
+}
+
+/// Run a program and return trimmed stdout ("" on failure).
+pub fn output(prog: &str, args: &[&str]) -> String {
+    Command::new(prog)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+        .unwrap_or_default()
+}
+
+/// Run a program, return whether it exited 0.
+pub fn run_ok(prog: &str, args: &[&str]) -> bool {
+    Command::new(prog)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+pub fn battery() -> Option<Battery> {
+    let dir = fs::read_dir("/sys/class/power_supply").ok()?;
+    for e in dir.flatten() {
+        let p = e.path();
+        if fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" {
+            continue;
+        }
+        let cap = fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
+        let status = fs::read_to_string(p.join("status")).unwrap_or_default();
+        let s = status.trim();
+        return Some(Battery { percent: cap, charging: s == "Charging" || s == "Full" });
+    }
+    None
+}
+
+/// True only when a battery exists and no AC adapter reports online.
+pub fn on_battery() -> bool {
+    let Ok(dir) = fs::read_dir("/sys/class/power_supply") else { return false };
+    let mut has_bat = false;
+    for e in dir.flatten() {
+        let p = e.path();
+        let t = fs::read_to_string(p.join("type")).unwrap_or_default();
+        match t.trim() {
+            "Mains" | "USB" => {
+                if fs::read_to_string(p.join("online")).unwrap_or_default().trim() == "1" {
+                    return false;
+                }
+            }
+            "Battery" => has_bat = true,
+            _ => {}
+        }
+    }
+    has_bat
+}
+
+/// (idle, total) jiffies from /proc/stat, for cpu % between two samples.
+pub fn cpu_sample() -> (u64, u64) {
+    let s = fs::read_to_string("/proc/stat").unwrap_or_default();
+    let line = s.lines().next().unwrap_or("");
+    let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+    let idle = v.get(3).copied().unwrap_or(0) + v.get(4).copied().unwrap_or(0);
+    (idle, v.iter().sum())
+}
+
+/// Used memory percent from /proc/meminfo.
+pub fn mem_percent() -> u8 {
+    let s = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let get = |k: &str| -> f64 {
+        s.lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0)
+    };
+    let total = get("MemTotal:");
+    if total == 0.0 {
+        return 0;
+    }
+    (((total - get("MemAvailable:")) / total) * 100.0).round() as u8
+}
+
+/// Split one line of `nmcli -t` output (fields separated by ':' with '\:' escapes).
+pub fn nmcli_fields(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut esc = false;
+    for ch in line.chars() {
+        if esc {
+            out.last_mut().unwrap().push(ch);
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == ':' {
+            out.push(String::new());
+        } else {
+            out.last_mut().unwrap().push(ch);
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WifiStatus {
+    pub enabled: bool,
+    pub ssid: Option<String>,
+    pub signal: u8,
+    pub wired: bool,
+}
+
+/// One `nmcli` call; returns current connection state.
+pub fn wifi_status() -> WifiStatus {
+    let radio = output("nmcli", &["-t", "radio", "wifi"]);
+    let mut st = WifiStatus { enabled: radio.trim() == "enabled", ssid: None, signal: 0, wired: false };
+    for l in output("nmcli", &["-t", "-f", "TYPE,STATE", "device"]).lines() {
+        let f = nmcli_fields(l);
+        if f.first().map(|s| s == "ethernet").unwrap_or(false) && f.get(1).map(|s| s == "connected").unwrap_or(false) {
+            st.wired = true;
+        }
+    }
+    for l in output("nmcli", &["-t", "-f", "ACTIVE,SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"]).lines() {
+        let f = nmcli_fields(l);
+        if f.first().map(|s| s == "yes").unwrap_or(false) {
+            st.ssid = f.get(1).cloned();
+            st.signal = f.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    st
+}
+
+/// Default sink volume via wpctl: (percent, muted).
+pub fn volume() -> Option<(u8, bool)> {
+    let s = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]);
+    // "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
+    Some(((v * 100.0).round().min(255.0) as u8, s.contains("MUTED")))
+}
+
+/// Bluetooth: (powered, connected device name).
+pub fn bluetooth() -> Option<(bool, Option<String>)> {
+    let show = output("bluetoothctl", &["show"]);
+    if show.is_empty() {
+        return None;
+    }
+    let powered = show.lines().any(|l| l.trim() == "Powered: yes");
+    let mut name = None;
+    if powered {
+        let con = output("bluetoothctl", &["devices", "Connected"]);
+        name = con.lines().next().map(|l| l.splitn(3, ' ').nth(2).unwrap_or("").to_string());
+    }
+    Some((powered, name))
+}
+
+/// Make this the only running copy of `name` (kills an older one). Used so that
+/// i3's `exec_always` on reload/restart swaps in a fresh process instead of stacking them.
+pub fn replace_previous_instance(name: &str) {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let pidfile = std::path::Path::new(&dir).join(format!("{name}.pid"));
+    if let Ok(s) = fs::read_to_string(&pidfile) {
+        if let Ok(pid) = s.trim().parse::<u32>() {
+            let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            if comm.trim() == name && pid != std::process::id() {
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+                // give it a moment to release its dock slot / pixmaps
+                for _ in 0..20 {
+                    if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+    }
+    let _ = fs::write(&pidfile, std::process::id().to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nmcli_escapes() {
+        assert_eq!(nmcli_fields(r"yes:My\:Net:70"), vec!["yes", "My:Net", "70"]);
+        assert_eq!(nmcli_fields("::"), vec!["", "", ""]);
+    }
+}

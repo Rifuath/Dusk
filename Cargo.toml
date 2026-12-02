@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/YOUR_NAME/dusk"
+
+[workspace.dependencies]
+dusk-core = { path = "crates/core" }
+x11rb = { version = "0.14", features = ["randr", "render"] }
+cairo-rs = "0.22"
+pango = "0.22"
+pangocairo = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+gif = "0.14"
+crossterm = "0.29"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

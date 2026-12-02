@@ -1,0 +1,345 @@
+//! X11 plumbing shared by the bar, pickers and wallpaper.
+//!
+//! Drawing is done with cairo into a client-side image and pushed with PutImage
+//! only when something changed — no GPU, no compositor, no redraw loop.
+
+use crate::Rgb;
+use cairo::{Context, Format, ImageSurface};
+use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::xproto::*;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+pub use x11rb;
+
+x11rb::atom_manager! {
+    pub Atoms: AtomsCookie {
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DOCK,
+        _NET_WM_STRUT,
+        _NET_WM_STRUT_PARTIAL,
+        _NET_WM_STATE,
+        _NET_WM_STATE_STICKY,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_DESKTOP,
+        _NET_WM_NAME,
+        _NET_WM_PID,
+        UTF8_STRING,
+        _XROOTPMAP_ID,
+        ESETROOT_PMAP_ID,
+    }
+}
+
+pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+}
+
+pub struct Xc {
+    pub conn: RustConnection,
+    pub root: Window,
+    pub depth: u8,
+    pub visual: Visualid,
+    pub atoms: Atoms,
+    pub screen_w: u16,
+    pub screen_h: u16,
+}
+
+impl Xc {
+    pub fn connect() -> Res<Xc> {
+        let (conn, n) = x11rb::connect(None)?;
+        let s = &conn.setup().roots[n];
+        let (root, depth, visual, sw, sh) =
+            (s.root, s.root_depth, s.root_visual, s.width_in_pixels, s.height_in_pixels);
+        let atoms = Atoms::new(&conn)?.reply()?;
+        Ok(Xc { conn, root, depth, visual, atoms, screen_w: sw, screen_h: sh })
+    }
+
+    /// Geometry of the primary monitor (or the first one / whole screen).
+    pub fn primary_monitor(&self) -> Rect {
+        let full = Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h };
+        let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
+        let Ok(r) = c.reply() else { return full };
+        let m = r.monitors.iter().find(|m| m.primary).or_else(|| r.monitors.first());
+        m.map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).unwrap_or(full)
+    }
+
+    /// All monitors (falls back to the whole screen).
+    pub fn monitors(&self) -> Vec<Rect> {
+        let full = vec![Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h }];
+        let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
+        let Ok(r) = c.reply() else { return full };
+        if r.monitors.is_empty() {
+            return full;
+        }
+        r.monitors.iter().map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).collect()
+    }
+
+    pub fn set_title(&self, win: Window, title: &str, class: &str) -> Res<()> {
+        self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
+        self.conn.change_property8(PropMode::REPLACE, win, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING, title.as_bytes())?;
+        let wm_class = format!("{class}\0{class}\0");
+        self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, wm_class.as_bytes())?;
+        self.conn.change_property32(PropMode::REPLACE, win, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()])?;
+        Ok(())
+    }
+
+    /// Upload a cairo RGB24 image into a drawable, split into chunks that fit the request size.
+    pub fn put_surface(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16) -> Res<()> {
+        let w = surf.width() as usize;
+        let h = surf.height() as usize;
+        let stride = surf.stride() as usize;
+        let max = self.conn.maximum_request_bytes().saturating_sub(64).max(stride);
+        let rows_per = (max / stride).max(1);
+        surf.flush();
+        let mut err = None;
+        surf.with_data(|data| {
+            let mut y = 0;
+            while y < h {
+                let n = rows_per.min(h - y);
+                let chunk = &data[y * stride..(y + n) * stride];
+                if let Err(e) = self.conn.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    dst,
+                    gc,
+                    w as u16,
+                    n as u16,
+                    dx,
+                    dy + y as i16,
+                    0,
+                    self.depth,
+                    chunk,
+                ) {
+                    err = Some(e);
+                    break;
+                }
+                y += n;
+            }
+        })?;
+        if let Some(e) = err {
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Override-redirect popup at a fixed position; grabs keyboard + pointer like dmenu.
+    pub fn popup(&self, r: Rect, title: &str) -> Res<(Window, Gcontext)> {
+        let win = self.conn.generate_id()?;
+        self.conn.create_window(
+            self.depth,
+            win,
+            self.root,
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            self.visual,
+            &CreateWindowAux::new()
+                .override_redirect(1)
+                .background_pixel(0)
+                .event_mask(
+                    EventMask::EXPOSURE
+                        | EventMask::KEY_PRESS
+                        | EventMask::BUTTON_PRESS
+                        | EventMask::POINTER_MOTION
+                        | EventMask::STRUCTURE_NOTIFY,
+                ),
+        )?;
+        self.set_title(win, title, "dusk-pick")?;
+        let gc = self.conn.generate_id()?;
+        self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+        self.conn.map_window(win)?;
+        self.conn.flush()?;
+        // Keyboard may be held by i3 for a moment after a keybinding fired — retry.
+        for _ in 0..100 {
+            let k = self
+                .conn
+                .grab_keyboard(true, win, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
+                .reply()?;
+            if k.status == GrabStatus::SUCCESS {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = self
+            .conn
+            .grab_pointer(
+                true,
+                win,
+                EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )?
+            .reply();
+        Ok((win, gc))
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+pub fn new_surface(w: u16, h: u16) -> ImageSurface {
+    ImageSurface::create(Format::Rgb24, w.max(1) as i32, h.max(1) as i32).expect("cairo surface")
+}
+
+pub fn set(cr: &Context, c: Rgb) {
+    let (r, g, b) = c.f();
+    cr.set_source_rgb(r, g, b);
+}
+
+pub fn rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(h / 2.0).min(w / 2.0);
+    use std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
+    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
+    cr.arc(x + r, y + r, r, PI, 1.5 * PI);
+    cr.close_path();
+}
+
+pub fn fill_rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Rgb) {
+    set(cr, c);
+    rounded(cr, x, y, w, h, r);
+    let _ = cr.fill();
+}
+
+/// Text rendering through Pango (system fonts, Nerd Font glyph fallback).
+pub struct Font {
+    pub desc: pango::FontDescription,
+}
+
+impl Font {
+    pub fn new(spec: &str) -> Font {
+        Font { desc: pango::FontDescription::from_string(spec) }
+    }
+    pub fn sized(&self, scale: f64) -> Font {
+        let mut d = self.desc.clone();
+        d.set_size(((d.size() as f64) * scale) as i32);
+        Font { desc: d }
+    }
+    pub fn bold(&self) -> Font {
+        let mut d = self.desc.clone();
+        d.set_weight(pango::Weight::Bold);
+        Font { desc: d }
+    }
+    fn layout(&self, cr: &Context, text: &str) -> pango::Layout {
+        let l = pangocairo::functions::create_layout(cr);
+        l.set_font_description(Some(&self.desc));
+        l.set_text(text);
+        l
+    }
+    /// Pixel size of `text`.
+    pub fn measure(&self, cr: &Context, text: &str) -> (f64, f64) {
+        let (w, h) = self.layout(cr, text).pixel_size();
+        (w as f64, h as f64)
+    }
+    /// Draw `text` with its left edge at `x`, vertically centred on `cy`. Returns width.
+    pub fn draw(&self, cr: &Context, text: &str, x: f64, cy: f64, c: Rgb) -> f64 {
+        let l = self.layout(cr, text);
+        let (w, h) = l.pixel_size();
+        set(cr, c);
+        cr.move_to(x.round(), (cy - h as f64 / 2.0).round());
+        pangocairo::functions::show_layout(cr, &l);
+        w as f64
+    }
+    /// Draw text truncated with an ellipsis to `max_w`.
+    pub fn draw_clipped(&self, cr: &Context, text: &str, x: f64, cy: f64, max_w: f64, c: Rgb) -> f64 {
+        let l = self.layout(cr, text);
+        l.set_width((max_w * pango::SCALE as f64) as i32);
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        let (w, h) = l.pixel_size();
+        set(cr, c);
+        cr.move_to(x.round(), (cy - h as f64 / 2.0).round());
+        pangocairo::functions::show_layout(cr, &l);
+        w as f64
+    }
+}
+
+// ---------------------------------------------------------------- keyboard
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Escape,
+    Backspace,
+    Delete,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Other,
+}
+
+pub struct Keymap {
+    min: u8,
+    per: u8,
+    syms: Vec<u32>,
+}
+
+impl Keymap {
+    pub fn load(xc: &Xc) -> Res<Keymap> {
+        let setup = xc.conn.setup();
+        let min = setup.min_keycode;
+        let count = setup.max_keycode - min + 1;
+        let r = xc.conn.get_keyboard_mapping(min, count)?.reply()?;
+        Ok(Keymap { min, per: r.keysyms_per_keycode, syms: r.keysyms })
+    }
+
+    /// Returns (key, ctrl held).
+    pub fn lookup(&self, code: u8, state: KeyButMask) -> (Key, bool) {
+        let shift = state.contains(KeyButMask::SHIFT);
+        let ctrl = state.contains(KeyButMask::CONTROL);
+        let base = (code.saturating_sub(self.min)) as usize * self.per as usize;
+        let get = |i: usize| self.syms.get(base + i).copied().unwrap_or(0);
+        let mut sym = if shift { get(1) } else { get(0) };
+        if sym == 0 {
+            sym = get(0);
+        }
+        // Caps lock: upper-case plain letters.
+        let caps = state.contains(KeyButMask::LOCK);
+        let key = match sym {
+            0xff0d | 0xff8d => Key::Enter,
+            0xff1b => Key::Escape,
+            0xff08 => Key::Backspace,
+            0xffff => Key::Delete,
+            0xff09 | 0xfe20 => Key::Tab,
+            0xff52 => Key::Up,
+            0xff54 => Key::Down,
+            0xff51 => Key::Left,
+            0xff53 => Key::Right,
+            0xff55 => Key::PageUp,
+            0xff56 => Key::PageDown,
+            0xff50 => Key::Home,
+            0xff57 => Key::End,
+            0x20..=0x7e | 0xa0..=0xff => {
+                let mut c = char::from_u32(sym).unwrap_or('?');
+                if caps && !shift {
+                    c = c.to_ascii_uppercase();
+                }
+                Key::Char(c)
+            }
+            s if s & 0xff00_0000 == 0x0100_0000 => {
+                char::from_u32(s & 0x00ff_ffff).map(Key::Char).unwrap_or(Key::Other)
+            }
+            _ => Key::Other,
+        };
+        (key, ctrl)
+    }
+}
