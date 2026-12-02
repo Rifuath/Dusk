@@ -5,6 +5,10 @@ Mocha with the backgrounds 30% darker.
 
 ![desktop](docs/desktop.png)
 
+| Dusk Settings | Lock screen |
+|---|---|
+| ![settings](docs/settings.png) | ![lock](docs/lock.png) |
+
 | Pickers | Launcher |
 |---|---|
 | ![power + calendar](docs/power-calendar.png) | ![launcher](docs/launcher.png) |
@@ -13,11 +17,12 @@ Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt, and no 
 
 | Binary | What it is |
 |---|---|
-| `dusk` | Setup app: installs packages and writes every config on a fresh machine |
+| `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | 22 px top bar: workspaces, clock, CPU/RAM, Bluetooth, volume, Wi-Fi, battery, power |
 | `dusk-pick` | Popup pickers: apps, Wi-Fi (with password prompt), Bluetooth, audio, power, calendar |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
 | `dusk-greet` | Login screen for greetd, drawn on the text console |
+| `dusk-lock` | Lock screen: clock, avatar, quiet password dots (no ring); checks your password through PAM |
 
 ## Install (fresh Arch)
 
@@ -51,6 +56,21 @@ dusk doctor                               # what's detected / missing
 dusk palette                              # print the colours
 ```
 
+## Dusk Settings
+
+Run `dusk` with no arguments, or press `mod+comma`. Change things, then press **Apply** (or
+Ctrl+S). Your config is saved, the i3 and kitty configs are regenerated, and the running session
+reloads in place.
+
+- **Appearance:** accent colour (14 Mocha colours), background darkness, gaps, borders,
+  and a live preview.
+- **Top bar:** position, height, clock format, refresh interval, and which modules show, in what order.
+- **Wallpaper:** pick a GIF/PNG/JPG with the built-in browser, fill or fit, frame-rate cap, pause rules.
+- **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, preview button.
+- **Keyboard & apps:** modifier key, terminal, font and size, and a shortcut cheat sheet.
+- **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
+  *Update binaries*. You type your password once, and the output streams into the window.
+
 ## Keys
 
 | Key | Action |
@@ -62,6 +82,8 @@ dusk palette                              # print the colours
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | calendar (Enter copies the date) |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
+| `mod+Shift+x` | lock the screen |
+| `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
 | `mod+1…0` | workspaces |
@@ -72,12 +94,24 @@ Scroll on volume to change it, right-click to mute, scroll on workspaces to swit
 
 ## Config
 
-`~/.config/dusk/config.toml` (every key is optional):
+Everything in Dusk Settings is stored in `~/.config/dusk/config.toml`. Every key is optional.
+You can edit it by hand too:
 
 ```toml
 darken = 0.30
+accent = "mauve"
 font = "JetBrainsMono Nerd Font 9"
 terminal = "kitty"
+
+[i3]
+modkey = "auto"      # auto | super | alt
+gaps = 5
+border = 2
+
+[lock]
+style = "dusk"       # dusk | i3lock
+idle_minutes = 10
+show_wallpaper = true
 
 [bar]
 height = 22
@@ -91,7 +125,7 @@ pause_on_battery = true
 pause_when_covered = true
 ```
 
-Press `mod+Shift+r` to apply changes.
+After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 
 ## Why it's low power
 
@@ -108,6 +142,7 @@ Press `mod+Shift+r` to apply changes.
   (zero wake-ups) while any window covers the workspace, while on battery, or while the
   screen is blanked.
 - **kitty:** no cursor blinking, synced to vblank.
+- **The lock screen draws only when something changes**, and its clock wakes once a minute.
 - **The login screen is text-mode.** No X server or GPU is started just to log in.
 - **Laptops:** TLP, plus NVIDIA RTD3 so the dGPU is fully off unless you `prime-run` something.
 
@@ -126,11 +161,13 @@ crates/bar     dusk-bar
 crates/pick    dusk-pick (list UI + sources + calendar)
 crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
-crates/setup   dusk (installer)
+crates/lock    dusk-lock (X11 lock screen + small PAM binding)
+crates/setup   dusk (Settings GUI + installer)
 templates/     i3, kitty, xinitrc, greetd, dusk.toml — rendered with the palette
 ```
 
-To build: `cargo build --release`. Needs `cairo` and `pango` (plus `pkgconf`).
+To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
+No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/pam.rs`.
 
 ## License
 

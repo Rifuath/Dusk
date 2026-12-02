@@ -473,7 +473,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 (ui.query.clone(), p.text)
             };
             let icon = if ui.password.is_some() { ic::LOCK } else { "\u{f0349}" };
-            ui.font.draw(&cr, icon, PAD + 8.0, iy + INPUT / 2.0, p.mauve);
+            ui.font.draw(&cr, icon, PAD + 8.0, iy + INPUT / 2.0, p.accent);
             let tx = PAD + 28.0;
             let tw = ui.font.draw_clipped(&cr, &text, tx, iy + INPUT / 2.0, w - PAD * 2.0 - 40.0, color);
             // caret
@@ -509,7 +509,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             let selected = idx == ui.sel;
             if selected {
                 fill_rounded(&cr, PAD, ry + 1.0, w - PAD * 2.0, ROW - 2.0, 6.0, p.surface0);
-                x::set(&cr, p.mauve);
+                x::set(&cr, p.accent);
                 cr.rectangle(PAD, ry + 6.0, 2.0, ROW - 12.0);
                 cr.fill()?;
             }

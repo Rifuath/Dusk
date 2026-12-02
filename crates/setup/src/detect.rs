@@ -15,6 +15,11 @@ pub struct Hw {
 }
 
 impl Hw {
+    #[cfg(test)]
+    pub fn empty() -> Hw {
+        Hw { arch: true, virt: "none".into(), nvidia: None, nvidia_legacy: false, battery: false, bluetooth: false, display_manager: None, missing_tools: vec![] }
+    }
+
     pub fn is_vm(&self) -> bool {
         !self.virt.is_empty() && self.virt != "none"
     }
@@ -38,7 +43,7 @@ impl Hw {
         } else {
             println!("Missing tools     {}", self.missing_tools.join(", "));
         }
-        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet"] {
+        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock"] {
             let p = format!("/usr/local/bin/{b}");
             println!("{b:<17} {}", if Path::new(&p).exists() { "installed" } else { "not installed" });
         }
@@ -65,7 +70,7 @@ pub fn detect() -> Hw {
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
     let bluetooth = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
     let mut missing = vec![];
-    for t in ["i3", "kitty", "startx", "nmcli", "wpctl", "pactl", "xsetroot", "xclip", "i3lock", "xss-lock", "brightnessctl"] {
+    for t in ["i3", "kitty", "startx", "nmcli", "wpctl", "pactl", "xsetroot", "xclip", "i3lock", "xss-lock", "brightnessctl", "dusk-lock"] {
         if !has(t) {
             missing.push(t);
         }

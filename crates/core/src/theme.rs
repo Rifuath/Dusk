@@ -54,9 +54,24 @@ pub struct Palette {
     pub base: Rgb,
     pub mantle: Rgb,
     pub crust: Rgb,
+    /// The highlight colour (focused workspace, selection, borders). Default: mauve.
+    pub accent: Rgb,
 }
 
+/// Mocha colours that make sense as an accent, in display order.
+pub const ACCENTS: [&str; 14] = [
+    "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach",
+    "yellow", "green", "teal", "sky", "sapphire", "blue", "lavender",
+];
+
 impl Palette {
+    pub fn with_accent(mut self, name: &str) -> Self {
+        if let Some((_, c)) = self.named().into_iter().find(|(n, _)| *n == name) {
+            self.accent = c;
+        }
+        self
+    }
+
     /// Mocha with base/mantle/crust darkened by `darken` (0.3 = 30% darker).
     pub fn mocha(darken: f64) -> Self {
         Palette {
@@ -86,6 +101,7 @@ impl Palette {
             base: Rgb::hex(0x1e1e2e).darken(darken),
             mantle: Rgb::hex(0x181825).darken(darken),
             crust: Rgb::hex(0x11111b).darken(darken),
+            accent: Rgb::hex(0xcba6f7),
         }
     }
 
@@ -118,6 +134,7 @@ impl Palette {
             ("base", self.base),
             ("mantle", self.mantle),
             ("crust", self.crust),
+            ("accent", self.accent),
         ]
     }
 

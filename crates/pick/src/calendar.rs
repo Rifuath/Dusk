@@ -62,9 +62,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             let title = sel.format("%B %Y").to_string();
             let (tw, _) = bold.measure(&cr, &title);
             bold.draw(&cr, &title, (fw - tw) / 2.0, hy, p.text);
-            font.draw(&cr, "\u{f0141}", PAD + 4.0, hy, p.mauve);
+            font.draw(&cr, "\u{f0141}", PAD + 4.0, hy, p.accent);
             let (aw, _) = font.measure(&cr, "\u{f0142}");
-            font.draw(&cr, "\u{f0142}", fw - PAD - 4.0 - aw, hy, p.mauve);
+            font.draw(&cr, "\u{f0142}", fw - PAD - 4.0 - aw, hy, p.accent);
 
             let dy = PAD + HEAD + DOW / 2.0;
             for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
@@ -83,7 +83,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     let in_month = d.month() == sel.month();
                     let mut fg = if in_month { if c >= 5 { p.subtext0 } else { p.text } } else { p.surface2 };
                     if d == today {
-                        fill_rounded(&cr, cx + 3.0, cy + 2.0, CW - 6.0, CH - 4.0, 6.0, p.mauve);
+                        fill_rounded(&cr, cx + 3.0, cy + 2.0, CW - 6.0, CH - 4.0, 6.0, p.accent);
                         fg = p.crust;
                     } else if Some(d) == hover {
                         fill_rounded(&cr, cx + 3.0, cy + 2.0, CW - 6.0, CH - 4.0, 6.0, p.surface0);

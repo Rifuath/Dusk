@@ -356,7 +356,7 @@ impl Bar {
                 let (bg, fg) = if ws.urgent {
                     (Some(p.red), p.crust)
                 } else if ws.focused {
-                    (Some(p.mauve), p.crust)
+                    (Some(p.accent), p.crust)
                 } else if ws.visible {
                     (Some(p.surface1), p.text)
                 } else {

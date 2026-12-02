@@ -358,18 +358,19 @@ fn audio(p: &Palette) -> Vec<Item> {
 // ---------------------------------------------------------------- power
 
 fn power(p: &Palette) -> Vec<Item> {
-    let lock = format!("i3lock -n -e -f -c {}", p.base.to_hex().trim_start_matches('#'));
-    let mk = |icon, c, label: &str, id: String, confirm: bool| Item {
-        id,
+    // Locking goes through logind → xss-lock → your configured locker (dusk-lock or i3lock),
+    // so suspend locks too, without racing.
+    let mk = |icon, c, label: &str, id: &str, confirm: bool| Item {
+        id: id.to_string(),
         extra: if confirm { "confirm".into() } else { String::new() },
         ..Item::new(icon, c, label)
     };
     vec![
-        mk(ic::LOCK, p.lavender, "Lock", lock.clone(), false),
-        mk(ic::SLEEP, p.blue, "Suspend", format!("sh -c '{lock} & sleep 0.5; systemctl suspend'"), false),
-        mk(ic::LOGOUT, p.yellow, "Log out", "i3-msg exit".into(), true),
-        mk(ic::REBOOT, p.peach, "Reboot", "systemctl reboot".into(), true),
-        mk(ic::POWER, p.red, "Shut down", "systemctl poweroff".into(), true),
+        mk(ic::LOCK, p.lavender, "Lock", "loginctl lock-session", false),
+        mk(ic::SLEEP, p.blue, "Suspend", "systemctl suspend", false),
+        mk(ic::LOGOUT, p.yellow, "Log out", "i3-msg exit", true),
+        mk(ic::REBOOT, p.peach, "Reboot", "systemctl reboot", true),
+        mk(ic::POWER, p.red, "Shut down", "systemctl poweroff", true),
     ]
 }
 
@@ -469,7 +470,7 @@ fn apps(p: &Palette) -> Vec<Item> {
             let (Some(name), Some(exec)) = (name, exec) else { continue };
             items.push(Item {
                 icon: if terminal { ic::TERM } else { ic::APP },
-                icon_color: if terminal { p.green } else { p.mauve },
+                icon_color: if terminal { p.green } else { p.accent },
                 label: name,
                 detail: comment,
                 id: exec,

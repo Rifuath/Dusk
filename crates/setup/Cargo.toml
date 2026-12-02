@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 dusk-core.workspace = true
 clap.workspace = true
+cairo-rs.workspace = true
+x11rb.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
+chrono.workspace = true

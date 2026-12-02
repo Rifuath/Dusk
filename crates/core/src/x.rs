@@ -28,6 +28,8 @@ x11rb::atom_manager! {
         UTF8_STRING,
         _XROOTPMAP_ID,
         ESETROOT_PMAP_ID,
+        WM_PROTOCOLS,
+        WM_DELETE_WINDOW,
     }
 }
 

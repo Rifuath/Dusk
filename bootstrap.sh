@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "==> Build tools (rust, cairo, pango)"
-sudo pacman -S --needed base-devel git rust pkgconf cairo pango
+sudo pacman -S --needed base-devel git rust pkgconf cairo pango pam
 
 echo "==> Building dusk (release)"
 cargo build --release

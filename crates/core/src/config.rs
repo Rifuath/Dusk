@@ -11,8 +11,44 @@ pub struct Config {
     /// Pango font description used by the bar and pickers.
     pub font: String,
     pub terminal: String,
+    /// Accent colour name from the Mocha palette (mauve, blue, lavender, pink, peach, …).
+    pub accent: String,
+    pub i3: I3Config,
     pub bar: BarConfig,
     pub wallpaper: WallConfig,
+    pub lock: LockConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct I3Config {
+    /// "super", "alt" or "auto" (alt inside a VM).
+    pub modkey: String,
+    pub gaps: u16,
+    pub border: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LockConfig {
+    /// "dusk" (dusk-lock) or "i3lock" (plain i3lock without the ring).
+    pub style: String,
+    /// Lock automatically after this many idle minutes (0 = never).
+    pub idle_minutes: u32,
+    /// Show a dimmed, blurred wallpaper behind the lock screen.
+    pub show_wallpaper: bool,
+}
+
+impl Default for I3Config {
+    fn default() -> Self {
+        I3Config { modkey: "auto".into(), gaps: 5, border: 2 }
+    }
+}
+
+impl Default for LockConfig {
+    fn default() -> Self {
+        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -54,8 +90,11 @@ impl Default for Config {
             darken: 0.30,
             font: "JetBrainsMono Nerd Font 9".into(),
             terminal: "kitty".into(),
+            accent: "mauve".into(),
+            i3: I3Config::default(),
             bar: BarConfig::default(),
             wallpaper: WallConfig::default(),
+            lock: LockConfig::default(),
         }
     }
 }
@@ -82,7 +121,7 @@ impl Default for WallConfig {
             max_fps: 15,
             pause_on_battery: true,
             pause_when_covered: true,
-            budget_mb: 160,
+            budget_mb: 192,
             mode: "cover".into(),
         }
     }
@@ -114,11 +153,34 @@ impl Config {
     }
 
     pub fn palette(&self) -> crate::Palette {
-        crate::Palette::mocha(self.darken)
+        crate::Palette::mocha(self.darken).with_accent(&self.accent)
     }
 
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Write to ~/.config/dusk/config.toml.
+    pub fn save(&self) -> std::io::Result<()> {
+        let p = Self::path();
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let body = format!("# dusk settings — edit with the Dusk Settings app (run `dusk`), or by hand.\n\n{}", self.to_toml());
+        std::fs::write(p, body)
+    }
+
+    /// "JetBrainsMono Nerd Font 9" → ("JetBrainsMono Nerd Font", 9.0)
+    pub fn font_parts(&self) -> (String, f64) {
+        let f = self.font.trim();
+        match f.rsplit_once(' ') {
+            Some((fam, size)) if size.parse::<f64>().is_ok() => (fam.to_string(), size.parse().unwrap()),
+            _ => (f.to_string(), 9.0),
+        }
+    }
+
+    pub fn set_font(&mut self, family: &str, size: f64) {
+        self.font = format!("{} {}", family.trim(), (size * 2.0).round() / 2.0);
     }
 }
 

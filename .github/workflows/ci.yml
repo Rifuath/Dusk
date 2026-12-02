@@ -5,7 +5,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev
+      - run: sudo apt-get update && sudo apt-get install -y libcairo2-dev libpango1.0-dev libpam0g-dev
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --all
       - run: cargo build --release
@@ -18,3 +18,4 @@ jobs:
             target/release/dusk-pick
             target/release/dusk-wall
             target/release/dusk-greet
+	    target/release/dusk-lock

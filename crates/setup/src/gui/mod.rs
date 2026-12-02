@@ -1,0 +1,968 @@
+//! Dusk Settings — the graphical side of `dusk`.
+//!
+//! Change something, press Apply: your config is saved, i3/kitty configs are regenerated,
+//! and the running session reloads (bar, wallpaper, borders, colours) in place.
+
+mod ui;
+
+use crate::detect::{detect, Hw};
+use crate::render;
+use dusk_core::theme::ACCENTS;
+use dusk_core::x::{self, Keymap, Res, Xc};
+use dusk_core::{Config, Palette};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use ui::{Fonts, Input, Persist, Ui, R};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::wrapper::ConnectionExt as _;
+
+const SIDEBAR: f64 = 188.0;
+const FOOTER: f64 = 56.0;
+const ROW: f64 = 52.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Appearance,
+    Bar,
+    Wallpaper,
+    Lock,
+    Keyboard,
+    System,
+}
+
+const PAGES: [(Page, &str, &str); 6] = [
+    (Page::Appearance, "\u{f03d8}", "Appearance"),
+    (Page::Bar, "\u{f056e}", "Top bar"),
+    (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
+    (Page::Lock, "\u{f033e}", "Lock screen"),
+    (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
+    (Page::System, "\u{f0493}", "System"),
+];
+
+const MODULES: [(&str, &str); 7] = [
+    ("cpu", "CPU usage"),
+    ("mem", "Memory"),
+    ("bluetooth", "Bluetooth"),
+    ("volume", "Volume"),
+    ("wifi", "Wi-Fi / network"),
+    ("battery", "Battery"),
+    ("power", "Power button"),
+];
+
+enum Msg {
+    X(Event),
+    Log(String),
+    JobDone(Result<(), String>),
+}
+
+struct Thumb {
+    path: PathBuf,
+    surf: Option<cairo::ImageSurface>,
+}
+
+struct App {
+    cfg: Config,
+    saved: String,
+    page: Page,
+    status: (String, bool),
+    hw: Hw,
+    password: String,
+    job_running: bool,
+    log: Vec<String>,
+    browser: Option<Vec<PathBuf>>,
+    browser_scroll: usize,
+    thumb: Option<Thumb>,
+    wall_text: String,
+    fonts_installed: Vec<String>,
+    module_scroll: usize,
+}
+
+pub fn run() -> Res<()> {
+    let cfg = Config::load();
+    let xc = Arc::new(Xc::connect()?);
+    let (mut w, mut h) = (820u16, 560u16);
+    let mon = xc.primary_monitor();
+    let win = xc.conn.generate_id()?;
+    xc.conn.create_window(
+        xc.depth,
+        win,
+        xc.root,
+        mon.x + (mon.w as i16 - w as i16) / 2,
+        mon.y + (mon.h as i16 - h as i16) / 2,
+        w,
+        h,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        xc.visual,
+        &CreateWindowAux::new().background_pixel(0).event_mask(
+            EventMask::EXPOSURE
+                | EventMask::KEY_PRESS
+                | EventMask::BUTTON_PRESS
+                | EventMask::BUTTON_RELEASE
+                | EventMask::POINTER_MOTION
+                | EventMask::STRUCTURE_NOTIFY,
+        ),
+    )?;
+    xc.set_title(win, "Dusk Settings", "dusk-settings")?;
+    xc.conn.change_property32(PropMode::REPLACE, win, xc.atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[xc.atoms.WM_DELETE_WINDOW])?;
+    // WM_NORMAL_HINTS: min size
+    let mut hints = [0u32; 18];
+    hints[0] = 16; // PMinSize
+    hints[5] = 720;
+    hints[6] = 500;
+    xc.conn.change_property32(PropMode::REPLACE, win, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &hints)?;
+    let gc = xc.conn.generate_id()?;
+    xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    xc.conn.map_window(win)?;
+    xc.conn.flush()?;
+    let keymap = Keymap::load(&xc)?;
+
+    let (tx, rx) = channel::<Msg>();
+    {
+        let (xc, tx) = (xc.clone(), tx.clone());
+        std::thread::spawn(move || {
+            while let Ok(e) = xc.conn.wait_for_event() {
+                if tx.send(Msg::X(e)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    let mut app = App {
+        saved: cfg.to_toml(),
+        wall_text: cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+        cfg,
+        page: Page::Appearance,
+        status: (String::new(), false),
+        hw: detect(),
+        password: String::new(),
+        job_running: false,
+        log: vec![],
+        browser: None,
+        browser_scroll: 0,
+        thumb: None,
+        fonts_installed: installed_nerd_fonts(),
+        module_scroll: 0,
+    };
+    let mut inp = Input::default();
+    let mut st = Persist::default();
+
+    let mut redraw = true;
+    'outer: loop {
+        if redraw {
+            // Frames run until nothing changes (a click can alter layout).
+            for _ in 0..3 {
+                let changed = frame(&xc, win, gc, w, h, &mut app, &mut inp, &mut st, &tx)?;
+                inp.click = None;
+                inp.wheel = 0;
+                inp.keys.clear();
+                if !changed {
+                    break;
+                }
+            }
+        }
+        redraw = false;
+        let Ok(first) = rx.recv() else { break };
+        // Coalesce bursts (mouse motion floods) into a single repaint.
+        let mut batch = vec![first];
+        while let Ok(m) = rx.try_recv() {
+            batch.push(m);
+        }
+        for msg in batch {
+            match msg {
+                Msg::X(Event::Expose(e)) => redraw |= e.count == 0,
+                Msg::X(Event::ConfigureNotify(e)) => {
+                    if (e.width, e.height) != (w, h) {
+                        w = e.width;
+                        h = e.height;
+                        redraw = true;
+                    }
+                }
+                Msg::X(Event::ClientMessage(e)) => {
+                    if e.data.as_data32()[0] == xc.atoms.WM_DELETE_WINDOW {
+                        break 'outer;
+                    }
+                }
+                Msg::X(Event::MotionNotify(e)) => {
+                    inp.mouse = (e.event_x as f64, e.event_y as f64);
+                    redraw = true;
+                }
+                Msg::X(Event::ButtonPress(e)) => {
+                    inp.mouse = (e.event_x as f64, e.event_y as f64);
+                    match e.detail {
+                        1 => {
+                            inp.click = Some(inp.mouse);
+                            inp.down = true;
+                        }
+                        4 => inp.wheel -= 1,
+                        5 => inp.wheel += 1,
+                        _ => {}
+                    }
+                    redraw = true;
+                }
+                Msg::X(Event::ButtonRelease(e)) => {
+                    if e.detail == 1 {
+                        inp.down = false;
+                        st.active = None;
+                        redraw = true;
+                    }
+                }
+                Msg::X(Event::KeyPress(e)) => {
+                    let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                    if k == x::Key::Escape && st.focus.is_none() && app.browser.is_some() {
+                        app.browser = None;
+                    } else if k == x::Key::Char('s') && ctrl {
+                        apply(&mut app);
+                    } else if k == x::Key::Char('q') && ctrl {
+                        break 'outer;
+                    } else {
+                        inp.keys.push((k, ctrl));
+                    }
+                    redraw = true;
+                }
+                Msg::X(_) => {}
+                Msg::Log(l) => {
+                    app.log.push(l);
+                    if app.log.len() > 400 {
+                        app.log.drain(..100);
+                    }
+                    redraw = true;
+                }
+                Msg::JobDone(r) => {
+                    app.job_running = false;
+                    app.hw = detect();
+                    app.status = match r {
+                        Ok(()) => ("Done ✓".into(), false),
+                        Err(e) => (e, true),
+                    };
+                    redraw = true;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) -> Res<bool> {
+    let pal = app.cfg.palette();
+    let (family, _) = app.cfg.font_parts();
+    let fonts = Fonts::new(&family);
+    let surf = x::new_surface(w, h);
+    let before = app.cfg.to_toml();
+    let had_click = inp.click.is_some();
+    {
+        let cr = cairo::Context::new(&surf)?;
+        let mut ui = Ui { cr: &cr, p: &pal, f: &fonts, inp, st, changed: false, hovered: None };
+        let (fw, fh) = (w as f64, h as f64);
+        x::set(&cr, pal.base);
+        cr.paint()?;
+
+        // Modal file browser eats input first.
+        if app.browser.is_some() {
+            sidebar(&mut ui, app, fh);
+            browser(&mut ui, app, fw, fh);
+        } else {
+            sidebar(&mut ui, app, fh);
+            let area = R::new(SIDEBAR + 28.0, 22.0, fw - SIDEBAR - 56.0, fh - FOOTER - 22.0);
+            match app.page {
+                Page::Appearance => page_appearance(&mut ui, app, area),
+                Page::Bar => page_bar(&mut ui, app, area),
+                Page::Wallpaper => page_wallpaper(&mut ui, app, area),
+                Page::Lock => page_lock(&mut ui, app, area),
+                Page::Keyboard => page_keyboard(&mut ui, app, area),
+                Page::System => page_system(&mut ui, app, area, tx),
+            }
+            footer(&mut ui, app, fw, fh);
+        }
+        // A click on empty space drops text focus.
+        if ui.inp.click.is_some() {
+            ui.st.focus = None;
+        }
+        ui.st.hover = ui.hovered;
+    }
+    xc.put_surface(win, gc, &surf, 0, 0)?;
+    xc.conn.flush()?;
+    let changed = app.cfg.to_toml() != before;
+    if changed {
+        app.status = (String::new(), false);
+    }
+    Ok(changed || (had_click && inp.click.is_none()))
+}
+
+// ---------------------------------------------------------------- chrome
+
+fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) {
+    let p = ui.p;
+    ui.rect(R::new(0.0, 0.0, SIDEBAR, fh), 0.0, p.mantle);
+    ui.cr.arc(28.0, 36.0, 6.0, 0.0, std::f64::consts::TAU);
+    x::set(ui.cr, p.accent);
+    let _ = ui.cr.fill();
+    ui.text(&ui.f.title, "dusk", 42.0, 35.0, p.text);
+    ui.text(&ui.f.small, "settings", 92.0, 37.0, p.overlay1);
+    let mut y = 70.0;
+    for (pg, icon, label) in PAGES {
+        let r = R::new(10.0, y, SIDEBAR - 20.0, 34.0);
+        let (hov, clicked) = ui.hit(ui::id(&format!("nav/{label}")), r);
+        if clicked {
+            app.page = pg;
+            ui.st.focus = None;
+        }
+        let sel = app.page == pg;
+        if sel {
+            ui.rect(r, 8.0, p.surface0);
+            ui.rect(R::new(r.x, r.y + 9.0, 3.0, 16.0), 1.5, p.accent);
+        } else if hov {
+            ui.rect(r, 8.0, p.base);
+        }
+        ui.text(&ui.f.icon, icon, r.x + 14.0, r.y + 17.0, if sel { p.accent } else { p.overlay2 });
+        ui.text(if sel { &ui.f.bold } else { &ui.f.body }, label, r.x + 42.0, r.y + 17.0, if sel { p.text } else { p.subtext0 });
+        y += 38.0;
+    }
+    ui.text(&ui.f.small, &format!("v{}", env!("CARGO_PKG_VERSION")), 22.0, fh - 22.0, p.overlay0);
+}
+
+fn footer(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
+    let p = ui.p;
+    let y = fh - FOOTER;
+    ui.rect(R::new(SIDEBAR, y, fw - SIDEBAR, 1.0), 0.0, p.surface0);
+    let dirty = app.cfg.to_toml() != app.saved;
+    let cy = y + FOOTER / 2.0;
+    let (msg, err) = &app.status;
+    if !msg.is_empty() {
+        ui.text(&ui.f.body, msg, SIDEBAR + 28.0, cy, if *err { p.red } else { p.green });
+    } else if dirty {
+        ui.text(&ui.f.body, "Unsaved changes", SIDEBAR + 28.0, cy, p.peach);
+    } else {
+        ui.text(&ui.f.small, "ctrl+s applies · changes show up live", SIDEBAR + 28.0, cy, p.overlay0);
+    }
+    let apply_r = R::new(fw - 28.0 - 96.0, cy - 16.0, 96.0, 32.0);
+    let revert_r = R::new(apply_r.x - 96.0 - 10.0, cy - 16.0, 96.0, 32.0);
+    if dirty && ui.button("revert", revert_r, "Revert", false) {
+        if let Ok(c) = toml_parse(&app.saved) {
+            app.cfg = c;
+            app.wall_text = app.cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        }
+    }
+    if ui.button("apply", apply_r, "Apply", true) {
+        apply(app);
+    }
+}
+
+fn toml_parse(s: &str) -> Result<Config, String> {
+    // Config implements Deserialize via dusk_core; go through the file format.
+    let tmp = std::env::temp_dir().join(format!("dusk-revert-{}.toml", std::process::id()));
+    std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
+    let c = Config::load_from(&tmp);
+    let _ = std::fs::remove_file(tmp);
+    Ok(c)
+}
+
+fn apply(app: &mut App) {
+    let path = app.wall_text.trim();
+    app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
+    match render::write_user(&app.cfg, &app.hw, false) {
+        Ok(_) => {
+            render::reload_session();
+            app.saved = app.cfg.to_toml();
+            let greeter_note = if std::path::Path::new("/etc/dusk/config.toml").exists() { " (login screen colours: System → Update)" } else { "" };
+            app.status = (format!("Applied ✓{greeter_note}"), false);
+        }
+        Err(e) => app.status = (format!("Couldn't save: {e}"), true),
+    }
+}
+
+fn expand(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(r) => dusk_core::config::home().join(r),
+        None => PathBuf::from(p),
+    }
+}
+
+// ---------------------------------------------------------------- layout helpers
+
+fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
+    ui.text(&ui.f.title, t, area.x, area.y + 14.0, ui.p.text);
+    ui.text(&ui.f.small, sub, area.x, area.y + 36.0, ui.p.overlay1);
+    area.y + 58.0
+}
+
+fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
+    ui.text(&ui.f.small, &t.to_uppercase(), area.x, *y + 10.0, ui.p.overlay1);
+    *y += 22.0;
+}
+
+/// Label (+ description) on the left; returns the vertical centre for the control.
+fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
+    let cy = *y + ROW / 2.0;
+    if desc.is_empty() {
+        ui.text(&ui.f.body, label, area.x, cy, ui.p.text);
+    } else {
+        ui.text(&ui.f.body, label, area.x, cy - 8.0, ui.p.text);
+        ui.f.small.draw_clipped(ui.cr, desc, area.x, cy + 9.0, area.w * 0.55, ui.p.overlay1);
+    }
+    ui.rect(R::new(area.x, *y + ROW - 1.0, area.w, 1.0), 0.0, ui.p.surface0);
+    *y += ROW;
+    cy
+}
+
+fn right(area: R) -> f64 {
+    area.x + area.w
+}
+
+// ---------------------------------------------------------------- pages
+
+fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Appearance", "Catppuccin Mocha — pick how dark and which highlight colour");
+    preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x, y, area.w, 150.0));
+    y += 166.0;
+
+    let cy = row(ui, area, &mut y, "Accent colour", "Highlights");
+    let sw_x = right(area) - ACCENTS.len() as f64 * 23.0;
+    ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS);
+
+    let cy = row(ui, area, &mut y, "Background darkness", "0% = stock Mocha");
+    let mut d = app.cfg.darken;
+    let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
+    if ui.slider("darken", sr, &mut d, 0.0, 0.6, 0.05) {
+        app.cfg.darken = (d * 100.0).round() / 100.0;
+    }
+    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.darken * 100.0), right(area), cy, ui.p.text);
+
+    let cy = row(ui, area, &mut y, "Gaps between windows", "");
+    let mut g = app.cfg.i3.gaps as f64;
+    if ui.stepper("gaps", right(area), cy, &mut g, 0.0, 30.0, 1.0, &|v| format!("{v} px")) {
+        app.cfg.i3.gaps = g as u16;
+    }
+    let cy = row(ui, area, &mut y, "Window border", "");
+    let mut b = app.cfg.i3.border as f64;
+    if ui.stepper("border", right(area), cy, &mut b, 0.0, 6.0, 1.0, &|v| format!("{v} px")) {
+        app.cfg.i3.border = b as u16;
+    }
+}
+
+/// Miniature desktop drawn with the current settings.
+fn preview(ui: &mut Ui, p: &Palette, cfg: &Config, r: R) {
+    ui.rect(r, 10.0, p.surface0);
+    let inner = R::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
+    ui.rect(inner, 9.0, p.base);
+    // bar
+    let bh = 14.0;
+    let top = cfg.bar.position != "bottom";
+    let by = if top { inner.y } else { inner.y + inner.h - bh };
+    ui.cr.save().ok();
+    x::rounded(ui.cr, inner.x, inner.y, inner.w, inner.h, 9.0);
+    ui.cr.clip();
+    ui.rect(R::new(inner.x, by, inner.w, bh), 0.0, p.mantle);
+    for i in 0..3 {
+        let c = if i == 0 { p.accent } else { p.surface1 };
+        ui.rect(R::new(inner.x + 6.0 + i as f64 * 14.0, by + 3.0, 11.0, bh - 6.0), 2.0, c);
+    }
+    ui.rect(R::new(inner.x + inner.w / 2.0 - 20.0, by + 5.0, 40.0, 4.0), 2.0, p.subtext0);
+    for i in 0..4 {
+        ui.rect(R::new(inner.x + inner.w - 14.0 - i as f64 * 14.0, by + 5.0, 8.0, 4.0), 2.0, [p.red, p.green, p.peach, p.blue][i]);
+    }
+    // windows
+    let g = cfg.i3.gaps as f64 * 0.6 + 2.0;
+    let wy = if top { inner.y + bh + g } else { inner.y + g };
+    let wh = inner.h - bh - g * 2.0;
+    let ww = (inner.w - g * 3.0) / 2.0;
+    let bw = (cfg.i3.border as f64).max(1.0) * 0.8;
+    for i in 0..2 {
+        let wx = inner.x + g + i as f64 * (ww + g);
+        let bc = if i == 0 { p.accent } else { p.overlay0 };
+        ui.rect(R::new(wx, wy, ww, wh), 3.0, bc);
+        ui.rect(R::new(wx + bw, wy + bw, ww - bw * 2.0, wh - bw * 2.0), 2.0, p.base);
+        // fake text lines
+        let lines: [(f64, dusk_core::Rgb); 5] = [(0.5, p.green), (0.7, p.text), (0.35, p.blue), (0.6, p.subtext0), (0.25, p.accent)];
+        for (j, (frac, c)) in lines.iter().enumerate() {
+            ui.rect(R::new(wx + 10.0, wy + 12.0 + j as f64 * 11.0, (ww - 20.0) * frac, 4.0), 2.0, *c);
+        }
+    }
+    ui.cr.restore().ok();
+}
+
+fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Top bar", "Compact, event-driven — nothing polls faster than every few seconds");
+    let cy = row(ui, area, &mut y, "Position", "");
+    ui.segmented("pos", right(area), cy, &mut app.cfg.bar.position, &[("top", "Top"), ("bottom", "Bottom")]);
+    let cy = row(ui, area, &mut y, "Height", "");
+    let mut hh = app.cfg.bar.height as f64;
+    if ui.stepper("height", right(area), cy, &mut hh, 16.0, 36.0, 1.0, &|v| format!("{v} px")) {
+        app.cfg.bar.height = hh as u16;
+    }
+    let cy = row(ui, area, &mut y, "Clock format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
+    ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%H:%M", false);
+    let cy = row(ui, area, &mut y, "CPU / memory refresh", "Longer = less power");
+    let mut si = app.cfg.bar.sys_interval as f64;
+    if ui.stepper("sysint", right(area), cy, &mut si, 1.0, 60.0, 1.0, &|v| format!("{v} s")) {
+        app.cfg.bar.sys_interval = si as u64;
+    }
+
+    y += 10.0;
+    section(ui, area, &mut y, "Modules on the right (top = leftmost)");
+    let p = ui.p;
+    let rows_avail = (((area.y + area.h) - y) / 32.0).floor().max(1.0) as usize;
+    // enabled ones in order, then disabled ones
+    let mut order: Vec<String> = app.cfg.bar.right.clone();
+    for (m, _) in MODULES {
+        if !order.iter().any(|o| o == m) {
+            order.push(m.to_string());
+        }
+    }
+    if ui.inp.wheel != 0 && R::new(area.x, y, area.w, rows_avail as f64 * 32.0).contains(ui.inp.mouse) {
+        app.module_scroll = (app.module_scroll as i32 + ui.inp.wheel).clamp(0, order.len().saturating_sub(rows_avail) as i32) as usize;
+        ui.inp.wheel = 0;
+    }
+    let n_enabled = app.cfg.bar.right.len();
+    for (i, m) in order.iter().enumerate().skip(app.module_scroll).take(rows_avail) {
+        let cy = y + 16.0;
+        let label = MODULES.iter().find(|(k, _)| k == m).map(|x| x.1).unwrap_or(m);
+        let mut on = app.cfg.bar.right.contains(m);
+        ui.rect(R::new(area.x, y + 2.0, area.w, 28.0), 6.0, p.mantle);
+        if ui.toggle(&format!("mod/{m}"), area.x + 44.0, cy, &mut on) {
+            if on {
+                app.cfg.bar.right.push(m.clone());
+            } else {
+                app.cfg.bar.right.retain(|x| x != m);
+            }
+        }
+        ui.text(&ui.f.body, label, area.x + 56.0, cy, if on { p.text } else { p.overlay1 });
+        if on {
+            let up = R::new(right(area) - 60.0, y + 4.0, 26.0, 24.0);
+            let dn = R::new(right(area) - 30.0, y + 4.0, 26.0, 24.0);
+            let (hu, cu) = ui.hit(ui::id(&format!("up/{m}")), up);
+            let (hd, cd) = ui.hit(ui::id(&format!("dn/{m}")), dn);
+            if hu {
+                ui.rect(up, 5.0, p.surface0);
+            }
+            if hd {
+                ui.rect(dn, 5.0, p.surface0);
+            }
+            ui.text(&ui.f.body, "\u{f0143}", up.x + 6.0, up.y + 12.0, if i == 0 { p.surface2 } else { p.subtext0 });
+            ui.text(&ui.f.body, "\u{f0140}", dn.x + 6.0, dn.y + 12.0, if i + 1 >= n_enabled { p.surface2 } else { p.subtext0 });
+            if cu && i > 0 {
+                app.cfg.bar.right.swap(i, i - 1);
+            }
+            if cd && i + 1 < n_enabled {
+                app.cfg.bar.right.swap(i, i + 1);
+            }
+        }
+        y += 32.0;
+    }
+}
+
+fn chrono_now(fmt: &str) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    // chrono panics on some invalid formats when displayed; write! returns Err instead.
+    if write!(s, "{}", chrono_local().format(fmt)).is_err() {
+        return "invalid format".into();
+    }
+    s
+}
+
+fn chrono_local() -> chrono::DateTime<chrono::Local> {
+    chrono::Local::now()
+}
+
+fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Wallpaper", "Animated GIFs pause when covered, on battery, and when the screen is off");
+    // thumbnail
+    let tr = R::new(area.x, y, 240.0, 135.0);
+    let path = expand(app.wall_text.trim());
+    if app.thumb.as_ref().map(|t| t.path != path).unwrap_or(true) {
+        app.thumb = Some(Thumb { surf: thumbnail(&path, 240, 135, ui.p), path: path.clone() });
+    }
+    ui.rect(tr, 8.0, ui.p.surface0);
+    if let Some(s) = app.thumb.as_ref().and_then(|t| t.surf.as_ref()) {
+        ui.cr.save().ok();
+        x::rounded(ui.cr, tr.x, tr.y, tr.w, tr.h, 8.0);
+        ui.cr.clip();
+        let _ = ui.cr.set_source_surface(s, tr.x, tr.y);
+        let _ = ui.cr.paint();
+        ui.cr.restore().ok();
+    } else {
+        let t = if app.wall_text.trim().is_empty() { "solid colour" } else { "can't read this file" };
+        let w = ui.measure(&ui.f.small, t);
+        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0, ui.p.overlay1);
+    }
+    let bx = tr.x + tr.w + 20.0;
+    ui.text(&ui.f.small, "FILE", bx, y + 8.0, ui.p.overlay1);
+    ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) - bx, 30.0), &mut app.wall_text, "~/Pictures/night.gif  (empty = solid colour)", false);
+    if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
+        app.browser = Some(find_images());
+        app.browser_scroll = 0;
+    }
+    if ui.button("clearwall", R::new(bx + 120.0, y + 60.0, 110.0, 30.0), "Use colour", false) {
+        app.wall_text.clear();
+    }
+    let new_path = if app.wall_text.trim().is_empty() { None } else { Some(expand(app.wall_text.trim())) };
+    if new_path != app.cfg.wallpaper.path {
+        app.cfg.wallpaper.path = new_path;
+        ui.changed = true;
+    }
+    y += 150.0;
+
+    let cy = row(ui, area, &mut y, "Fit", "");
+    ui.segmented("mode", right(area), cy, &mut app.cfg.wallpaper.mode, &[("cover", "Fill"), ("contain", "Fit")]);
+    let cy = row(ui, area, &mut y, "Max frame rate", "Lower = less power; speed stays the same");
+    let mut f = app.cfg.wallpaper.max_fps as f64;
+    if ui.stepper("fps", right(area), cy, &mut f, 1.0, 30.0, 1.0, &|v| format!("{v} fps")) {
+        app.cfg.wallpaper.max_fps = f as u32;
+    }
+    let cy = row(ui, area, &mut y, "Pause on battery", "Show a still frame when unplugged");
+    ui.toggle("pbat", right(area), cy, &mut app.cfg.wallpaper.pause_on_battery);
+    let cy = row(ui, area, &mut y, "Pause behind windows", "Only animate on an empty workspace");
+    ui.toggle("pcov", right(area), cy, &mut app.cfg.wallpaper.pause_when_covered);
+}
+
+fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Lock screen", "Locks on idle, before suspend, and with mod+Shift+x");
+    let cy = row(ui, area, &mut y, "Style", "dusk: clock + quiet dots · i3lock: minimal, no ring");
+    ui.segmented("lockstyle", right(area), cy, &mut app.cfg.lock.style, &[("dusk", "dusk-lock"), ("i3lock", "i3lock")]);
+    let cy = row(ui, area, &mut y, "Lock after idle", "0 = never lock automatically");
+    let mut m = app.cfg.lock.idle_minutes as f64;
+    if ui.stepper("idle", right(area), cy, &mut m, 0.0, 120.0, 1.0, &|v| if v == 0.0 { "never".to_string() } else { format!("{v} min") }) {
+        app.cfg.lock.idle_minutes = m as u32;
+    }
+    if app.cfg.lock.style == "dusk" {
+        let cy = row(ui, area, &mut y, "Blurred wallpaper", "Behind the clock (still frame, heavily blurred)");
+        ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
+        let cy = row(ui, area, &mut y, "Profile picture", "Put a square image at ~/.face");
+        let has = dusk_core::config::home().join(".face").exists();
+        ui.text_right(&ui.f.small, if has { "found ~/.face" } else { "none — shows your initial" }, right(area), cy, ui.p.overlay1);
+    }
+    y += 16.0;
+    if ui.button("preview-lock", R::new(area.x, y, 170.0, 32.0), "Preview lock screen", false) {
+        // Save first so the preview uses these settings; --preview unlocks with any password.
+        let _ = app.cfg.save();
+        dusk_core::sys::spawn("dusk-lock --preview");
+    }
+    ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
+}
+
+fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Keyboard & apps", "");
+    let vm = if app.hw.is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
+    let cy = row(ui, area, &mut y, "Modifier key", vm);
+    ui.segmented("modkey", right(area), cy, &mut app.cfg.i3.modkey, &[("auto", "Auto"), ("super", "Super"), ("alt", "Alt")]);
+    let cy = row(ui, area, &mut y, "Terminal", "Opened with mod+Enter");
+    ui.text_input("term", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.terminal, "kitty", false);
+    let (mut fam, mut size) = app.cfg.font_parts();
+    let cy = row(ui, area, &mut y, "Font size", "Bar, pickers, window titles (kitty: +1.5)");
+    if ui.stepper("fsize", right(area), cy, &mut size, 7.0, 16.0, 0.5, &|v| format!("{v}")) {
+        app.cfg.set_font(&fam, size);
+    }
+    let cy = row(ui, area, &mut y, "Font", "Needs a Nerd Font for icons");
+    if ui.text_input("ffam", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut fam, "JetBrainsMono Nerd Font", false) {
+        app.cfg.set_font(&fam, size);
+    }
+    // installed nerd fonts as chips
+    let mut x0 = area.x;
+    let chips: Vec<String> = app.fonts_installed.iter().take(6).cloned().collect();
+    for f in chips {
+        let w = ui.measure(&ui.f.small, &f) + 20.0;
+        if x0 + w > right(area) {
+            break;
+        }
+        let r = R::new(x0, y + 6.0, w, 24.0);
+        let (hov, clicked) = ui.hit(ui::id(&format!("font/{f}")), r);
+        let sel = f == fam;
+        ui.rect(r, 12.0, if sel { ui.p.accent } else if hov { ui.p.surface1 } else { ui.p.surface0 });
+        ui.text(&ui.f.small, &f, x0 + 10.0, r.y + 12.0, if sel { ui.p.crust } else { ui.p.subtext1 });
+        if clicked {
+            app.cfg.set_font(&f, size);
+        }
+        x0 += w + 6.0;
+    }
+    y += 44.0;
+    section(ui, area, &mut y, "Shortcuts");
+    let keys = [
+        ("mod+Enter", "terminal"),
+        ("mod+d", "apps"),
+        ("mod+c", "calendar"),
+        ("mod+Shift+n", "Wi-Fi"),
+        ("mod+Shift+b", "Bluetooth"),
+        ("mod+Shift+a", "audio"),
+        ("mod+Esc", "power"),
+        ("mod+Shift+x", "lock"),
+        ("mod+comma", "these settings"),
+        ("mod+q", "close window"),
+    ];
+    let colw = area.w / 2.0;
+    for (i, (k, d)) in keys.iter().enumerate() {
+        let (cx, cy) = (area.x + (i % 2) as f64 * colw, y + (i / 2) as f64 * 22.0 + 8.0);
+        let w = ui.measure(&ui.f.small, k) + 12.0;
+        ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
+        ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
+        ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
+    }
+}
+
+fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
+    let mut y = title(ui, area, "System", "Things that need your password (sudo)");
+    let hw = &app.hw;
+    let facts = [
+        ("Machine", if hw.is_vm() { format!("virtual machine ({})", hw.virt) } else { "real hardware".into() }),
+        ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} — needs nvidia-580xx-dkms (AUR)") } else { n }).unwrap_or_else(|| "none".into())),
+        ("Laptop battery", if hw.battery { "yes — TLP power saving".into() } else { "no".into() }),
+        ("Login manager", hw.display_manager.clone().unwrap_or_else(|| "none".into())),
+        ("Missing tools", if hw.missing_tools.is_empty() { "none".into() } else { hw.missing_tools.join(", ") }),
+    ];
+    for (k, v) in facts {
+        ui.text(&ui.f.small, k, area.x, y + 9.0, ui.p.overlay1);
+        ui.f.body.draw_clipped(ui.cr, &v, area.x + 120.0, y + 9.0, area.w - 120.0, ui.p.text);
+        y += 22.0;
+    }
+    y += 10.0;
+    ui.text(&ui.f.small, "PASSWORD", area.x, y + 8.0, ui.p.overlay1);
+    ui.text_input("sudo", R::new(area.x, y + 18.0, 220.0, 30.0), &mut app.password, "your login password", true);
+    let bx = area.x + 232.0;
+    let by = y + 18.0;
+    let jobs: [(&str, &str, &[&str]); 3] = [
+        ("Install / repair all", "job-all", &["install", "--yes"]),
+        ("Update login screen", "job-greet", &["greeter", "--yes"]),
+        ("Update binaries", "job-bin", &["install", "--yes", "--no-packages", "--no-greeter"]),
+    ];
+    let mut x0 = bx;
+    for (label, key, args) in jobs {
+        let w = ui.measure(&ui.f.bold, label) + 24.0;
+        if ui.button(key, R::new(x0, by, w, 30.0), label, key == "job-all") && !app.job_running {
+            if app.password.is_empty() {
+                app.status = ("Type your password first".into(), true);
+            } else {
+                start_job(app, args, tx.clone());
+            }
+        }
+        x0 += w + 8.0;
+    }
+    y += 60.0;
+    // log
+    let lr = R::new(area.x, y, area.w, (area.y + area.h) - y);
+    ui.rect(lr, 8.0, ui.p.crust);
+    let lines = ((lr.h - 12.0) / 16.0).max(1.0) as usize;
+    let start = app.log.len().saturating_sub(lines);
+    if app.log.is_empty() {
+        ui.text(&ui.f.small, if app.job_running { "starting…" } else { "Output appears here." }, lr.x + 10.0, lr.y + 14.0, ui.p.overlay0);
+    }
+    for (i, l) in app.log[start..].iter().enumerate() {
+        let c = if l.contains("error") || l.contains("failed") { ui.p.red } else if l.starts_with("==>") { ui.p.accent } else { ui.p.subtext0 };
+        ui.f.small.draw_clipped(ui.cr, l, lr.x + 10.0, lr.y + 14.0 + i as f64 * 16.0, lr.w - 20.0, c);
+    }
+}
+
+fn start_job(app: &mut App, args: &[&str], tx: Sender<Msg>) {
+    app.job_running = true;
+    app.log.clear();
+    app.status = ("Working…".into(), false);
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let pw = std::mem::take(&mut app.password);
+    // Save first so the job uses what's on screen.
+    let _ = app.cfg.save();
+    std::thread::spawn(move || {
+        let r = run_job(&args, &pw, &tx);
+        let _ = tx.send(Msg::JobDone(r));
+    });
+}
+
+/// Run `dusk <args>` with sudo answering through our askpass mode (password in a 0600 file
+/// that's deleted afterwards), streaming output into the log.
+fn run_job(args: &[String], pw: &str, tx: &Sender<Msg>) -> Result<(), String> {
+    use std::io::BufRead;
+    use std::os::unix::fs::PermissionsExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let pwfile = PathBuf::from(dir).join(format!("dusk-askpass-{}", std::process::id()));
+    {
+        let f = std::fs::File::create(&pwfile).map_err(|e| e.to_string())?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        std::fs::write(&pwfile, format!("{pw}\n")).map_err(|e| e.to_string())?;
+    }
+    let cleanup = || {
+        let _ = std::fs::write(&pwfile, "");
+        let _ = std::fs::remove_file(&pwfile);
+    };
+    let env = [("SUDO_ASKPASS", exe.display().to_string()), ("DUSK_ASKPASS", pwfile.display().to_string())];
+    // check the password once
+    let ok = std::process::Command::new("sudo").args(["-A", "-k", "-v"]).envs(env.clone()).status().map(|s| s.success()).unwrap_or(false);
+    if !ok {
+        cleanup();
+        return Err("Wrong password (or you're not in the wheel/sudo group)".into());
+    }
+    let mut child = std::process::Command::new(&exe)
+        .args(args)
+        .envs(env)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let err = child.stderr.take();
+    let tx2 = tx.clone();
+    let errt = std::thread::spawn(move || {
+        if let Some(e) = err {
+            for l in std::io::BufReader::new(e).lines().map_while(Result::ok) {
+                let _ = tx2.send(Msg::Log(strip_ansi(&l)));
+            }
+        }
+    });
+    if let Some(o) = child.stdout.take() {
+        for l in std::io::BufReader::new(o).lines().map_while(Result::ok) {
+            let _ = tx.send(Msg::Log(strip_ansi(&l)));
+        }
+    }
+    let st = child.wait().map_err(|e| e.to_string());
+    let _ = errt.join();
+    cleanup();
+    match st? {
+        s if s.success() => Ok(()),
+        _ => Err("Something failed — see the log".into()),
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut esc = false;
+    for c in s.chars() {
+        if esc {
+            if c.is_ascii_alphabetic() {
+                esc = false;
+            }
+        } else if c == '\x1b' {
+            esc = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim_end().to_string()
+}
+
+// ---------------------------------------------------------------- wallpaper helpers
+
+fn find_images() -> Vec<PathBuf> {
+    let home = dusk_core::config::home();
+    let mut out = vec![];
+    let exts = ["gif", "png", "jpg", "jpeg"];
+    fn walk(dir: &std::path::Path, depth: u32, exts: &[&str], out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() && depth > 0 {
+                walk(&p, depth - 1, exts, out);
+            } else if p.extension().and_then(|x| x.to_str()).map(|x| exts.contains(&x.to_lowercase().as_str())).unwrap_or(false) {
+                out.push(p);
+            }
+            if out.len() > 500 {
+                return;
+            }
+        }
+    }
+    for d in ["Pictures", "Wallpapers", "Downloads", "Desktop"] {
+        walk(&home.join(d), 3, &exts, &mut out);
+    }
+    walk(&home, 0, &exts, &mut out);
+    out.sort_by_key(|p| (p.extension().map(|e| e != "gif").unwrap_or(true), p.file_name().map(|n| n.to_ascii_lowercase())));
+    out.dedup();
+    out
+}
+
+fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
+    let p = ui.p;
+    // dim + panel
+    let cr = ui.cr;
+    let (r, g, b) = p.crust.f();
+    cr.set_source_rgba(r, g, b, 0.7);
+    let _ = cr.paint();
+    let pr = R::new(SIDEBAR + 30.0, 30.0, fw - SIDEBAR - 60.0, fh - 60.0);
+    ui.rect(pr, 12.0, p.surface0);
+    ui.rect(R::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, pr.h - 2.0), 11.0, p.base);
+    ui.text(&ui.f.bold, "Choose a wallpaper", pr.x + 18.0, pr.y + 24.0, p.text);
+    ui.text(&ui.f.small, "~/Pictures, ~/Wallpapers, ~/Downloads, ~/Desktop", pr.x + 18.0, pr.y + 44.0, p.overlay1);
+    let close = R::new(pr.x + pr.w - 90.0, pr.y + 12.0, 74.0, 28.0);
+    if ui.button("browser-close", close, "Close", false) {
+        app.browser = None;
+        return;
+    }
+    let files = app.browser.clone().unwrap_or_default();
+    let list = R::new(pr.x + 10.0, pr.y + 60.0, pr.w - 20.0, pr.h - 70.0);
+    let rows = (list.h / 30.0) as usize;
+    if ui.inp.wheel != 0 {
+        app.browser_scroll = (app.browser_scroll as i32 + ui.inp.wheel * 3).clamp(0, files.len().saturating_sub(rows) as i32) as usize;
+        ui.inp.wheel = 0;
+    }
+    if files.is_empty() {
+        ui.text(&ui.f.body, "No .gif / .png / .jpg found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
+    }
+    let home = dusk_core::config::home();
+    for (i, f) in files.iter().enumerate().skip(app.browser_scroll).take(rows) {
+        let r = R::new(list.x, list.y + (i - app.browser_scroll) as f64 * 30.0, list.w, 28.0);
+        let (hov, clicked) = ui.hit(ui::id(&format!("file/{}", f.display())), r);
+        if hov {
+            ui.rect(r, 6.0, p.surface0);
+        }
+        let is_gif = f.extension().map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false);
+        ui.text(&ui.f.body, if is_gif { "\u{f0d78}" } else { "\u{f02e9}" }, r.x + 10.0, r.y + 14.0, if is_gif { p.accent } else { p.blue });
+        let shown = f.strip_prefix(&home).map(|s| format!("~/{}", s.display())).unwrap_or_else(|_| f.display().to_string());
+        ui.f.body.draw_clipped(ui.cr, &shown, r.x + 34.0, r.y + 14.0, r.w - 120.0, p.text);
+        if is_gif {
+            ui.text_right(&ui.f.small, "animated", r.x + r.w - 10.0, r.y + 14.0, p.overlay1);
+        }
+        if clicked {
+            app.wall_text = shown;
+            app.browser = None;
+            ui.changed = true;
+            return;
+        }
+    }
+}
+
+fn thumbnail(path: &std::path::Path, w: u32, h: u32, p: &Palette) -> Option<cairo::ImageSurface> {
+    if !path.is_file() {
+        return None;
+    }
+    let img = image::open(path).ok()?.to_rgba8();
+    // cover-crop to w×h
+    let s = (w as f64 / img.width() as f64).max(h as f64 / img.height() as f64);
+    let (nw, nh) = (((img.width() as f64) * s).ceil() as u32, ((img.height() as f64) * s).ceil() as u32);
+    let scaled = image::imageops::resize(&img, nw.max(1), nh.max(1), image::imageops::FilterType::Triangle);
+    let (ox, oy) = ((nw.saturating_sub(w)) / 2, (nh.saturating_sub(h)) / 2);
+    let crop = image::imageops::crop_imm(&scaled, ox, oy, w.min(nw), h.min(nh)).to_image();
+    let mut surf = cairo::ImageSurface::create(cairo::Format::Rgb24, crop.width() as i32, crop.height() as i32).ok()?;
+    let stride = surf.stride() as usize;
+    {
+        let mut d = surf.data().ok()?;
+        for (y, row) in crop.rows().enumerate() {
+            for (x, px) in row.enumerate() {
+                let a = px[3] as u32;
+                let bl = |c: u8, b: u8| ((c as u32 * a + b as u32 * (255 - a)) / 255) as u8;
+                let o = y * stride + x * 4;
+                d[o] = bl(px[2], p.base.2);
+                d[o + 1] = bl(px[1], p.base.1);
+                d[o + 2] = bl(px[0], p.base.0);
+                d[o + 3] = 255;
+            }
+        }
+    }
+    Some(surf)
+}
+
+fn installed_nerd_fonts() -> Vec<String> {
+    let out = dusk_core::sys::output("fc-list", &[":spacing=mono", "family"]);
+    let mut v: Vec<String> = out
+        .lines()
+        .flat_map(|l| l.split(',').next().map(|s| s.trim().to_string()))
+        .filter(|f| f.contains("Nerd Font") && !f.contains("Propo") && !f.ends_with(" Mono"))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}

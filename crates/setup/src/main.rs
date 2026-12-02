@@ -1,5 +1,6 @@
 //! `dusk` — one command to turn a fresh Arch install into the dusk i3 desktop.
 //!
+//!   dusk                opens Dusk Settings (graphical)
 //!   dusk install        packages + binaries + configs + login screen (asks before big changes)
 //!   dusk configs        only (re)write your user configs (i3, kitty, xinitrc, dusk)
 //!   dusk greeter        only set up the login screen (greetd + dusk-greet)
@@ -7,6 +8,8 @@
 //!   dusk palette        print the colours in use
 
 mod detect;
+mod gui;
+mod render;
 mod steps;
 
 use clap::{Args, Parser, Subcommand};
@@ -15,11 +18,13 @@ use clap::{Args, Parser, Subcommand};
 #[command(name = "dusk", version, about = "Set up the dusk i3 desktop (Catppuccin Mocha, low power)")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Open the Dusk Settings window (same as running `dusk` with no arguments)
+    Settings,
     /// Install everything on this machine
     Install(Opts),
     /// Only write user configs (i3, kitty, ~/.xinitrc, ~/.config/dusk)
@@ -49,29 +54,52 @@ pub struct Opts {
     /// Keep your current login manager
     #[arg(long)]
     pub no_greeter: bool,
-    /// Modifier key: super or alt (default: alt in a VM, super otherwise)
+    /// Modifier key: super, alt or auto (auto = alt in a VM, super otherwise)
     #[arg(long = "mod")]
     pub modkey: Option<String>,
     /// NVIDIA setup: auto, yes, no
     #[arg(long, default_value = "auto")]
     pub nvidia: String,
     /// Background darkening, 0.0 – 0.9 (0.3 = 30% darker than Mocha)
-    #[arg(long, default_value_t = 0.30)]
-    pub darken: f64,
+    #[arg(long)]
+    pub darken: Option<f64>,
+    /// Accent colour: mauve, blue, lavender, pink, peach, green, teal, …
+    #[arg(long)]
+    pub accent: Option<String>,
     /// Wallpaper: a .gif (animated) or .png/.jpg
     #[arg(long)]
     pub wallpaper: Option<String>,
     /// Terminal command
-    #[arg(long, default_value = "kitty")]
-    pub terminal: String,
+    #[arg(long)]
+    pub terminal: Option<String>,
     /// Font family (must be installed)
-    #[arg(long, default_value = "JetBrainsMono Nerd Font")]
-    pub font: String,
+    #[arg(long)]
+    pub font: Option<String>,
 }
 
 fn main() {
+    // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
+    // sits in a 0600 file it deletes right after the job.
+    if let Ok(f) = std::env::var("DUSK_ASKPASS") {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "doctor", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+            print!("{}", std::fs::read_to_string(f).unwrap_or_default());
+            return;
+        }
+    }
     let cli = Cli::parse();
-    let res = match cli.cmd {
+    let Some(cmd) = cli.cmd else {
+        if std::env::var_os("DISPLAY").is_none() {
+            eprintln!("No graphical session found. Run `dusk --help` for the command-line tools.");
+            std::process::exit(2);
+        }
+        if let Err(e) = gui::run() {
+            eprintln!("dusk: {e}");
+            std::process::exit(1);
+        }
+        return;
+    };
+    let res = match cmd {
+        Cmd::Settings => gui::run(),
         Cmd::Install(o) => steps::install(&o),
         Cmd::Configs(o) => {
             let hw = detect::detect();

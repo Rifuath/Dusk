@@ -326,6 +326,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dusk-lock"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "chrono",
+ "dusk-core",
+ "image",
+ "libc",
+ "x11rb",
+]
+
+[[package]]
 name = "dusk-pick"
 version = "0.1.0"
 dependencies = [
@@ -339,8 +351,12 @@ dependencies = [
 name = "dusk-setup"
 version = "0.1.0"
 dependencies = [
+ "cairo-rs",
+ "chrono",
  "clap",
  "dusk-core",
+ "image",
+ "x11rb",
 ]
 
 [[package]]

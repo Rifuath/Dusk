@@ -1,0 +1,14 @@
+[package]
+name = "dusk-lock"
+description = "Calm lock screen for X11 (no typing ring), PAM authentication"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+x11rb.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
+libc = "0.2"
