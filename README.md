@@ -32,8 +32,8 @@ Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt.
 | `dusk-pick` | Popups: **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power, **screenshot** |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
-| `dusk-greet` | Login screen for greetd, drawn on the text console |
-| `dusk-lock` | Lock screen: clock, avatar, quiet password dots (no ring); checks your password through PAM |
+| `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: rounded panel, welcome, big clock, user/password pills |
+| `dusk-lock` | Lock screen: blurred wallpaper with a frosted centre panel — welcome, clock, user and password pills, now playing; checks your password through PAM |
 
 ## Install (fresh Arch)
 
@@ -159,6 +159,7 @@ gtk_theme = "Adwaita-dark"
 style = "dusk"       # dusk | i3lock
 idle_minutes = 10
 show_wallpaper = true
+show_media = true     # now playing card on the lock screen
 
 [bar]
 height = 22
@@ -201,6 +202,7 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   screen is blanked.
 - **kitty:** no cursor blinking, synced to vblank.
 - **The lock screen draws only when something changes**, and its clock wakes once a minute.
+  Now playing comes from one `playerctl --follow` process (no polling) that stops on unlock.
 - **The login screen is text-mode.** No X server or GPU is started just to log in.
 - **Laptops:** TLP, plus NVIDIA RTD3 so the dGPU is fully off unless you `prime-run` something.
 

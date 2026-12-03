@@ -847,6 +847,8 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
     if app.cfg.lock.style == "dusk" {
         let cy = row(ui, area, &mut y, "Blurred wallpaper", "Behind the clock (still frame, heavily blurred)");
         ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
+        let cy = row(ui, area, &mut y, "Now playing", "Song, artist and cover from Spotify, browsers, mpv…");
+        ui.toggle("lockmedia", right(area), cy, &mut app.cfg.lock.show_media);
         let cy = row(ui, area, &mut y, "Profile picture", "Put a square image at ~/.face");
         let has = dusk_core::config::home().join(".face").exists();
         ui.text_right(&ui.f.small, if has { "found ~/.face" } else { "none — shows your initial" }, right(area), cy, ui.p.overlay1);

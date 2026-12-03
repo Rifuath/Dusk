@@ -1,4 +1,5 @@
-//! dusk-greet — a small login screen for greetd, drawn on the text console.
+//! dusk-greet — a small login screen for greetd, drawn on the text console: one rounded
+//! panel with a welcome, a big clock, and user / password pills (the lock screen's layout).
 //!
 //! No X server or GPU is started just to log in, so it costs next to nothing.
 //! On a real VT it reprograms the 16 console colours to the darker Mocha palette.
@@ -17,6 +18,13 @@ use std::io::{stdout, Write};
 use std::time::Duration;
 
 const CACHE: &str = "/var/cache/dusk-greet/last";
+/// Panel size in cells (fits an 80x25 console).
+const PANEL_W: u16 = 46;
+const PANEL_H: u16 = 19;
+const PAD: u16 = 4;
+/// Boot messages (`[ OK ] Finished …`) can still land on the console after we start;
+/// redraw every couple of seconds for this long, then only on the minute and on keys.
+const SETTLE: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -47,13 +55,13 @@ struct St {
 #[derive(Clone, Copy)]
 enum C {
     Bg,
+    Panel,
     Field,
     Text,
     Dim,
     Accent,
     Red,
     Green,
-    Border,
 }
 
 struct Paint {
@@ -70,21 +78,21 @@ impl Paint {
                 C::Green => Color::DarkGreen,
                 C::Field => Color::DarkYellow,
                 C::Accent => Color::DarkBlue,
-                C::Border => Color::DarkMagenta,
+                C::Panel => Color::DarkMagenta,
                 C::Dim => Color::DarkCyan,
                 C::Text => Color::Grey,
             };
         }
         let p = &self.pal;
         let r = match c {
-            C::Bg => p.base,
+            C::Bg => p.crust,
+            C::Panel => p.base,
             C::Field => p.surface0,
             C::Text => p.text,
             C::Dim => p.overlay1,
             C::Accent => p.accent,
             C::Red => p.red,
             C::Green => p.green,
-            C::Border => p.surface1,
         };
         Color::Rgb { r: r.0, g: r.1, b: r.2 }
     }
@@ -96,12 +104,12 @@ impl Paint {
         }
         let p = &self.pal;
         let map = [
-            (0, p.base),
+            (0, p.crust),
             (1, p.red),
             (2, p.green),
             (3, p.surface0),
             (4, p.accent),
-            (5, p.surface1),
+            (5, p.base),
             (6, p.overlay1),
             (7, p.text),
             (8, p.surface2),
@@ -173,6 +181,7 @@ fn on_linux_vt() -> bool {
 }
 
 fn ui(st: &mut St, paint: &Paint, preview: bool) -> std::io::Result<()> {
+    let started = std::time::Instant::now();
     loop {
         draw(st, paint)?;
         if preview && std::env::var("DUSK_PREVIEW_ONCE").is_ok() {
@@ -181,16 +190,15 @@ fn ui(st: &mut St, paint: &Paint, preview: bool) -> std::io::Result<()> {
         }
         // Wake at the next minute boundary for the clock, otherwise only on keys.
         let now = Local::now();
-        let wait = Duration::from_millis(((60 - now.second() as u64) * 1000).saturating_sub(now.nanosecond() as u64 / 1_000_000) + 20);
+        let mut wait = Duration::from_millis(((60 - now.second() as u64) * 1000).saturating_sub(now.nanosecond() as u64 / 1_000_000) + 20);
+        if started.elapsed() < SETTLE {
+            wait = wait.min(Duration::from_secs(2));
+        }
         if !event::poll(wait)? {
             continue;
         }
         match event::read()? {
-            Event::Key(k) if k.kind != KeyEventKind::Release => {
-                if handle(st, k, preview) {
-                    return Ok(());
-                }
-            }
+            Event::Key(k) if k.kind != KeyEventKind::Release && handle(st, k, preview) => return Ok(()),
             _ => {}
         }
     }
@@ -407,71 +415,93 @@ fn big_clock(t: &str) -> Vec<String> {
 fn draw(st: &St, p: &Paint) -> std::io::Result<()> {
     let mut o = stdout();
     let (cols, rows) = terminal::size()?;
-    queue!(o, SetBackgroundColor(p.c(C::Bg)), terminal::Clear(terminal::ClearType::All))?;
+    queue!(o, SetAttribute(Attribute::Reset), SetBackgroundColor(p.c(C::Bg)), terminal::Clear(terminal::ClearType::All))?;
     let now = Local::now();
-    let clock = big_clock(&now.format("%H:%M").to_string());
-    let bw: u16 = 34; // box width
-    let total_h: u16 = 5 + 1 + 1 + 1 + 7 + 1 + 1;
-    let top = rows.saturating_sub(total_h) / 2;
-    let cx = |w: usize| cols.saturating_sub(w as u16) / 2;
 
     let at = |o: &mut std::io::Stdout, x: u16, y: u16, fg: C, bg: C, s: &str| -> std::io::Result<()> {
         queue!(o, cursor::MoveTo(x, y), SetForegroundColor(p.c(fg)), SetBackgroundColor(p.c(bg)), Print(s))
     };
 
-    let mut y = top;
-    for line in &clock {
-        at(&mut o, cx(line.chars().count()), y, C::Accent, C::Bg, line)?;
-        y += 1;
+    // ---- the panel: a filled card whose top/bottom are half-block rows inset by one cell,
+    // which reads as rounded corners on a text console (only CP437 glyphs, so it works on a VT).
+    let pw: u16 = PANEL_W.min(cols);
+    let x0 = cols.saturating_sub(pw) / 2;
+    let y0 = rows.saturating_sub(PANEL_H + 2) / 2;
+    let edge = "▄".repeat(pw.saturating_sub(2) as usize);
+    at(&mut o, x0 + 1, y0, C::Panel, C::Bg, &edge)?;
+    for r in 1..PANEL_H - 1 {
+        at(&mut o, x0, y0 + r, C::Text, C::Panel, &" ".repeat(pw as usize))?;
     }
-    y += 1;
-    let date = now.format("%A, %-d %B").to_string();
-    at(&mut o, cx(date.chars().count()), y, C::Dim, C::Bg, &date)?;
-    y += 2;
+    at(&mut o, x0 + 1, y0 + PANEL_H - 1, C::Panel, C::Bg, &edge.replace('▄', "▀"))?;
 
-    // box
-    let x0 = cx(bw as usize);
-    let inner = bw as usize - 2;
-    at(&mut o, x0, y, C::Border, C::Bg, &format!("┌{}┐", "─".repeat(inner)))?;
-    for i in 1..=5 {
-        at(&mut o, x0, y + i, C::Border, C::Bg, &format!("│{}│", " ".repeat(inner)))?;
+    let lx = x0 + PAD;
+    let iw = pw.saturating_sub(2 * PAD) as usize; // content width
+
+    queue!(o, SetAttribute(Attribute::Bold))?;
+    at(&mut o, lx, y0 + 2, C::Text, C::Panel, "Welcome!")?;
+    queue!(o, SetAttribute(Attribute::NormalIntensity))?;
+
+    for (i, line) in big_clock(&now.format("%H:%M").to_string()).iter().enumerate() {
+        at(&mut o, lx, y0 + 4 + i as u16, C::Accent, C::Panel, line)?;
     }
-    at(&mut o, x0, y + 6, C::Border, C::Bg, &format!("└{}┘", "─".repeat(inner)))?;
+    at(&mut o, lx, y0 + 10, C::Dim, C::Panel, &now.format("%A, %B %-d").to_string())?;
 
-    let field = |o: &mut std::io::Stdout, row: u16, label: &str, value: &str, active: bool| -> std::io::Result<()> {
-        let fx = x0 + 2;
-        at(o, fx, row, if active { C::Accent } else { C::Dim }, C::Bg, label)?;
-        let vx = fx + 6;
-        let vw = inner - 9;
-        let mut shown: String = value.chars().rev().take(vw - 1).collect::<Vec<_>>().into_iter().rev().collect();
-        if active {
-            shown.push('▏');
-        }
-        let pad = vw.saturating_sub(shown.chars().count());
-        if active {
-            queue!(o, SetAttribute(Attribute::Bold))?;
-        }
-        at(o, vx, row, C::Text, C::Field, &format!(" {shown}{}", " ".repeat(pad)))?;
-        queue!(o, SetAttribute(Attribute::Reset))
-    };
-    field(&mut o, y + 2, "user", &st.user, st.field == Field::User)?;
     let dots = "•".repeat(st.pass.chars().count());
-    field(&mut o, y + 4, "pass", &dots, st.field == Field::Pass)?;
-    y += 8;
+    pill(&mut o, p, lx, y0 + 12, iw, "user", &st.user, "username", st.field == Field::User)?;
+    pill(&mut o, p, lx, y0 + 14, iw, "pass", &dots, "password", st.field == Field::Pass)?;
 
     let sess = st.sessions.get(st.sess).map(|s| s.name.as_str()).unwrap_or("i3");
-    let line = format!("‹ {sess} ›  ·  {}", st.host);
-    at(&mut o, cx(line.chars().count()), y, C::Dim, C::Bg, &line)?;
-    y += 1;
+    let (l, r) = if p.vt { ("<", ">") } else { ("‹", "›") };
+    let left = format!("{l} {sess} {r}");
+    at(&mut o, lx, y0 + 16, C::Dim, C::Panel, &left)?;
+    let host: String = st.host.chars().take(iw.saturating_sub(left.chars().count() + 2)).collect();
+    at(&mut o, lx + (iw - host.chars().count()) as u16, y0 + 16, C::Dim, C::Panel, &host)?;
+
+    // ---- under the panel
+    let cx = |w: usize| cols.saturating_sub(w as u16) / 2;
     if !st.msg.is_empty() {
         let c = if st.msg_err { C::Red } else { C::Green };
-        at(&mut o, cx(st.msg.chars().count()), y, c, C::Bg, &st.msg)?;
+        at(&mut o, cx(st.msg.chars().count()), y0 + PANEL_H + 1, c, C::Bg, &st.msg)?;
     }
-
-    let help = "tab switch   ←/→ session   F2 user   F11 off   F12 reboot";
-    let help = if (help.len() as u16) < cols { help } else { "F11 off  F12 reboot" };
-    at(&mut o, cx(help.chars().count()), rows.saturating_sub(1), C::Border, C::Bg, help)?;
+    let help = "tab switch · ←/→ session · F2 user · F11 off · F12 reboot";
+    let help = if (help.chars().count() as u16) < cols { help } else { "F11 off · F12 reboot" };
+    at(&mut o, cx(help.chars().count()), rows.saturating_sub(1), C::Dim, C::Bg, help)?;
     o.flush()
+}
+
+/// One rounded input row:  ▐ user  value▌            ▌
+/// The left cap turns accent when the field is active.
+#[allow(clippy::too_many_arguments)]
+fn pill(o: &mut std::io::Stdout, p: &Paint, x: u16, y: u16, w: usize, label: &str, value: &str, placeholder: &str, active: bool) -> std::io::Result<()> {
+    let at = |o: &mut std::io::Stdout, x: u16, fg: C, bg: C, s: &str| -> std::io::Result<()> {
+        queue!(o, cursor::MoveTo(x, y), SetForegroundColor(p.c(fg)), SetBackgroundColor(p.c(bg)), Print(s))
+    };
+    at(o, x, if active { C::Accent } else { C::Field }, C::Panel, "▐")?;
+    let label = format!(" {label}  ");
+    if active {
+        queue!(o, SetAttribute(Attribute::Bold))?;
+    }
+    at(o, x + 1, if active { C::Accent } else { C::Dim }, C::Field, &label)?;
+    queue!(o, SetAttribute(Attribute::NormalIntensity))?;
+    let vx = x + 1 + label.chars().count() as u16;
+    let vw = w.saturating_sub(3 + label.chars().count()); // room for text + cursor
+    let shown: String = {
+        let v: Vec<char> = value.chars().collect();
+        v[v.len().saturating_sub(vw.saturating_sub(1))..].iter().collect()
+    };
+    let mut used = shown.chars().count();
+    at(o, vx, C::Text, C::Field, &shown)?;
+    if active {
+        at(o, vx + used as u16, C::Accent, C::Field, "▌")?;
+        used += 1;
+    }
+    if value.is_empty() {
+        let ph: String = placeholder.chars().take(vw.saturating_sub(used)).collect();
+        at(o, vx + used as u16, C::Dim, C::Field, &ph)?;
+        used += ph.chars().count();
+    }
+    at(o, vx + used as u16, C::Text, C::Field, &" ".repeat(vw.saturating_sub(used) + 1))?;
+    at(o, x + w as u16 - 1, C::Field, C::Panel, "▌")
 }
 
 #[cfg(test)]

@@ -90,6 +90,8 @@ pub struct LockConfig {
     pub idle_minutes: u32,
     /// Show a dimmed, blurred wallpaper behind the lock screen.
     pub show_wallpaper: bool,
+    /// Show what's playing (MPRIS: Spotify, browsers, mpv…) on the lock screen.
+    pub show_media: bool,
 }
 
 impl Default for I3Config {
@@ -100,7 +102,7 @@ impl Default for I3Config {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true }
+        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true, show_media: true }
     }
 }
 
