@@ -61,6 +61,8 @@ pub struct Spec {
     pub title: &'static str,
     /// Row height in px.
     pub row: f64,
+    /// Launcher style: no title bar, big search box, icon + name rows, no status line.
+    pub compact: bool,
     pub filterable: bool,
     pub rows: usize,
     pub width: u16,
@@ -69,11 +71,11 @@ pub struct Spec {
 
 pub fn spec(k: Kind) -> Spec {
     match k {
-        Kind::Apps => Spec { title: "Apps", row: 44.0, filterable: true, rows: 9, width: 560, placeholder: "Search apps or type a command…" },
-        Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
-        Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, filterable: false, rows: 7, width: 300, placeholder: "" },
-        Kind::Audio => Spec { title: "Audio", row: 26.0, filterable: false, rows: 8, width: 330, placeholder: "" },
-        Kind::Power => Spec { title: "Power", row: 26.0, filterable: false, rows: 5, width: 220, placeholder: "" },
+        Kind::Apps => Spec { title: "Apps", row: 38.0, compact: true, filterable: true, rows: 9, width: 440, placeholder: "Search apps or type a command…" },
+        Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, compact: false, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
+        Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, compact: false, filterable: false, rows: 7, width: 300, placeholder: "" },
+        Kind::Audio => Spec { title: "Audio", row: 26.0, compact: false, filterable: false, rows: 8, width: 330, placeholder: "" },
+        Kind::Power => Spec { title: "Power", row: 26.0, compact: false, filterable: false, rows: 5, width: 220, placeholder: "" },
     }
 }
 

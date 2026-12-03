@@ -11,10 +11,24 @@ use std::sync::mpsc::{channel, Sender};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const PAD: f64 = 8.0;
-const HEAD: f64 = 24.0;
-const INPUT: f64 = 28.0;
-const STATUS: f64 = 20.0;
+/// Paddings and band heights of a picker.
+#[derive(Clone, Copy)]
+struct Lay {
+    pad: f64,
+    head: f64,
+    input: f64,
+    /// space under the search box
+    gap: f64,
+    status: f64,
+}
+
+fn lay(spec: &sources::Spec) -> Lay {
+    if spec.compact {
+        Lay { pad: 14.0, head: 0.0, input: 38.0, gap: 10.0, status: 0.0 }
+    } else {
+        Lay { pad: 8.0, head: 24.0, input: 28.0, gap: 6.0, status: 20.0 }
+    }
+}
 
 enum Msg {
     X(Event),
@@ -31,6 +45,8 @@ struct Ui {
     font: Font,
     bold: Font,
     small: Font,
+    /// Row label font in the launcher style.
+    big: Font,
     items: Vec<Item>,
     shown: Vec<usize>,
     sel: usize,
@@ -43,6 +59,7 @@ struct Ui {
     /// Item whose activation is in flight (so a NeedPassword reply knows the network).
     pending: Option<Item>,
     busy: bool,
+    lay: Lay,
     /// App icons by name, loaded the first time a row shows them.
     images: HashMap<String, Option<cairo::ImageSurface>>,
     icon_theme: String,
@@ -54,14 +71,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let spec = sources::spec(kind);
     let pal = cfg.palette();
     let font = Font::new(&cfg.font);
-    let input_h = if spec.filterable { INPUT + 6.0 } else { 0.0 };
-    let h = (PAD * 2.0 + HEAD + input_h + spec.row * spec.rows as f64 + STATUS) as u16;
+    let l = lay(&spec);
+    let input_h = if spec.filterable { l.input + l.gap } else { 0.0 };
+    let h = (l.pad * 2.0 + l.head + input_h + spec.row * spec.rows as f64 + l.status) as u16;
     let w = spec.width;
     let rect = place(&xc, args, w, h);
     let mut ui = Ui {
         kind,
         bold: font.bold(),
         small: font.sized(0.9),
+        big: font.sized(1.12),
         font,
         pal,
         items: vec![],
@@ -75,6 +94,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         confirm: None,
         pending: None,
         busy: false,
+        lay: l,
         images: HashMap::new(),
         icon_theme: if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() },
         w,
@@ -379,12 +399,12 @@ fn hover(ui: &mut Ui, x: f64, y: f64) -> bool {
 }
 
 fn rows_top(ui: &Ui) -> f64 {
-    PAD + HEAD + if ui.spec.filterable { INPUT + 6.0 } else { 0.0 }
+    ui.lay.pad + ui.lay.head + if ui.spec.filterable { ui.lay.input + ui.lay.gap } else { 0.0 }
 }
 
 fn row_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
     let top = rows_top(ui);
-    if x < PAD || x > ui.w as f64 - PAD || y < top {
+    if x < ui.lay.pad || x > ui.w as f64 - ui.lay.pad || y < top {
         return None;
     }
     let r = ((y - top) / ui.spec.row) as usize;
@@ -418,7 +438,7 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
         _ => return true,
     }
     // header toggle chip
-    if y < PAD + HEAD && x > ui.w as f64 - 60.0 && ui.toggle.is_some() {
+    if y < ui.lay.pad + ui.lay.head && x > ui.w as f64 - 60.0 && ui.toggle.is_some() {
         flip_toggle(ui, tx);
         return true;
     }
@@ -439,14 +459,25 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
     let (w, h) = (ui.w as f64, ui.h as f64);
     {
         let cr = cairo::Context::new(&surf)?;
+        let compact = ui.spec.compact;
+        let pad = ui.lay.pad;
         x::panel_bg(&cr, w, h, p.base, p.surface1);
+        if compact {
+            // a slightly stronger outline, following the window's rounded corners
+            x::set(&cr, p.lavender.mix(p.base, 0.35));
+            cr.set_line_width(1.5);
+            x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
+            cr.stroke()?;
+        }
 
         // header
-        let hy = PAD + HEAD / 2.0;
-        ui.bold.draw(&cr, ui.spec.title, PAD + 2.0, hy, p.text);
+        let hy = pad + ui.lay.head / 2.0;
+        if !compact {
+            ui.bold.draw(&cr, ui.spec.title, pad + 2.0, hy, p.text);
+        }
         if let Some(on) = ui.toggle {
             let (cw, ch) = (34.0, 16.0);
-            let cx = w - PAD - cw;
+            let cx = w - ui.lay.pad - cw;
             fill_rounded(&cr, cx, hy - ch / 2.0, cw, ch, ch / 2.0, if on { p.green } else { p.surface1 });
             let knob = if on { cx + cw - ch + 2.0 } else { cx + 2.0 };
             fill_rounded(&cr, knob, hy - ch / 2.0 + 2.0, ch - 4.0, ch - 4.0, (ch - 4.0) / 2.0, if on { p.crust } else { p.overlay1 });
@@ -454,15 +485,16 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             if let Some((v, m)) = dusk_core::sys::volume() {
                 let t = if m { "muted".to_string() } else { format!("{v}%  ◂ ▸") };
                 let (tw, _) = ui.small.measure(&cr, &t);
-                ui.small.draw(&cr, &t, w - PAD - tw, hy, p.subtext0);
+                ui.small.draw(&cr, &t, w - ui.lay.pad - tw, hy, p.subtext0);
             }
         }
 
         // input
-        let mut y = PAD + HEAD;
+        let mut y = ui.lay.pad + ui.lay.head;
         if ui.spec.filterable || ui.password.is_some() {
-            let iy = y + 2.0;
-            fill_rounded(&cr, PAD, iy, w - PAD * 2.0, INPUT, 6.0, p.surface0);
+            let iy = if compact { y } else { y + 2.0 };
+            let ih = ui.lay.input;
+            fill_rounded(&cr, pad, iy, w - pad * 2.0, ih, if compact { 8.0 } else { 6.0 }, p.surface0);
             let (text, color) = if let Some((it, pw)) = &ui.password {
                 if pw.is_empty() {
                     (format!("Password for {}", it.label), p.overlay1)
@@ -475,16 +507,23 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 (ui.query.clone(), p.text)
             };
             let icon = if ui.password.is_some() { ic::LOCK } else { "\u{f0349}" };
-            ui.font.draw(&cr, icon, PAD + 8.0, iy + INPUT / 2.0, p.accent);
-            let tx = PAD + 28.0;
-            let tw = ui.font.draw_clipped(&cr, &text, tx, iy + INPUT / 2.0, w - PAD * 2.0 - 40.0, color);
+            let tx = if compact {
+                // square icon cell on the left of the search box
+                fill_rounded(&cr, pad, iy, ih, ih, 8.0, p.crust);
+                ui.font.draw_centered(&cr, icon, pad + ih / 2.0, iy + ih / 2.0, p.text);
+                pad + ih + 12.0
+            } else {
+                ui.font.draw(&cr, icon, pad + 8.0, iy + ih / 2.0, p.accent);
+                pad + 28.0
+            };
+            let tw = ui.font.draw_clipped(&cr, &text, tx, iy + ih / 2.0, w - pad - tx - 10.0, color);
             // caret
             let typed = ui.password.as_ref().map(|p| !p.1.is_empty()).unwrap_or(!ui.query.is_empty());
             let cx = if typed { tx + tw + 1.0 } else { tx };
             x::set(&cr, p.rosewater);
-            cr.rectangle(cx, iy + 7.0, 1.5, INPUT - 14.0);
+            cr.rectangle(cx, iy + ih * 0.25, 1.5, ih * 0.5);
             cr.fill()?;
-            y += INPUT + 6.0;
+            y += ui.lay.input + ui.lay.gap;
         }
 
         // rows
@@ -496,7 +535,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 (Kind::Apps, _) if !ui.query.is_empty() => "Enter runs it as a command",
                 _ => "Nothing here",
             };
-            ui.small.draw(&cr, msg, PAD + 10.0, y + row / 2.0, p.overlay1);
+            ui.small.draw(&cr, msg, ui.lay.pad + 10.0, y + row / 2.0, p.overlay1);
         }
         for r in 0..ui.spec.rows {
             let idx = ui.scroll + r;
@@ -505,19 +544,22 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             let ry = y + r as f64 * row;
             let cy = ry + row / 2.0;
             if it.header {
-                ui.small.draw(&cr, &it.label, PAD + 6.0, cy + 2.0, p.overlay1);
+                ui.small.draw(&cr, &it.label, ui.lay.pad + 6.0, cy + 2.0, p.overlay1);
                 continue;
             }
             let selected = idx == ui.sel;
-            if selected {
-                fill_rounded(&cr, PAD, ry + 1.0, w - PAD * 2.0, row - 2.0, 6.0, p.surface0);
+            if selected && compact {
+                fill_rounded(&cr, pad, ry + 2.0, w - pad * 2.0, row - 4.0, 6.0, p.surface0);
+            } else if selected {
+                fill_rounded(&cr, pad, ry + 1.0, w - pad * 2.0, row - 2.0, 6.0, p.surface0);
                 x::set(&cr, p.accent);
-                cr.rectangle(PAD, ry + 6.0, 2.0, row - 12.0);
+                cr.rectangle(pad, ry + 6.0, 2.0, row - 12.0);
                 cr.fill()?;
             }
             // real app icon when the theme has one, else the Nerd Font glyph
-            let isz = (row - 14.0).clamp(16.0, 32.0);
-            let mut text_x = PAD + 30.0;
+            let isz = (row - 16.0).clamp(16.0, 32.0);
+            let ix = if compact { pad + 10.0 } else { pad + 12.0 };
+            let mut text_x = pad + 30.0;
             let img = if it.image.is_empty() {
                 None
             } else {
@@ -528,31 +570,32 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                     .as_ref()
             };
             if row > 30.0 {
-                text_x = PAD + 12.0 + isz + 12.0;
+                text_x = ix + isz + 14.0;
             }
             if let Some(s) = img {
-                cr.set_source_surface(s, PAD + 12.0, (cy - isz / 2.0).round())?;
+                cr.set_source_surface(s, ix, (cy - isz / 2.0).round())?;
                 cr.paint()?;
             } else if row > 30.0 {
-                ui.font.draw_centered(&cr, it.icon, PAD + 12.0 + isz / 2.0, cy, it.icon_color);
+                ui.font.draw_centered(&cr, it.icon, ix + isz / 2.0, cy, it.icon_color);
             } else {
-                ui.font.draw(&cr, it.icon, PAD + 9.0, cy, it.icon_color);
+                ui.font.draw(&cr, it.icon, ui.lay.pad + 9.0, cy, it.icon_color);
             }
-            let mut right = w - PAD - 8.0;
+            let mut right = w - ui.lay.pad - 8.0;
             if it.active {
                 let (cw, _) = ui.font.measure(&cr, ic::CHECK);
                 ui.font.draw(&cr, ic::CHECK, right - cw, cy, p.green);
                 right -= cw + 6.0;
             }
-            if !it.detail.is_empty() {
-                let max_detail = (w * 0.35).min(right - PAD - 80.0);
+            if !it.detail.is_empty() && !compact {
+                let max_detail = (w * 0.35).min(right - ui.lay.pad - 80.0);
                 let (dw, _) = ui.small.measure(&cr, &it.detail);
                 let dw = dw.min(max_detail);
                 ui.small.draw_clipped(&cr, &it.detail, right - dw, cy, max_detail, p.overlay2);
                 right -= dw + 8.0;
             }
-            let lc = if it.active || selected { p.text } else { p.subtext1 };
-            ui.font.draw_clipped(&cr, &it.label, text_x, cy, right - text_x, lc);
+            let lc = if compact || it.active || selected { p.text } else { p.subtext1 };
+            let lf = if compact { &ui.big } else { &ui.font };
+            lf.draw_clipped(&cr, &it.label, text_x, cy, right - text_x, lc);
         }
 
         // scroll hint
@@ -566,9 +609,9 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
 
         // status
         if !ui.status.is_empty() {
-            let sy = h - PAD - STATUS / 2.0;
+            let sy = if compact { h - pad / 2.0 } else { h - pad - ui.lay.status / 2.0 };
             let c = if ui.busy { p.yellow } else if ui.confirm.is_some() { p.peach } else { p.red };
-            ui.small.draw_clipped(&cr, &ui.status, PAD + 4.0, sy, w - PAD * 2.0, c);
+            ui.small.draw_clipped(&cr, &ui.status, ui.lay.pad + 4.0, sy, w - ui.lay.pad * 2.0, c);
         } else {
             let hint = match ui.kind {
                 Kind::Audio => "Enter: set default   ←/→: volume",
@@ -578,7 +621,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 _ => "",
             };
             if !hint.is_empty() {
-                ui.small.draw(&cr, hint, PAD + 4.0, h - PAD - STATUS / 2.0, p.overlay0);
+                ui.small.draw(&cr, hint, ui.lay.pad + 4.0, h - ui.lay.pad - ui.lay.status / 2.0, p.overlay0);
             }
         }
     }
