@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-bar"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "libc",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-greet"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "crossterm",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-lock"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-notify"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-pick"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-setup"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-wall"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cairo-rs",
  "dusk-core",

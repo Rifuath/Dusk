@@ -35,11 +35,13 @@ pub struct GtkConfig {
     /// GTK theme name. Adwaita-dark is built into GTK.
     pub gtk_theme: String,
     pub prefer_dark: bool,
+    /// Recolour GTK apps with the dusk theme (a CSS layer in ~/.config/gtk-{3,4}.0/gtk.css).
+    pub dusk_colors: bool,
 }
 
 impl Default for GtkConfig {
     fn default() -> Self {
-        GtkConfig { icon_theme: "Papirus-Dark".into(), cursor_theme: String::new(), cursor_size: 24, gtk_theme: "Adwaita-dark".into(), prefer_dark: true }
+        GtkConfig { icon_theme: "Papirus-Dark".into(), cursor_theme: String::new(), cursor_size: 24, gtk_theme: "Adwaita-dark".into(), prefer_dark: true, dusk_colors: true }
     }
 }
 

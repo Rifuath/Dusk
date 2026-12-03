@@ -4,7 +4,7 @@
 //! own GitHub repositories (shallow `git clone`) or release archives.
 
 use super::ui::{self, Ui, R};
-use super::{right, section, title, App, Msg};
+use super::{right, row, section, title, App, Msg};
 use dusk_core::icons::{self, ThemeInfo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -185,7 +185,11 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.cr.rectangle(area.x - 4.0, area.y, area.w + 8.0, area.h);
     ui.cr.clip();
     let top = area.y - app.icons.scroll;
-    let mut y = title(ui, R { y: top, ..area }, "Icons", "Icon themes and cursors for apps like Thunar and Firefox");
+    let mut y = title(ui, R { y: top, ..area }, "Apps & icons", "Colours, icon themes and cursors for apps like Thunar and Firefox");
+
+    let cy = row(ui, area, &mut y, "Theme GTK apps with dusk colours", "Thunar, file pickers… follow your theme and accent (reopen them to see it)");
+    ui.toggle("gtkcolors", right(area), cy, &mut app.cfg.gtk.dusk_colors);
+    y += 12.0;
 
     let cur_icons = if app.cfg.gtk.icon_theme.is_empty() { icons::current_theme() } else { app.cfg.gtk.icon_theme.clone() };
     let cur_cursor = if app.cfg.gtk.cursor_theme.is_empty() { icons::current_cursor() } else { app.cfg.gtk.cursor_theme.clone() };

@@ -45,7 +45,7 @@ const PAGES: [(Page, &str, &str); 8] = [
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
-    (Page::Icons, "\u{f024b}", "Icons"),
+    (Page::Icons, "\u{f024b}", "Apps & icons"),
     (Page::System, "\u{f0493}", "System"),
 ];
 
@@ -525,7 +525,7 @@ pub(super) fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
 }
 
 /// Label (+ description) on the left; returns the vertical centre for the control.
-fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
+pub(super) fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
     let cy = *y + ROW / 2.0;
     if desc.is_empty() {
         ui.text(&ui.f.body, label, area.x, cy, ui.p.text);

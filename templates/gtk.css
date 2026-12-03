@@ -1,0 +1,287 @@
+/* Your dusk theme for GTK 3 and GTK 4 apps (Thunar, file pickers, Firefox dialogs…).
+   Loaded on top of the GTK theme (Adwaita-dark by default), so anything not listed here
+   keeps that theme's look. Turn it off in Settings → Appearance → "Theme GTK apps". */
+
+/* named colours: libadwaita / GTK4 apps and app-specific CSS read these */
+@define-color accent_color {{accent}};
+@define-color accent_bg_color {{accent}};
+@define-color accent_fg_color {{crust}};
+@define-color window_bg_color {{base}};
+@define-color window_fg_color {{text}};
+@define-color view_bg_color {{mantle}};
+@define-color view_fg_color {{text}};
+@define-color headerbar_bg_color {{crust}};
+@define-color headerbar_fg_color {{text}};
+@define-color headerbar_backdrop_color {{crust}};
+@define-color headerbar_border_color {{surface0}};
+@define-color sidebar_bg_color {{mantle}};
+@define-color sidebar_fg_color {{subtext1}};
+@define-color sidebar_backdrop_color {{mantle}};
+@define-color secondary_sidebar_bg_color {{mantle}};
+@define-color card_bg_color {{surface0}};
+@define-color card_fg_color {{text}};
+@define-color popover_bg_color {{surface0}};
+@define-color popover_fg_color {{text}};
+@define-color dialog_bg_color {{base}};
+@define-color dialog_fg_color {{text}};
+@define-color thumbnail_bg_color {{surface0}};
+@define-color destructive_bg_color {{red}};
+@define-color destructive_fg_color {{crust}};
+@define-color destructive_color {{red}};
+@define-color success_color {{green}};
+@define-color warning_color {{yellow}};
+@define-color error_color {{red}};
+/* GTK3 names */
+@define-color theme_bg_color {{base}};
+@define-color theme_fg_color {{text}};
+@define-color theme_base_color {{mantle}};
+@define-color theme_text_color {{text}};
+@define-color theme_selected_bg_color {{accent}};
+@define-color theme_selected_fg_color {{crust}};
+@define-color theme_unfocused_bg_color {{base}};
+@define-color theme_unfocused_fg_color {{subtext1}};
+@define-color theme_unfocused_base_color {{mantle}};
+@define-color theme_unfocused_selected_bg_color {{surface2}};
+@define-color theme_unfocused_selected_fg_color {{text}};
+@define-color insensitive_bg_color {{base}};
+@define-color insensitive_fg_color {{overlay0}};
+@define-color borders {{surface0}};
+@define-color unfocused_borders {{surface0}};
+
+/* ---- surfaces */
+window, .background, dialog, messagedialog, assistant {
+  background-color: {{base}};
+  color: {{text}};
+}
+.view, iconview, treeview.view, textview text, list, listview, columnview, gridview,
+.content-view, .thunar .standard-view {
+  background-color: {{mantle}};
+  color: {{text}};
+}
+treeview.view header button {
+  background: {{base}};
+  color: {{subtext0}};
+  border-color: {{surface0}};
+}
+headerbar, .titlebar, menubar, windowcontrols {
+  background: {{crust}};
+  color: {{text}};
+  border-color: {{surface0}};
+  box-shadow: none;
+}
+headerbar:backdrop, .titlebar:backdrop {
+  background: {{crust}};
+  color: {{subtext0}};
+}
+toolbar, .toolbar, actionbar, statusbar, searchbar, .location-bar, .path-bar {
+  background: {{base}};
+  color: {{text}};
+  border-color: {{surface0}};
+}
+.sidebar, placessidebar, placessidebar list, stacksidebar, stacksidebar list,
+.navigation-sidebar, .sidebar .view, .sidebar list {
+  background-color: {{mantle}};
+  color: {{subtext1}};
+  border-color: {{surface0}};
+}
+placessidebar row:selected, .sidebar row:selected, .navigation-sidebar > row:selected,
+stacksidebar row:selected {
+  background-color: {{surface0}};
+  color: {{accent}};
+}
+separator, paned > separator {
+  background-color: {{surface0}};
+}
+
+/* ---- selection */
+.view:selected, iconview:selected, treeview.view:selected, flowbox flowboxchild:selected,
+list row:selected, listview > row:selected, gridview > child:selected,
+columnview > listview > row:selected, .view text selection, textview text selection,
+entry selection, label selection, selection {
+  background-color: {{accent}};
+  color: {{crust}};
+}
+.view:selected:backdrop, iconview:selected:backdrop, treeview.view:selected:backdrop {
+  background-color: {{surface2}};
+  color: {{text}};
+}
+rubberband, .rubberband {
+  background-color: alpha({{accent}}, 0.2);
+  border: 1px solid {{accent}};
+}
+
+/* ---- controls */
+entry, spinbutton, searchentry, spinbutton:not(.vertical) {
+  background-image: none;
+  background-color: {{surface0}};
+  color: {{text}};
+  border-color: {{surface1}};
+  box-shadow: none;
+  caret-color: {{rosewater}};
+}
+entry:focus, entry:focus-within, spinbutton:focus-within, searchentry:focus-within {
+  border-color: {{accent}};
+  box-shadow: inset 0 0 0 1px {{accent}};
+}
+entry image, searchentry image {
+  color: {{overlay1}};
+}
+button {
+  background-image: none;
+  background-color: {{surface0}};
+  color: {{text}};
+  border-color: {{surface1}};
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+button:hover {
+  background-color: {{surface1}};
+}
+button:active, button:checked {
+  background-color: {{surface2}};
+  color: {{text}};
+}
+button:disabled {
+  background-color: {{base}};
+  color: {{overlay0}};
+}
+button.flat, headerbar button.flat, toolbar button, .toolbar button, button.titlebutton,
+.path-bar button, popover button.flat, button.image-button.flat {
+  background-color: transparent;
+  border-color: transparent;
+}
+button.flat:hover, toolbar button:hover, .toolbar button:hover, .path-bar button:hover,
+button.titlebutton:hover {
+  background-color: {{surface0}};
+}
+.path-bar button:checked, toolbar button:checked {
+  background-color: {{surface1}};
+  color: {{accent}};
+}
+button.suggested-action, button.default {
+  background-color: {{accent}};
+  color: {{crust}};
+  border-color: {{accent}};
+}
+button.suggested-action:hover {
+  background-color: mix({{accent}}, {{text}}, 0.15);
+}
+button.destructive-action {
+  background-color: {{red}};
+  color: {{crust}};
+  border-color: {{red}};
+}
+check, radio {
+  background-image: none;
+  background-color: {{surface0}};
+  border-color: {{surface2}};
+  color: {{crust}};
+}
+check:checked, radio:checked, check:indeterminate, radio:indeterminate {
+  background-color: {{accent}};
+  border-color: {{accent}};
+}
+switch {
+  background-image: none;
+  background-color: {{surface1}};
+  border-color: {{surface1}};
+}
+switch:checked {
+  background-color: {{accent}};
+  border-color: {{accent}};
+}
+switch slider, switch > slider {
+  background-image: none;
+  background-color: {{text}};
+  border-color: {{surface2}};
+}
+progressbar progress, scale highlight, levelbar block.filled, levelbar block.high {
+  background-image: none;
+  background-color: {{accent}};
+  border-color: {{accent}};
+}
+progressbar trough, scale trough, levelbar trough {
+  background-color: {{surface0}};
+  border-color: {{surface0}};
+}
+scale slider {
+  background-image: none;
+  background-color: {{text}};
+  border-color: {{surface2}};
+}
+
+/* ---- menus, popovers, tooltips */
+menu, .menu, .context-menu, popover, popover.background, popover > contents,
+popover.menu > contents, popover > arrow {
+  background-color: {{surface0}};
+  color: {{text}};
+  border-color: {{surface1}};
+}
+menu menuitem, .menu menuitem {
+  color: {{text}};
+}
+menu menuitem:hover, .menu menuitem:hover, .context-menu menuitem:hover,
+popover modelbutton:hover, popover.menu modelbutton:hover, popover row:hover,
+popover.menu > contents > * > * > row:hover {
+  background-color: {{accent}};
+  color: {{crust}};
+}
+menu menuitem:disabled, .menu menuitem:disabled {
+  color: {{overlay0}};
+}
+menu separator, popover separator {
+  background-color: {{surface1}};
+}
+tooltip, tooltip.background, .tooltip {
+  background-color: {{crust}};
+  color: {{text}};
+  border: 1px solid {{surface1}};
+  text-shadow: none;
+}
+
+/* ---- tabs, scrollbars, misc */
+notebook > header, notebook header {
+  background-color: {{mantle}};
+  border-color: {{surface0}};
+}
+notebook > header > tabs > tab, notebook tab {
+  color: {{subtext0}};
+}
+notebook > header > tabs > tab:checked, notebook tab:checked {
+  color: {{text}};
+  box-shadow: inset 0 -2px {{accent}};
+}
+notebook > stack:not(:only-child) {
+  background-color: {{base}};
+}
+scrollbar, scrollbar trough {
+  background-color: transparent;
+  border-color: transparent;
+}
+scrollbar slider {
+  background-color: {{surface2}};
+  border-color: transparent;
+}
+scrollbar slider:hover {
+  background-color: {{overlay0}};
+}
+scrollbar slider:active {
+  background-color: {{accent}};
+}
+link, *:link, button.link {
+  color: {{blue}};
+}
+*:visited {
+  color: {{lavender}};
+}
+.dim-label, label.dim-label {
+  color: {{overlay1}};
+}
+infobar.info > revealer > box, infobar.info {
+  background-color: {{surface0}};
+}
+infobar.error > revealer > box, infobar.error {
+  background-color: {{red}};
+  color: {{crust}};
+}

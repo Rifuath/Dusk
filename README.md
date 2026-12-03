@@ -82,7 +82,9 @@ reloads in place.
 - **Keyboard & apps:** modifier key, terminal, font and size, and a shortcut cheat sheet.
 - **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
   Do-Not-Disturb, and a test button.
-- **Icons:** your installed icon themes as cards with sample icons; click one to use it.
+- **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
+  a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
+  are kept); your installed icon themes as cards with sample icons; click one to use it.
   "Get more" downloads Papirus, Tela (incl. pink), Colloid, Qogir, Fluent, WhiteSur, Kora,
   Luv and Bibata cursors into `~/.local/share/icons`, with no password needed. They apply
   live to running GTK apps through xsettingsd.
