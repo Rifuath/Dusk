@@ -3,6 +3,7 @@
 //! Change something, press Apply: your config is saved, i3/kitty configs are regenerated,
 //! and the running session reloads (bar, wallpaper, borders, colours) in place.
 
+mod fonts;
 mod icons;
 mod ui;
 
@@ -74,6 +75,7 @@ pub(super) enum Msg {
     JobDone(Result<(), String>),
     IconLog(String),
     IconDone(&'static str, Result<(), String>),
+    FontDone(Result<Vec<String>, String>),
 }
 
 struct Thumb {
@@ -95,6 +97,12 @@ pub(super) struct App {
     thumb: Option<Thumb>,
     wall_text: String,
     fonts_installed: Vec<String>,
+    /// Families added by the last font install (shown first as chips).
+    fonts_new: Vec<String>,
+    pub(super) fonts_job: bool,
+    font_path: String,
+    /// Something is being dragged over the window.
+    drop_over: bool,
     module_scroll: usize,
     bar_section: String,
     pub(super) icons: icons::IconState,
@@ -139,6 +147,7 @@ pub fn run() -> Res<()> {
     xc.conn.map_window(win)?;
     xc.conn.flush()?;
     let keymap = Keymap::load(&xc)?;
+    let mut dnd = fonts::Dnd::new(&xc, win)?;
 
     let (tx, rx) = channel::<Msg>();
     {
@@ -166,6 +175,10 @@ pub fn run() -> Res<()> {
         browser_scroll: 0,
         thumb: None,
         fonts_installed: installed_nerd_fonts(),
+        fonts_new: vec![],
+        fonts_job: false,
+        font_path: String::new(),
+        drop_over: false,
         module_scroll: 0,
         bar_section: "right".into(),
         icons: icons::IconState::default(),
@@ -205,9 +218,16 @@ pub fn run() -> Res<()> {
                     }
                 }
                 Msg::X(Event::ClientMessage(e)) => {
-                    if e.data.as_data32()[0] == xc.atoms.WM_DELETE_WINDOW {
+                    if dnd.is_dnd(e.type_) {
+                        let ev = dnd.client_message(&xc, win, &e);
+                        redraw |= on_drop(&mut app, ev, dnd.over, &tx);
+                    } else if e.type_ == xc.atoms.WM_PROTOCOLS && e.data.as_data32()[0] == xc.atoms.WM_DELETE_WINDOW {
                         break 'outer;
                     }
+                }
+                Msg::X(Event::SelectionNotify(e)) => {
+                    let ev = dnd.selection_notify(&xc, win, &e);
+                    redraw |= on_drop(&mut app, ev, dnd.over, &tx);
                 }
                 Msg::X(Event::MotionNotify(e)) => {
                     inp.mouse = (e.event_x as f64, e.event_y as f64);
@@ -284,6 +304,23 @@ pub fn run() -> Res<()> {
                     }
                     redraw = true;
                 }
+                Msg::FontDone(r) => {
+                    app.fonts_job = false;
+                    app.fonts_installed = installed_nerd_fonts();
+                    match r {
+                        Ok(fams) => {
+                            app.status = match fams.len() {
+                                0 => ("Fonts installed ✓".into(), false),
+                                1 => (format!("Installed {} ✓ — click it below to use it", fams[0]), false),
+                                n => (format!("Installed {n} font families ✓ — click one below to use it"), false),
+                            };
+                            app.fonts_new = fams;
+                            app.font_path.clear();
+                        }
+                        Err(e) => app.status = (format!("Font install failed: {e}"), true),
+                    }
+                    redraw = true;
+                }
                 Msg::JobDone(r) => {
                     app.job_running = false;
                     app.hw = detect();
@@ -326,12 +363,15 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
                 Page::Bar => page_bar(&mut ui, app, area),
                 Page::Wallpaper => page_wallpaper(&mut ui, app, area),
                 Page::Lock => page_lock(&mut ui, app, area),
-                Page::Keyboard => page_keyboard(&mut ui, app, area),
+                Page::Keyboard => page_keyboard(&mut ui, app, area, tx),
                 Page::Panels => page_panels(&mut ui, app, area),
                 Page::Icons => icons::page(&mut ui, app, area, tx),
                 Page::System => page_system(&mut ui, app, area, tx),
             }
             footer(&mut ui, app, fw, fh);
+        }
+        if app.drop_over {
+            drop_overlay(&mut ui, fw, fh);
         }
         // A click on empty space drops text focus.
         if ui.inp.click.is_some() {
@@ -737,7 +777,7 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
     ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
 }
 
-fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
+fn page_keyboard(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut y = title(ui, area, "Keyboard & apps", "");
     let vm = if app.hw.is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
     let cy = row(ui, area, &mut y, "Modifier key", vm);
@@ -753,9 +793,15 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     if ui.text_input("ffam", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut fam, "JetBrainsMono Nerd Font", false) {
         app.cfg.set_font(&fam, size);
     }
-    // installed nerd fonts as chips
+    // just-installed fonts first, then installed nerd fonts, as chips
     let mut x0 = area.x;
-    let chips: Vec<String> = app.fonts_installed.iter().take(6).cloned().collect();
+    let mut chips: Vec<String> = app.fonts_new.clone();
+    for f in &app.fonts_installed {
+        if !chips.contains(f) {
+            chips.push(f.clone());
+        }
+    }
+    chips.truncate(8);
     for f in chips {
         let w = ui.measure(&ui.f.small, &f) + 20.0;
         if x0 + w > right(area) {
@@ -772,6 +818,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         x0 += w + 6.0;
     }
     y += 44.0;
+    y = font_drop_zone(ui, app, area, y, tx);
     section(ui, area, &mut y, "Shortcuts");
     let keys = [
         ("mod+Enter", "terminal"),
@@ -793,6 +840,76 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
         ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
+    }
+}
+
+/// "Add fonts" box: drop target hint + type-a-path fallback. Returns the new y.
+fn font_drop_zone(ui: &mut Ui, app: &mut App, area: R, y: f64, tx: &Sender<Msg>) -> f64 {
+    let r = R::new(area.x, y, area.w, 74.0);
+    ui.rect(r, 10.0, ui.p.mantle);
+    ui.cr.save().ok();
+    ui.cr.set_dash(&[5.0, 4.0], 0.0);
+    ui.stroke(r, 10.0, ui.p.surface2, 1.2);
+    ui.cr.restore().ok();
+    ui.text(&ui.f.icon, "\u{f0b3e}", r.x + 14.0, r.y + 22.0, ui.p.sky);
+    let msg = if app.fonts_job { "Installing fonts…" } else { "Add fonts: drop .ttf / .otf files or a .zip / .tar archive anywhere on this window" };
+    ui.f.body.draw_clipped(ui.cr, msg, r.x + 42.0, r.y + 22.0, r.w - 56.0, if app.fonts_job { ui.p.yellow } else { ui.p.text });
+    let br = R::new(right(area) - 12.0 - 90.0, r.y + 38.0, 90.0, 28.0);
+    let ir = R::new(r.x + 42.0, r.y + 38.0, br.x - r.x - 42.0 - 8.0, 28.0);
+    ui.text_input("fontpath", ir, &mut app.font_path, "…or type a path, e.g. ~/Downloads/FiraCode.zip", false);
+    let enter = ui.st.focus == Some(ui::id("fontpath")) && ui.inp.keys.iter().any(|(k, _)| *k == x::Key::Enter);
+    if (ui.button("fontinstall", br, "Install", true) || enter) && !app.fonts_job {
+        let p = app.font_path.trim();
+        if p.is_empty() {
+            app.status = ("Type the path of a font file or archive first".into(), true);
+        } else {
+            let p = expand(p);
+            if p.exists() {
+                fonts::start_install(app, vec![p], tx.clone());
+            } else {
+                app.status = (format!("Not found: {}", p.display()), true);
+            }
+        }
+    }
+    y + r.h + 14.0
+}
+
+/// Dim the window and show a drop hint while files are dragged over it.
+fn drop_overlay(ui: &mut Ui, fw: f64, fh: f64) {
+    let (r, g, b) = ui.p.crust.f();
+    ui.cr.set_source_rgba(r, g, b, 0.72);
+    ui.cr.rectangle(0.0, 0.0, fw, fh);
+    let _ = ui.cr.fill();
+    let bx = R::new(fw / 2.0 - 190.0, fh / 2.0 - 60.0, 380.0, 120.0);
+    ui.rect(bx, 14.0, ui.p.base);
+    ui.cr.save().ok();
+    ui.cr.set_dash(&[7.0, 5.0], 0.0);
+    ui.stroke(bx, 14.0, ui.p.accent, 2.0);
+    ui.cr.restore().ok();
+    let t = "Drop to install fonts";
+    let tw = ui.measure(&ui.f.title, t);
+    ui.text(&ui.f.title, t, bx.x + (bx.w - tw) / 2.0, bx.y + 48.0, ui.p.text);
+    let s = ".ttf  .otf  .ttc  ·  .zip  .tar.*  .7z  ·  folders";
+    let sw = ui.measure(&ui.f.small, s);
+    ui.text(&ui.f.small, s, bx.x + (bx.w - sw) / 2.0, bx.y + 80.0, ui.p.overlay1);
+}
+
+/// React to a drag-and-drop event; returns whether to repaint.
+fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> bool {
+    app.drop_over = over;
+    match ev {
+        fonts::DndEvent::None => false,
+        fonts::DndEvent::Redraw => true,
+        fonts::DndEvent::Dropped(paths) => {
+            if app.fonts_job {
+                app.status = ("Still installing the last fonts — try again in a moment".into(), true);
+            } else {
+                app.page = Page::Keyboard;
+                app.browser = None;
+                fonts::start_install(app, paths, tx.clone());
+            }
+            true
+        }
     }
 }
 
