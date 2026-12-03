@@ -13,3 +13,4 @@ x11rb.workspace = true
 zbus = "5"
 pango.workspace = true
 pangocairo.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

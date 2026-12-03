@@ -1,13 +1,19 @@
 # dusk
 
-A compact, low-power i3 desktop for Arch Linux, written in Rust. The colours are Catppuccin
-Mocha with the backgrounds 30% darker.
+A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
+**Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
+
+![desktop](docs/desktop.png)
 
 ![bar](docs/bar.png)
 
-| Dashboard + clock panel | Notifications |
+| Notifications + now playing | Clock panel |
 |---|---|
-| ![panels](docs/panels.png) | ![notifications](docs/notifications.png) |
+| ![notifications](docs/notifications.png) | ![clock](docs/panels.png) |
+
+| Icon themes | |
+|---|---|
+| ![icons](docs/icons.png) | |
 
 | Dusk Settings | Lock screen |
 |---|---|
@@ -17,14 +23,14 @@ Mocha with the backgrounds 30% darker.
 |---|---|
 | ![power + calendar](docs/power-calendar.png) | ![launcher](docs/launcher.png) |
 
-Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt, and no compositor.
+Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt.
 
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | Top bar of rounded "islands": logo, workspaces, window icons, volume, Wi-Fi, Bluetooth, battery, clock, power |
-| `dusk-pick` | Popups: **dashboard** (profile, power, app buttons, quick toggles, folders, meters), **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power |
-| `dusk-notify` | Notification popups (the standard D-Bus notification service), Do-Not-Disturb aware |
+| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
+| `dusk-pick` | Popups: **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power |
+| `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
 | `dusk-greet` | Login screen for greetd, drawn on the text console |
 | `dusk-lock` | Lock screen: clock, avatar, quiet password dots (no ring); checks your password through PAM |
@@ -67,14 +73,19 @@ Run `dusk` with no arguments, or press `mod+comma`. Change things, then press **
 Ctrl+S). Your config is saved, the i3 and kitty configs are regenerated, and the running session
 reloads in place.
 
-- **Appearance:** accent colour (14 Mocha colours), background darkness, gaps, borders,
-  rounded corners, and a live preview.
-- **Top bar:** position, height, clock format, refresh interval, and which modules show, in what order.
+- **Appearance:** theme (Manhattan / Catppuccin Mocha), accent colour, background darkness,
+  gaps, borders, rounded corners, and a live preview.
+- **Top bar:** which modules sit on the left, centre and right, and in what order.
+- **Top bar** also has position, height and clock format.
 - **Wallpaper:** pick a GIF/PNG/JPG with the built-in browser, fill or fit, frame-rate cap, pause rules.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, preview button.
 - **Keyboard & apps:** modifier key, terminal, font and size, and a shortcut cheat sheet.
 - **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
   Do-Not-Disturb, and a test button.
+- **Icons:** your installed icon themes as cards with sample icons; click one to use it.
+  "Get more" downloads Papirus, Tela (incl. pink), Colloid, Qogir, Fluent, WhiteSur, Kora,
+  Luv and Bibata cursors into `~/.local/share/icons`, with no password needed. They apply
+  live to running GTK apps through xsettingsd.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
 
@@ -88,7 +99,6 @@ reloads in place.
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
-| `` mod+` `` | dashboard |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
 | `mod+Shift+x` | lock the screen |
 | `mod+comma` | Dusk Settings |
@@ -97,9 +107,10 @@ reloads in place.
 | `mod+1…0` | workspaces |
 | `mod+r` | resize mode |
 
-Bar: click the logo for the dashboard and the clock for the clock panel. Click Wi-Fi, Bluetooth,
-volume or power to open its picker, and click a window icon to focus it (middle-click closes it).
-Scroll on volume to change it, right-click to mute, scroll on workspaces to switch.
+Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi, Bluetooth,
+volume and power open their pickers, and CPU/RAM opens htop. The pink eye button keeps the
+screen awake. Scroll on volume or brightness to change them, right-click volume to mute, and
+scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
 ## Config
 
@@ -107,8 +118,9 @@ Everything in Dusk Settings is stored in `~/.config/dusk/config.toml`. Every key
 You can edit it by hand too:
 
 ```toml
-darken = 0.30
-accent = "mauve"
+theme = "manhattan"  # or "mocha"
+darken = 0.0
+accent = "pink"
 font = "JetBrainsMono Nerd Font 9"
 terminal = "kitty"
 
@@ -124,8 +136,12 @@ weather_location = ""   # "" = from your IP
 units = "c"
 notifications = true
 notify_timeout = 6
-apps = [["\U000F0239", "firefox"], ["\U000F018D", "kitty"]]   # dashboard buttons: [icon, command]
-folders = ["Downloads", "Documents", "Pictures", "Videos", "Projects", ""]
+media_card = true
+
+[gtk]
+icon_theme = "Papirus-Dark"
+cursor_theme = "Bibata-Modern-Classic"
+gtk_theme = "Adwaita-dark"
 
 [lock]
 style = "dusk"       # dusk | i3lock
@@ -135,8 +151,10 @@ show_wallpaper = true
 [bar]
 height = 22
 position = "top"
-right = ["volume", "wifi", "bluetooth", "battery", "clock", "power"]   # also: cpu, mem
-window_icons = true
+left = ["logo", "launchers", "caffeine", "media"]
+center = ["workspaces", "mode", "cpu", "mem", "disk"]
+right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]
+launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]
 
 [wallpaper]
 path = "~/Pictures/night.gif"
@@ -153,8 +171,8 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   changes. Rounded corners use picom with its cheapest settings (CPU backend, damage-only
   repaints, no shadows/fading/blur), and fullscreen apps bypass it. Turn rounded corners off in
   Settings for zero compositor cost.
-- **Panels only tick while open.** The clock panel updates every second and the dashboard
-  meters every 2 s, only while they're on screen. Weather is fetched from wttr.in when you open
+- **Panels only tick while open.** The clock panel updates every second, but only while it's
+  on screen. Media and notifications are event-driven: playerctl and D-Bus push changes. Weather is fetched from wttr.in when you open
   the clock panel, cached for 30 minutes.
 - **No busy loops.** The clock wakes once a minute. Workspaces come from i3 events and
   volume from PipeWire events. CPU/RAM are read every 5 s, Wi-Fi/battery every 20 s.
@@ -186,7 +204,7 @@ crates/bar     dusk-bar
 crates/pick    dusk-pick (list UI + sources + calendar)
 crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
-crates/notify  dusk-notify (D-Bus notification server + popups)
+crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding)
 crates/setup   dusk (Settings GUI + installer)
 templates/     i3, kitty, picom, xinitrc, greetd — rendered with your settings

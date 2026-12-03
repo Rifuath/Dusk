@@ -194,6 +194,58 @@ pub fn replace_previous_instance(name: &str) {
     let _ = fs::write(&pidfile, std::process::id().to_string());
 }
 
+/// (used GiB, total GiB) from /proc/meminfo.
+pub fn mem_gib() -> (f64, f64) {
+    let s = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let get = |k: &str| -> f64 { s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()).unwrap_or(0.0) };
+    let total = get("MemTotal:") / 1048576.0;
+    (total - get("MemAvailable:") / 1048576.0, total)
+}
+
+/// (free bytes, total bytes) of the filesystem holding `path`.
+pub fn disk_space(path: &str) -> Option<(u64, u64)> {
+    let c = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs fills the zeroed struct; we only read it on success.
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        let bs = st.f_frsize as u64;
+        Some((st.f_bavail as u64 * bs, st.f_blocks as u64 * bs))
+    }
+}
+
+/// Backlight brightness in percent (laptops), None on machines without one.
+pub fn brightness() -> Option<u8> {
+    let dir = fs::read_dir("/sys/class/backlight").ok()?;
+    for e in dir.flatten() {
+        let p = e.path();
+        let cur: f64 = fs::read_to_string(p.join("brightness")).ok()?.trim().parse().ok()?;
+        let max: f64 = fs::read_to_string(p.join("max_brightness")).ok()?.trim().parse().ok()?;
+        if max > 0.0 {
+            return Some((cur / max * 100.0).round() as u8);
+        }
+    }
+    None
+}
+
+/// Short human size: 9.2G, 512M.
+pub fn human(bytes: f64) -> String {
+    let g = bytes / 1073741824.0;
+    if g >= 100.0 {
+        format!("{:.0}G", g)
+    } else if g >= 1.0 {
+        format!("{:.1}G", g)
+    } else {
+        format!("{:.0}M", bytes / 1048576.0)
+    }
+}
+
+pub fn cache_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| crate::config::home().join(".cache")).join("dusk")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

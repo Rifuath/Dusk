@@ -1,6 +1,6 @@
 //! Nerd Font (v3) glyphs. Needs `ttf-jetbrains-mono-nerd` (or any Nerd Font).
 
-pub const CPU: &str = "\u{f4bc}";
+pub const CPU: &str = "\u{f0128}";
 pub const MEM: &str = "\u{f035b}";
 pub const ETHERNET: &str = "\u{f0200}";
 pub const WIFI_OFF: &str = "\u{f092e}";
@@ -39,7 +39,17 @@ pub fn battery(p: u8, charging: bool) -> &'static str {
     LEVELS[((p as usize).saturating_sub(1) / 10).min(9)]
 }
 
-pub const CALENDAR: &str = "\u{f00ed}";
+pub const CLOCK: &str = "\u{f0954}";
+pub const DISK: &str = "\u{f02ca}";
+pub const MOON: &str = "\u{f0594}";
+pub const PALETTE: &str = "\u{f03d8}";
+pub const EYE: &str = "\u{f0208}";
+pub const EYE_OFF: &str = "\u{f0209}";
+pub const PREV: &str = "\u{f04ae}";
+pub const NEXT: &str = "\u{f04ad}";
+pub const PLAY: &str = "\u{f040a}";
+pub const PAUSE: &str = "\u{f03e4}";
+pub const RESIZE: &str = "\u{f0a4a}";
 
 /// Icon + colour for a window class in the taskbar.
 pub fn app(class: &str, p: &dusk_core::Palette) -> (&'static str, dusk_core::Rgb) {

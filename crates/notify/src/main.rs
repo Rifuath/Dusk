@@ -1,16 +1,21 @@
-//! dusk-notify — notification popups (the freedesktop.org Notifications D-Bus service).
+//! dusk-notify — notification popups + a "now playing" card.
 //!
-//! Popups stack at the top centre, under the bar, in the dusk colours. Click one to dismiss
-//! it (and trigger its default action). Normal ones fade out after `notify_timeout` seconds;
-//! critical ones stay. With Do-Not-Disturb on (dashboard bell), only critical ones show.
+//! * Implements org.freedesktop.Notifications: app icons (from your icon theme), pictures
+//!   apps attach (album art, avatars), bold/italic text, action buttons.
+//! * Popups stack at the top centre under the bar. Hovering pauses the countdown (the thin
+//!   line at the bottom); click to dismiss (and trigger the app's default action);
+//!   right-click dismisses everything. Critical ones stay until clicked.
+//! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a track
+//!   starts or changes, a card with cover art and ⏮ ⏯ ⏭ buttons appears.
+//! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
 //!
-//! Idle cost: zero wake-ups — the UI thread sleeps until a message or the next expiry.
+//! Idle cost: zero wake-ups — it sleeps until a message, a player change or an expiry.
 
 use chrono::Local;
-use dusk_core::x::{self, Font, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
+use dusk_core::{icons, sys, Config, Palette, Rgb};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -20,11 +25,24 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use zbus::zvariant::OwnedValue;
 
-const W: u16 = 340;
+const W: u16 = 360;
+const ICON_COL: f64 = 58.0;
+const STRIP: f64 = 26.0;
 const PATH: &str = "/org/freedesktop/Notifications";
 const IFACE: &str = "org.freedesktop.Notifications";
+const MEDIA_ID: u32 = u32::MAX;
 
-#[derive(Debug, Clone)]
+/// Picture attached to a notification (raw pixels already decoded on the D-Bus thread).
+#[derive(Clone)]
+struct Pixels {
+    w: u32,
+    h: u32,
+    rowstride: usize,
+    channels: usize,
+    data: Vec<u8>,
+}
+
+#[derive(Clone)]
 struct Note {
     id: u32,
     app: String,
@@ -32,12 +50,25 @@ struct Note {
     body: String,
     urgency: u8,
     timeout: Option<Duration>,
-    default_action: bool,
+    actions: Vec<(String, String)>,
+    icon: Option<String>,
+    image: Option<Pixels>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Track {
+    player: String,
+    playing: bool,
+    artist: String,
+    title: String,
+    album: String,
+    art: String,
 }
 
 enum Cmd {
-    Show(Note),
+    Show(Box<Note>),
     Close(u32),
+    Media(Option<Track>),
     X(Event),
 }
 
@@ -47,10 +78,23 @@ struct Server {
     default_timeout: u32,
 }
 
+fn pixels(v: &OwnedValue) -> Option<Pixels> {
+    let v = v.try_clone().ok()?;
+    let (w, h, rowstride, _alpha, _bits, channels, data): (i32, i32, i32, bool, i32, i32, Vec<u8>) = v.try_into().ok()?;
+    if w <= 0 || h <= 0 || !(3..=4).contains(&channels) {
+        return None;
+    }
+    Some(Pixels { w: w as u32, h: h as u32, rowstride: rowstride as usize, channels: channels as usize, data })
+}
+
+fn hint_str(h: &HashMap<String, OwnedValue>, k: &str) -> Option<String> {
+    h.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).filter(|s| !s.is_empty())
+}
+
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Server {
     fn get_capabilities(&self) -> Vec<String> {
-        vec!["body".into(), "actions".into(), "persistence".into()]
+        ["body", "body-markup", "actions", "icon-static", "persistence"].map(String::from).to_vec()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -58,7 +102,7 @@ impl Server {
         &self,
         app_name: String,
         replaces_id: u32,
-        _app_icon: String,
+        app_icon: String,
         summary: String,
         body: String,
         actions: Vec<String>,
@@ -73,8 +117,13 @@ impl Server {
             _ if urgency >= 2 => None,
             _ => Some(Duration::from_secs(self.default_timeout as u64)),
         };
-        let default_action = actions.chunks(2).any(|c| c[0] == "default");
-        let _ = self.tx.send(Cmd::Show(Note { id, app: app_name, summary, body: strip_markup(&body), urgency, timeout, default_action }));
+        let image = ["image-data", "image_data", "icon_data"].iter().find_map(|k| hints.get(*k).and_then(pixels));
+        let icon = hint_str(&hints, "image-path")
+            .or_else(|| hint_str(&hints, "image_path"))
+            .or_else(|| (!app_icon.is_empty()).then(|| app_icon.clone()))
+            .or_else(|| hint_str(&hints, "desktop-entry").and_then(|d| icons::desktop_icon(&d)));
+        let actions = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect();
+        let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image })));
         id
     }
 
@@ -88,33 +137,80 @@ impl Server {
     }
 }
 
-/// Bodies may contain a small HTML subset; we show plain text.
-fn strip_markup(s: &str) -> String {
+/// Keep the markup pango understands and the spec allows (b, i, u); escape the rest.
+fn sanitize_markup(s: &str) -> String {
     let mut out = String::new();
-    let mut tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => tag = true,
-            '>' if tag => tag = false,
-            _ if !tag => out.push(c),
-            _ => {}
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&escape(&rest[..i]));
+        let Some(j) = rest[i..].find('>') else {
+            out.push_str(&escape(&rest[i..]));
+            return out;
+        };
+        let tag = &rest[i + 1..i + j];
+        let t = tag.trim().to_lowercase();
+        if matches!(t.as_str(), "b" | "/b" | "i" | "/i" | "u" | "/u") {
+            out.push('<');
+            out.push_str(&t);
+            out.push('>');
         }
+        rest = &rest[i + j + 1..];
     }
-    out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+    out.push_str(&escape(rest));
+    out
+}
+
+fn escape(s: &str) -> String {
+    // decode the entities apps send, then re-escape for pango
+    let s = s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'");
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 fn dnd() -> bool {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".cache"));
-    base.join("dusk/dnd").exists()
+    sys::cache_dir().join("dnd").exists()
+}
+
+enum Kind {
+    Note(Box<Note>),
+    Media(Track),
+}
+
+impl Kind {
+    fn id(&self) -> u32 {
+        match self {
+            Kind::Note(n) => n.id,
+            Kind::Media(_) => MEDIA_ID,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Btn {
+    Action(String),
+    Player(&'static str),
+    Close,
 }
 
 struct Popup {
-    note: Note,
+    kind: Kind,
     win: Window,
     gc: Gcontext,
     h: u16,
     shown_at: String,
-    expires: Option<Instant>,
+    /// Remaining time when not hovered; `deadline` is set while counting down.
+    total: Option<Duration>,
+    left: Option<Duration>,
+    deadline: Option<Instant>,
+    hovered: bool,
+    pic: Option<cairo::ImageSurface>,
+}
+
+struct Fonts {
+    title: Font,
+    body: Font,
+    small: Font,
+    glyph: Font,
+    big_glyph: Font,
 }
 
 fn main() {
@@ -125,14 +221,16 @@ fn main() {
 }
 
 fn run() -> Res<()> {
-    dusk_core::sys::replace_previous_instance("dusk-notify");
+    sys::replace_previous_instance("dusk-notify");
     let cfg = Config::load();
     let (tx, rx) = channel::<Cmd>();
-    let server = Server { tx: tx.clone(), next: Arc::new(AtomicU32::new(1)), default_timeout: cfg.panels.notify_timeout.max(1) };
-    // Give the previous instance a moment to drop the bus name after being replaced.
+    let next = Arc::new(AtomicU32::new(1));
+    let default_timeout = cfg.panels.notify_timeout.max(1);
+    // The instance we just replaced may still hold the bus name for a moment.
     let mut conn = None;
-    for _ in 0..20 {
-        match zbus::blocking::connection::Builder::session()?.name(IFACE)?.serve_at(PATH, Server { tx: tx.clone(), next: server.next.clone(), default_timeout: server.default_timeout })?.build() {
+    for _ in 0..30 {
+        let server = Server { tx: tx.clone(), next: next.clone(), default_timeout };
+        match zbus::blocking::connection::Builder::session()?.name(IFACE)?.serve_at(PATH, server)?.build() {
             Ok(c) => {
                 conn = Some(c);
                 break;
@@ -155,18 +253,31 @@ fn run() -> Res<()> {
             }
         });
     }
+    if cfg.panels.media_card {
+        follow_players(tx.clone());
+    }
     let pal = cfg.palette();
-    let (fam, _) = cfg.font_parts();
-    let fonts = (Font::new(&format!("{fam} Bold 10")), Font::new(&format!("{fam} 9")), Font::new(&format!("{fam} 8")), Font::new(&format!("{fam} 12")));
-    let top = xc.primary_monitor();
-    let start_y = if cfg.bar.position == "bottom" { top.y as i32 + 8 } else { top.y as i32 + cfg.bar.height as i32 + 8 };
-    let x0 = top.x as i32 + (top.w as i32 - W as i32) / 2;
+    let (fam, size) = cfg.font_parts();
+    let f = Fonts {
+        title: Font::new(&format!("{fam} Bold {}", size + 1.0)),
+        body: Font::new(&format!("{fam} {size}")),
+        small: Font::new(&format!("{fam} {}", (size - 1.0).max(7.0))),
+        glyph: Font::new(&format!("{fam} {}", size + 3.0)),
+        big_glyph: Font::new(&format!("{fam} {}", size + 11.0)),
+    };
+    let mon = xc.primary_monitor();
+    let start_y = if cfg.bar.position == "bottom" { mon.y as i32 + 10 } else { mon.y as i32 + cfg.bar.height as i32 + 10 };
+    let x0 = mon.x as i32 + (mon.w as i32 - W as i32) / 2;
+    let media_timeout = Duration::from_secs(default_timeout as u64 + 3);
 
     let mut pops: Vec<Popup> = vec![];
+    let mut last_track: Option<Track> = None;
     loop {
-        let next = pops.iter().filter_map(|p| p.expires).min();
-        let msg = match next {
-            Some(t) => match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
+        // wake for the soonest expiry, or 5×/s while a countdown line is visible
+        let soonest = pops.iter().filter_map(|p| p.deadline).min();
+        let wait = soonest.map(|d| d.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
+        let msg = match wait {
+            Some(w) => match rx.recv_timeout(w) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(_) => break,
@@ -180,48 +291,58 @@ fn run() -> Res<()> {
         match msg {
             None => {
                 let now = Instant::now();
-                let expired: Vec<u32> = pops.iter().filter(|p| p.expires.map(|e| e <= now).unwrap_or(false)).map(|p| p.note.id).collect();
-                for id in expired {
-                    close(&xc, &conn, &mut pops, id, 1);
+                let expired: Vec<u32> = pops.iter().filter(|p| p.deadline.map(|d| d <= now).unwrap_or(false)).map(|p| p.kind.id()).collect();
+                for id in &expired {
+                    close(&xc, &conn, &mut pops, *id, 1);
                 }
-                relayout = true;
+                if !expired.is_empty() {
+                    relayout = true;
+                } else {
+                    for p in pops.iter().filter(|p| p.deadline.is_some()) {
+                        draw(&xc, p, &pal, &f)?;
+                    }
+                }
             }
             Some(Cmd::Show(n)) => {
                 if dnd() && n.urgency < 2 {
                     continue;
                 }
-                let expires = n.timeout.map(|t| Instant::now() + t);
-                if let Some(p) = pops.iter_mut().find(|p| p.note.id == n.id) {
-                    p.note = n;
-                    p.expires = expires;
-                } else {
-                    let h = height(&xc, &fonts, &n);
-                    let win = xc.conn.generate_id()?;
-                    xc.conn.create_window(
-                        xc.depth,
-                        win,
-                        xc.root,
-                        x0 as i16,
-                        start_y as i16,
-                        W,
-                        h,
-                        0,
-                        WindowClass::INPUT_OUTPUT,
-                        xc.visual,
-                        &CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS),
-                    )?;
-                    xc.set_title(win, "dusk notification", "dusk-notify")?;
-                    let _ = xc.round_corners(win, W, h, 12);
-                    let gc = xc.conn.generate_id()?;
-                    xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
-                    pops.insert(0, Popup { note: n, win, gc, h, shown_at: Local::now().format("%H:%M").to_string(), expires });
-                    // keep at most 5 on screen
-                    while pops.len() > 5 {
-                        let id = pops.last().unwrap().note.id;
-                        close(&xc, &conn, &mut pops, id, 1);
+                let pic = n.image.as_ref().and_then(|p| icons::from_rgba_rows(&p.data, p.w, p.h, p.rowstride, p.channels)).or_else(|| {
+                    let name = n.icon.clone()?;
+                    let path = icons::lookup(&name, 48, &icons::current_theme())?;
+                    icons::load(&path, 48).or_else(|| load_raster(&path))
+                });
+                let kind = Kind::Note(n);
+                upsert(&xc, &mut pops, kind, pic, &f, x0, start_y)?;
+                relayout = true;
+            }
+            Some(Cmd::Media(None)) => {
+                // player gone
+                close(&xc, &conn, &mut pops, MEDIA_ID, 3);
+                last_track = None;
+                relayout = true;
+            }
+            Some(Cmd::Media(Some(t))) => {
+                let same_song = last_track.as_ref().map(|l| l.title == t.title && l.artist == t.artist && l.player == t.player).unwrap_or(false);
+                let started = last_track.as_ref().map(|l| !l.playing && t.playing).unwrap_or(t.playing);
+                let visible = pops.iter().any(|p| p.kind.id() == MEDIA_ID);
+                last_track = Some(t.clone());
+                if ((!same_song && t.playing) || started) && !dnd() {
+                    let pic = cover(&t.art);
+                    upsert(&xc, &mut pops, Kind::Media(t), pic, &f, x0, start_y)?;
+                    if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
+                        p.total = Some(media_timeout);
+                        p.left = Some(media_timeout);
+                        p.deadline = if p.hovered { None } else { Some(Instant::now() + media_timeout) };
+                    }
+                    relayout = true;
+                } else if visible {
+                    // play/pause toggled while the card is up: update it in place
+                    if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
+                        p.kind = Kind::Media(t);
+                        draw(&xc, p, &pal, &f)?;
                     }
                 }
-                relayout = true;
             }
             Some(Cmd::Close(id)) => {
                 close(&xc, &conn, &mut pops, id, 3);
@@ -229,17 +350,69 @@ fn run() -> Res<()> {
             }
             Some(Cmd::X(Event::Expose(e))) => {
                 if let Some(p) = pops.iter().find(|p| p.win == e.window) {
-                    draw(&xc, p, &pal, &fonts)?;
+                    draw(&xc, p, &pal, &f)?;
+                }
+            }
+            Some(Cmd::X(Event::EnterNotify(e))) => {
+                if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
+                    p.hovered = true;
+                    if let Some(d) = p.deadline.take() {
+                        p.left = Some(d.saturating_duration_since(Instant::now()));
+                    }
+                    draw(&xc, p, &pal, &f)?;
+                }
+            }
+            Some(Cmd::X(Event::LeaveNotify(e))) => {
+                if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
+                    p.hovered = false;
+                    if let (Some(l), Some(t)) = (p.left, p.total) {
+                        // give at least a couple of seconds after you move away
+                        let l = l.max(Duration::from_secs(2)).min(t);
+                        p.left = Some(l);
+                        p.deadline = Some(Instant::now() + l);
+                    }
+                    draw(&xc, p, &pal, &f)?;
                 }
             }
             Some(Cmd::X(Event::ButtonPress(e))) => {
-                if let Some(p) = pops.iter().find(|p| p.win == e.event) {
-                    let id = p.note.id;
-                    if p.note.default_action && e.detail == 1 && (e.event_x as u16) < W - 30 {
-                        let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, "default"));
+                if e.detail == 3 {
+                    let ids: Vec<u32> = pops.iter().map(|p| p.kind.id()).collect();
+                    for id in ids {
+                        close(&xc, &conn, &mut pops, id, 2);
                     }
-                    close(&xc, &conn, &mut pops, id, 2);
                     relayout = true;
+                } else if let Some(p) = pops.iter().find(|p| p.win == e.event) {
+                    let id = p.kind.id();
+                    let (bx, by) = (e.event_x as f64, e.event_y as f64);
+                    let btn = BUTTONS.with(|b| {
+                        b.borrow().get(&p.win).and_then(|v| v.iter().find(|(x, y, w, h, _)| bx >= *x && bx < x + w && by >= *y && by < y + h).map(|b| b.4.clone()))
+                    });
+                    let player = match &p.kind {
+                        Kind::Media(t) => t.player.clone(),
+                        _ => String::new(),
+                    };
+                    let default = matches!(&p.kind, Kind::Note(n) if n.actions.iter().any(|(k, _)| k == "default"));
+                    match btn {
+                        Some(Btn::Player(cmd)) => {
+                            sys::spawn(&format!("playerctl -p '{}' {cmd}", player.replace('\'', "")));
+                        }
+                        Some(Btn::Action(key)) => {
+                            let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, key.as_str()));
+                            close(&xc, &conn, &mut pops, id, 2);
+                            relayout = true;
+                        }
+                        Some(Btn::Close) => {
+                            close(&xc, &conn, &mut pops, id, 2);
+                            relayout = true;
+                        }
+                        None => {
+                            if default {
+                                let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, "default"));
+                            }
+                            close(&xc, &conn, &mut pops, id, 2);
+                            relayout = true;
+                        }
+                    }
                 }
             }
             Some(Cmd::X(_)) => {}
@@ -249,7 +422,7 @@ fn run() -> Res<()> {
             for p in &pops {
                 xc.conn.configure_window(p.win, &ConfigureWindowAux::new().x(x0).y(y).stack_mode(StackMode::ABOVE))?;
                 xc.conn.map_window(p.win)?;
-                draw(&xc, p, &pal, &fonts)?;
+                draw(&xc, p, &pal, &f)?;
                 y += p.h as i32 + 8;
             }
             xc.conn.flush()?;
@@ -258,93 +431,331 @@ fn run() -> Res<()> {
     Ok(())
 }
 
+/// Create or replace the popup for this id (media card always sits on top).
+fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSurface>, f: &Fonts, x0: i32, y0: i32) -> Res<()> {
+    let id = kind.id();
+    let h = height(f, &kind);
+    let total = match &kind {
+        Kind::Note(n) => n.timeout,
+        Kind::Media(_) => None,
+    };
+    if let Some(i) = pops.iter().position(|p| p.kind.id() == id) {
+        let p = &mut pops[i];
+        if p.h != h {
+            xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h as u32))?;
+            let _ = xc.round_corners(p.win, W, h, 12);
+            p.h = h;
+        }
+        p.kind = kind;
+        p.pic = pic;
+        p.total = total;
+        p.left = total;
+        p.deadline = if p.hovered { None } else { total.map(|t| Instant::now() + t) };
+        p.shown_at = Local::now().format("%H:%M").to_string();
+        return Ok(());
+    }
+    let win = xc.conn.generate_id()?;
+    xc.conn.create_window(
+        xc.depth,
+        win,
+        xc.root,
+        x0 as i16,
+        y0 as i16,
+        W,
+        h,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        xc.visual,
+        &CreateWindowAux::new()
+            .override_redirect(1)
+            .background_pixel(0)
+            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW),
+    )?;
+    xc.set_title(win, "dusk notification", "dusk-notify")?;
+    let _ = xc.round_corners(win, W, h, 12);
+    let gc = xc.conn.generate_id()?;
+    xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    let popup = Popup {
+        kind,
+        win,
+        gc,
+        h,
+        shown_at: Local::now().format("%H:%M").to_string(),
+        total,
+        left: total,
+        deadline: total.map(|t| Instant::now() + t),
+        hovered: false,
+        pic,
+    };
+    if id == MEDIA_ID {
+        pops.insert(0, popup);
+    } else {
+        let at = if pops.first().map(|p| p.kind.id() == MEDIA_ID).unwrap_or(false) { 1 } else { 0 };
+        pops.insert(at, popup);
+    }
+    while pops.len() > 5 {
+        let p = pops.pop().unwrap();
+        let _ = xc.conn.destroy_window(p.win);
+    }
+    Ok(())
+}
+
 fn close(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: u32, reason: u32) {
-    if let Some(i) = pops.iter().position(|p| p.note.id == id) {
+    if let Some(i) = pops.iter().position(|p| p.kind.id() == id) {
         let p = pops.remove(i);
         let _ = xc.conn.destroy_window(p.win);
         let _ = xc.conn.flush();
-        let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "NotificationClosed", &(id, reason));
+        BUTTONS.with(|b| b.borrow_mut().remove(&p.win));
+        if id != MEDIA_ID {
+            let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "NotificationClosed", &(id, reason));
+        }
     }
 }
 
-type Fonts = (Font, Font, Font, Font);
+// ---------------------------------------------------------------- media
 
-fn body_lines(n: &Note) -> String {
-    // at most 3 lines of body, roughly 44 chars each
-    let mut out = String::new();
-    for (i, l) in n.body.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-        if i >= 3 {
-            break;
+fn follow_players(tx: Sender<Cmd>) {
+    std::thread::spawn(move || loop {
+        let child = std::process::Command::new("playerctl")
+            .args(["metadata", "--follow", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut c) = child else { return };
+        if let Some(out) = c.stdout.take() {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let f: Vec<&str> = line.split('\t').collect();
+                let get = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
+                let t = Track { player: get(0), playing: get(1) == "Playing", artist: get(2), title: get(3), album: get(4), art: get(5) };
+                let gone = t.player.is_empty() || get(1) == "Stopped" || (t.title.is_empty() && t.artist.is_empty());
+                if tx.send(Cmd::Media(if gone { None } else { Some(t) })).is_err() {
+                    return;
+                }
+            }
         }
-        if i > 0 {
-            out.push('\n');
-        }
-        out.push_str(l.trim());
-    }
-    out
+        let _ = c.wait();
+        std::thread::sleep(Duration::from_secs(2));
+    });
 }
 
-fn height(_xc: &Xc, f: &Fonts, n: &Note) -> u16 {
+/// Album art from an MPRIS artUrl (file:// directly, http(s) downloaded once into the cache).
+fn cover(url: &str) -> Option<cairo::ImageSurface> {
+    if url.is_empty() {
+        return None;
+    }
+    let path = if let Some(p) = url.strip_prefix("file://") {
+        std::path::PathBuf::from(percent_decode(p))
+    } else if url.starts_with("http") {
+        let dir = sys::cache_dir().join("covers");
+        let _ = std::fs::create_dir_all(&dir);
+        let name: String = url.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(48).collect();
+        let p = dir.join(name);
+        if !p.exists() && !sys::run_ok("curl", &["-sfL", "--max-time", "4", "-o", p.to_str()?, url]) {
+            return None;
+        }
+        p
+    } else {
+        return None;
+    };
+    load_raster(&path)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// JPEG/PNG via the image crate, scaled to fit 128 px.
+fn load_raster(p: &std::path::Path) -> Option<cairo::ImageSurface> {
+    let img = image::open(p).ok()?.thumbnail(128, 128).to_rgba8();
+    icons::from_rgba_rows(img.as_raw(), img.width(), img.height(), img.width() as usize * 4, 4)
+}
+
+// ---------------------------------------------------------------- layout & drawing
+
+fn layout(f: &Font, markup: &str, width: f64, max_lines: i32) -> pango::Layout {
     let surf = x::new_surface(4, 4);
     let cr = cairo::Context::new(&surf).expect("cairo");
-    let body = body_lines(n);
-    let lines = if body.is_empty() {
-        0.0
-    } else {
-        let layout = pangocairo_layout(&cr, &f.1, &body, (W as f64 - 64.0) as i32);
-        layout.line_count().min(4) as f64
-    };
-    (42.0 + lines * 15.0).max(54.0) as u16
+    layout_on(&cr, f, markup, width, max_lines)
 }
 
-fn pangocairo_layout(cr: &cairo::Context, f: &Font, text: &str, width: i32) -> pango::Layout {
+fn layout_on(cr: &cairo::Context, f: &Font, markup: &str, width: f64, max_lines: i32) -> pango::Layout {
     let l = pangocairo::functions::create_layout(cr);
     l.set_font_description(Some(&f.desc));
-    l.set_width(width * pango::SCALE);
+    l.set_width((width * pango::SCALE as f64) as i32);
     l.set_wrap(pango::WrapMode::WordChar);
-    l.set_height(-4);
+    l.set_height(-max_lines);
     l.set_ellipsize(pango::EllipsizeMode::End);
-    l.set_text(text);
+    l.set_markup(markup);
     l
+}
+
+fn text_w() -> f64 {
+    W as f64 - ICON_COL - STRIP - 24.0
+}
+
+fn height(f: &Fonts, k: &Kind) -> u16 {
+    match k {
+        Kind::Media(_) => 104,
+        Kind::Note(n) => {
+            let body = sanitize_markup(n.body.trim());
+            let body_h = if body.is_empty() { 0.0 } else { layout(&f.body, &body, text_w(), 4).pixel_size().1 as f64 + 8.0 };
+            let actions = n.actions.iter().any(|(k, _)| k != "default");
+            let h = 40.0 + body_h + if actions { 30.0 } else { 0.0 } + 8.0;
+            h.max(68.0) as u16
+        }
+    }
 }
 
 fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
     let (w, h) = (W as f64, p.h as f64);
     let surf = x::new_surface(W, p.h);
+    let mut buttons = vec![];
     {
         let cr = cairo::Context::new(&surf)?;
-        let strip: Rgb = if p.note.urgency >= 2 { pal.red } else { pal.accent };
-        x::panel_bg(&cr, w, h, pal.mantle, pal.surface0);
-        // right strip with a close mark (like the reference look)
+        let critical = matches!(&p.kind, Kind::Note(n) if n.urgency >= 2);
+        let accent: Rgb = if critical { pal.red } else { pal.accent };
+        x::panel_bg(&cr, w, h, pal.base, if p.hovered { accent } else { pal.surface1 });
         cr.save()?;
-        x::rounded(&cr, 0.0, 0.0, w, h, 12.0);
+        x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
         cr.clip();
-        x::set(&cr, strip);
-        cr.rectangle(w - 28.0, 0.0, 28.0, h);
+        // icon column (darker, like the bar's icon cells)
+        x::set(&cr, pal.surface0);
+        cr.rectangle(0.0, 0.0, ICON_COL, h);
+        cr.fill()?;
+        // close strip
+        x::set(&cr, accent);
+        cr.rectangle(w - STRIP, 0.0, STRIP, h);
         cr.fill()?;
         cr.restore()?;
-        let (cw, _) = f.3.measure(&cr, "\u{f0156}");
-        f.3.draw(&cr, "\u{f0156}", w - 14.0 - cw / 2.0, h / 2.0, pal.crust);
+        let (cw, _) = f.glyph.measure(&cr, "\u{f0156}");
+        f.glyph.draw(&cr, "\u{f0156}", w - STRIP / 2.0 - cw / 2.0, h / 2.0, pal.base);
+        buttons.push((w - STRIP, 0.0, STRIP, h, Btn::Close));
 
-        let icon = if p.note.urgency >= 2 { "\u{f0026}" } else { "\u{f02fc}" };
-        f.3.draw(&cr, icon, 12.0, 20.0, strip);
-        let title = if p.note.summary.is_empty() { p.note.app.clone() } else { p.note.summary.clone() };
-        let (tw, _) = f.2.measure(&cr, &p.shown_at);
-        f.0.draw_clipped(&cr, &title, 36.0, 20.0, w - 76.0 - tw, pal.text);
-        f.2.draw(&cr, &p.shown_at, w - 36.0 - tw, 20.0, pal.overlay1);
-        let body = body_lines(&p.note);
-        if !body.is_empty() {
-            let l = pangocairo_layout(&cr, &f.1, &body, (w - 64.0) as i32);
-            x::set(&cr, pal.subtext0);
-            cr.move_to(36.0, 31.0);
-            pangocairo::functions::show_layout(&cr, &l);
-        } else if !p.note.app.is_empty() && !p.note.summary.is_empty() {
-            f.2.draw(&cr, &p.note.app, 36.0, 38.0, pal.overlay1);
+        let tx = ICON_COL + 12.0;
+        match &p.kind {
+            Kind::Note(n) => {
+                // picture / icon / glyph
+                let icx = ICON_COL / 2.0;
+                if let Some(pic) = &p.pic {
+                    let s = 36.0 / pic.width().max(pic.height()) as f64;
+                    cr.save()?;
+                    x::rounded(&cr, icx - 18.0, 14.0, 36.0, 36.0, 8.0);
+                    cr.clip();
+                    cr.translate(icx - pic.width() as f64 * s / 2.0, 32.0 - pic.height() as f64 * s / 2.0);
+                    cr.scale(s, s);
+                    cr.set_source_surface(pic, 0.0, 0.0)?;
+                    cr.source().set_filter(cairo::Filter::Good);
+                    cr.paint()?;
+                    cr.restore()?;
+                } else {
+                    let g = if critical { "\u{f0026}" } else { "\u{f009a}" };
+                    let (gw, _) = f.big_glyph.measure(&cr, g);
+                    f.big_glyph.draw(&cr, g, icx - gw / 2.0, 32.0, accent);
+                }
+                // header: title  ·  app · time
+                let meta = if n.app.is_empty() { p.shown_at.clone() } else { format!("{} · {}", n.app, p.shown_at) };
+                let (mw, _) = f.small.measure(&cr, &meta);
+                let title = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() };
+                f.title.draw_clipped(&cr, &title, tx, 24.0, text_w() - mw - 8.0, pal.text);
+                f.small.draw(&cr, &meta, tx + text_w() - mw, 24.0, pal.overlay1);
+                // body
+                let body = sanitize_markup(n.body.trim());
+                let mut y = 40.0;
+                if !body.is_empty() {
+                    let l = layout_on(&cr, &f.body, &body, text_w(), 4);
+                    x::set(&cr, pal.subtext0);
+                    cr.move_to(tx, y);
+                    pangocairo::functions::show_layout(&cr, &l);
+                    y += l.pixel_size().1 as f64 + 8.0;
+                }
+                // action buttons
+                let mut bx = tx;
+                for (key, label) in n.actions.iter().filter(|(k, _)| k != "default").take(3) {
+                    let (lw, _) = f.small.measure(&cr, label);
+                    let bw = lw + 22.0;
+                    fill_rounded(&cr, bx, y, bw, 24.0, 7.0, pal.surface1);
+                    f.small.draw(&cr, label, bx + 11.0, y + 12.0, pal.text);
+                    buttons.push((bx, y, bw, 24.0, Btn::Action(key.clone())));
+                    bx += bw + 6.0;
+                }
+            }
+            Kind::Media(t) => {
+                // cover art fills the icon column
+                if let Some(pic) = &p.pic {
+                    let s = (ICON_COL / pic.width() as f64).max(h / pic.height() as f64);
+                    cr.save()?;
+                    x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
+                    cr.clip();
+                    cr.rectangle(0.0, 0.0, ICON_COL, h);
+                    cr.clip();
+                    cr.translate(ICON_COL / 2.0 - pic.width() as f64 * s / 2.0, h / 2.0 - pic.height() as f64 * s / 2.0);
+                    cr.scale(s, s);
+                    cr.set_source_surface(pic, 0.0, 0.0)?;
+                    cr.source().set_filter(cairo::Filter::Good);
+                    cr.paint()?;
+                    cr.restore()?;
+                } else {
+                    let g = "\u{f075a}";
+                    let (gw, _) = f.big_glyph.measure(&cr, g);
+                    f.big_glyph.draw(&cr, g, ICON_COL / 2.0 - gw / 2.0, h / 2.0, accent);
+                }
+                let state = if t.playing { "\u{f040a}  Now playing" } else { "\u{f03e4}  Paused" };
+                let player = t.player.split('.').next().unwrap_or("").to_string();
+                let meta = if player.is_empty() { state.to_string() } else { format!("{state} · {player}") };
+                f.small.draw_clipped(&cr, &meta, tx, 18.0, text_w(), if t.playing { pal.green } else { pal.overlay1 });
+                f.title.draw_clipped(&cr, &t.title, tx, 38.0, text_w(), pal.text);
+                let sub = match (t.artist.is_empty(), t.album.is_empty()) {
+                    (false, false) => format!("{} — {}", t.artist, t.album),
+                    (false, true) => t.artist.clone(),
+                    (true, false) => t.album.clone(),
+                    _ => String::new(),
+                };
+                f.body.draw_clipped(&cr, &sub, tx, 56.0, text_w(), pal.subtext0);
+                // controls
+                let btns = [("\u{f04ae}", "previous"), (if t.playing { "\u{f03e4}" } else { "\u{f040a}" }, "play-pause"), ("\u{f04ad}", "next")];
+                let (bw, bh, by) = (36.0, 24.0, h - 34.0);
+                for (i, (g, cmd)) in btns.iter().enumerate() {
+                    let bx = tx + i as f64 * (bw + 6.0);
+                    let mid = i == 1;
+                    fill_rounded(&cr, bx, by, bw, bh, 7.0, if mid { accent } else { pal.surface1 });
+                    let (gw, _) = f.glyph.measure(&cr, g);
+                    f.glyph.draw(&cr, g, bx + (bw - gw) / 2.0, by + bh / 2.0, if mid { pal.base } else { pal.text });
+                    buttons.push((bx, by, bw, bh, Btn::Player(cmd)));
+                }
+            }
+        }
+
+        // countdown line along the bottom of the text area
+        if let (Some(total), false) = (p.total, p.hovered) {
+            let left = p.deadline.map(|d| d.saturating_duration_since(Instant::now())).unwrap_or(total);
+            let frac = (left.as_secs_f64() / total.as_secs_f64().max(0.01)).clamp(0.0, 1.0);
+            let lw = (w - ICON_COL - STRIP) * frac;
+            fill_rounded(&cr, ICON_COL, h - 3.0, lw, 3.0, 1.5, accent.mix(pal.base, 0.35));
         }
     }
+    // remember hit areas (draw only has &Popup; store through interior copy)
+    BUTTONS.with(|b| b.borrow_mut().insert(p.win, buttons));
     xc.put_surface(p.win, p.gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
+}
+
+thread_local! {
+    static BUTTONS: std::cell::RefCell<HashMap<Window, Vec<(f64, f64, f64, f64, Btn)>>> = Default::default();
 }
 
 #[cfg(test)]
@@ -352,6 +763,7 @@ mod tests {
     use super::*;
     #[test]
     fn markup() {
-        assert_eq!(strip_markup("<b>Hi</b> &amp; bye"), "Hi & bye");
+        assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
+        assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
     }
 }

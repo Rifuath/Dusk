@@ -54,9 +54,17 @@ pub struct Palette {
     pub base: Rgb,
     pub mantle: Rgb,
     pub crust: Rgb,
-    /// The highlight colour (focused workspace, selection, borders). Default: mauve.
+    /// The highlight colour (focused workspace, selection, borders).
     pub accent: Rgb,
+    /// 16 terminal colours (kitty colour0–15).
+    pub ansi: [Rgb; 16],
 }
+
+/// Built-in themes: (id, display name, default accent, default darken).
+pub const THEMES: [(&str, &str, &str, f64); 2] = [
+    ("manhattan", "Manhattan", "pink", 0.0),
+    ("mocha", "Catppuccin Mocha", "mauve", 0.30),
+];
 
 /// Mocha colours that make sense as an accent, in display order.
 pub const ACCENTS: [&str; 14] = [
@@ -65,6 +73,52 @@ pub const ACCENTS: [&str; 14] = [
 ];
 
 impl Palette {
+    /// Theme by id ("manhattan" or "mocha"); unknown ids fall back to Manhattan.
+    pub fn theme(id: &str, darken: f64) -> Self {
+        match id {
+            "mocha" => Self::mocha(darken),
+            _ => Self::manhattan(darken),
+        }
+    }
+
+    /// Slate + mint/pink/lavender, after Archcraft's "Manhattan" look.
+    pub fn manhattan(darken: f64) -> Self {
+        let h = Rgb::hex;
+        Palette {
+            rosewater: h(0xf3cbe0),
+            flamingo: h(0xe8a6c9),
+            pink: h(0xdb86ba),
+            mauve: h(0xb4a1db),
+            red: h(0xec7b83),
+            maroon: h(0xd04e9d),
+            peach: h(0xe49186),
+            yellow: h(0xe7ce8b),
+            green: h(0x74dd91),
+            teal: h(0x9ee9ea),
+            sky: h(0x75dbe1),
+            sapphire: h(0x62cdcd),
+            blue: h(0x7aa9e6),
+            lavender: h(0xc3b5ea),
+            text: h(0xf1fcf9),
+            subtext1: h(0xe0e5e5),
+            subtext0: h(0xc6d1d0),
+            overlay2: h(0x9aa5a8),
+            overlay1: h(0x7b8589),
+            overlay0: h(0x5b6878),
+            surface2: h(0x465463),
+            surface1: h(0x353f4a),
+            surface0: h(0x2a323b),
+            base: h(0x20262c).darken(darken),
+            mantle: h(0x1b2025).darken(darken),
+            crust: h(0x15191e).darken(darken),
+            accent: h(0xdb86ba),
+            ansi: [
+                h(0x465463), h(0xdb86ba), h(0x74dd91), h(0xe49186), h(0x75dbe1), h(0xb4a1db), h(0x9ee9ea), h(0xf1fcf9),
+                h(0x5b6878), h(0xd04e9d), h(0x4bc66d), h(0xdb695b), h(0x3dbac2), h(0x825ece), h(0x62cdcd), h(0xe0e5e5),
+            ],
+        }
+    }
+
     pub fn with_accent(mut self, name: &str) -> Self {
         if let Some((_, c)) = self.named().into_iter().find(|(n, _)| *n == name) {
             self.accent = c;
@@ -102,6 +156,12 @@ impl Palette {
             mantle: Rgb::hex(0x181825).darken(darken),
             crust: Rgb::hex(0x11111b).darken(darken),
             accent: Rgb::hex(0xcba6f7),
+            ansi: [
+                Rgb::hex(0x45475a), Rgb::hex(0xf38ba8), Rgb::hex(0xa6e3a1), Rgb::hex(0xf9e2af),
+                Rgb::hex(0x89b4fa), Rgb::hex(0xf5c2e7), Rgb::hex(0x94e2d5), Rgb::hex(0xbac2de),
+                Rgb::hex(0x585b70), Rgb::hex(0xf38ba8), Rgb::hex(0xa6e3a1), Rgb::hex(0xf9e2af),
+                Rgb::hex(0x89b4fa), Rgb::hex(0xf5c2e7), Rgb::hex(0x94e2d5), Rgb::hex(0xa6adc8),
+            ],
         }
     }
 
@@ -141,6 +201,10 @@ impl Palette {
     /// Replace every `{{name}}` with `#rrggbb` and `{{name_nohash}}` with `rrggbb`.
     pub fn render(&self, template: &str) -> String {
         let mut out = template.to_string();
+        // ansi15 before ansi1 so the shorter key doesn't eat the longer one
+        for i in (0..16).rev() {
+            out = out.replace(&format!("{{{{ansi{i}}}}}"), &self.ansi[i].to_hex());
+        }
         for (name, c) in self.named() {
             out = out.replace(&format!("{{{{{name}_nohash}}}}"), &c.to_hex()[1..]);
             out = out.replace(&format!("{{{{{name}}}}}"), &c.to_hex());
@@ -156,6 +220,7 @@ mod tests {
     fn darker_base() {
         let p = Palette::mocha(0.3);
         assert_eq!(p.base.to_hex(), "#151520");
+        assert_eq!(Palette::manhattan(0.0).base.to_hex(), "#20262c");
         assert_eq!(p.mantle.to_hex(), "#11111a");
         assert_eq!(p.crust.to_hex(), "#0c0c13");
         assert_eq!(p.render("bg={{base}} x={{mauve_nohash}}"), "bg=#151520 x=cba6f7");

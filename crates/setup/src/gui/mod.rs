@@ -3,6 +3,7 @@
 //! Change something, press Apply: your config is saved, i3/kitty configs are regenerated,
 //! and the running session reloads (bar, wallpaper, borders, colours) in place.
 
+mod icons;
 mod ui;
 
 use crate::detect::{detect, Hw};
@@ -31,34 +32,48 @@ enum Page {
     Lock,
     Keyboard,
     Panels,
+    Icons,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 7] = [
+const PAGES: [(Page, &str, &str); 8] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
+    (Page::Icons, "\u{f024b}", "Icons"),
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 8] = [
-    ("clock", "Clock & date"),
+const MODULES: [(&str, &str); 18] = [
+    ("logo", "Logo (app launcher)"),
+    ("launchers", "Launcher icons"),
+    ("caffeine", "Keep awake button"),
+    ("media", "Media controls"),
+    ("workspaces", "Workspaces"),
+    ("windows", "Window icons"),
+    ("mode", "i3 mode (resize…)"),
     ("cpu", "CPU usage"),
-    ("mem", "Memory"),
-    ("bluetooth", "Bluetooth"),
+    ("mem", "Memory used"),
+    ("disk", "Disk free"),
+    ("theme", "Settings button"),
     ("volume", "Volume"),
-    ("wifi", "Wi-Fi / network"),
+    ("brightness", "Brightness"),
     ("battery", "Battery"),
+    ("bluetooth", "Bluetooth"),
+    ("wifi", "Wi-Fi / network"),
+    ("clock", "Clock"),
     ("power", "Power button"),
 ];
 
-enum Msg {
+pub(super) enum Msg {
     X(Event),
     Log(String),
     JobDone(Result<(), String>),
+    IconLog(String),
+    IconDone(&'static str, Result<(), String>),
 }
 
 struct Thumb {
@@ -66,11 +81,11 @@ struct Thumb {
     surf: Option<cairo::ImageSurface>,
 }
 
-struct App {
-    cfg: Config,
+pub(super) struct App {
+    pub(super) cfg: Config,
     saved: String,
     page: Page,
-    status: (String, bool),
+    pub(super) status: (String, bool),
     hw: Hw,
     password: String,
     job_running: bool,
@@ -81,6 +96,8 @@ struct App {
     wall_text: String,
     fonts_installed: Vec<String>,
     module_scroll: usize,
+    bar_section: String,
+    pub(super) icons: icons::IconState,
 }
 
 pub fn run() -> Res<()> {
@@ -150,6 +167,8 @@ pub fn run() -> Res<()> {
         thumb: None,
         fonts_installed: installed_nerd_fonts(),
         module_scroll: 0,
+        bar_section: "right".into(),
+        icons: icons::IconState::default(),
     };
     let mut inp = Input::default();
     let mut st = Persist::default();
@@ -235,6 +254,36 @@ pub fn run() -> Res<()> {
                     }
                     redraw = true;
                 }
+                Msg::IconLog(l) => {
+                    // git/curl progress uses \r to redraw one line: keep only the latest part
+                    let last = l.rsplit('\r').find(|s| !s.trim().is_empty()).unwrap_or("").to_string();
+                    app.icons.last_line = strip_ansi(&last);
+                    redraw = true;
+                }
+                Msg::IconDone(id, r) => {
+                    app.icons.job = None;
+                    app.icons.refresh();
+                    app.icons.previews.clear();
+                    match r {
+                        Ok(()) => {
+                            // apply what was just installed
+                            if let Some(e) = icons::CATALOG.iter().find(|e| e.id == id) {
+                                if let Some(t) = e.provides.iter().find(|p| app.icons.installed.iter().any(|t| t.id == **p)) {
+                                    if e.kind == icons::Kind::Cursor {
+                                        app.cfg.gtk.cursor_theme = t.to_string();
+                                    } else {
+                                        app.cfg.gtk.icon_theme = t.to_string();
+                                    }
+                                    apply(&mut app);
+                                }
+                                app.status = (format!("{} installed ✓", e.name), false);
+                                app.icons.last_line.clear();
+                            }
+                        }
+                        Err(e) => app.status = (format!("Install failed: {e}"), true),
+                    }
+                    redraw = true;
+                }
                 Msg::JobDone(r) => {
                     app.job_running = false;
                     app.hw = detect();
@@ -279,6 +328,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
                 Page::Lock => page_lock(&mut ui, app, area),
                 Page::Keyboard => page_keyboard(&mut ui, app, area),
                 Page::Panels => page_panels(&mut ui, app, area),
+                Page::Icons => icons::page(&mut ui, app, area, tx),
                 Page::System => page_system(&mut ui, app, area, tx),
             }
             footer(&mut ui, app, fw, fh);
@@ -366,7 +416,7 @@ fn toml_parse(s: &str) -> Result<Config, String> {
     Ok(c)
 }
 
-fn apply(app: &mut App) {
+pub(super) fn apply(app: &mut App) {
     let path = app.wall_text.trim();
     app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
     match render::write_user(&app.cfg, &app.hw, false) {
@@ -389,13 +439,13 @@ fn expand(p: &str) -> PathBuf {
 
 // ---------------------------------------------------------------- layout helpers
 
-fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
+pub(super) fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
     ui.text(&ui.f.title, t, area.x, area.y + 14.0, ui.p.text);
     ui.text(&ui.f.small, sub, area.x, area.y + 36.0, ui.p.overlay1);
     area.y + 58.0
 }
 
-fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
+pub(super) fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
     ui.text(&ui.f.small, &t.to_uppercase(), area.x, *y + 10.0, ui.p.overlay1);
     *y += 22.0;
 }
@@ -414,22 +464,32 @@ fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
     cy
 }
 
-fn right(area: R) -> f64 {
+pub(super) fn right(area: R) -> f64 {
     area.x + area.w
 }
 
 // ---------------------------------------------------------------- pages
 
 fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Appearance", "Catppuccin Mocha — pick how dark and which highlight colour");
-    preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x, y, area.w, 150.0));
-    y += 166.0;
+    let mut y = title(ui, area, "Appearance", "Colours, gaps and corners — the preview follows along");
+    preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x, y, area.w, 100.0));
+    y += 108.0;
+
+    let cy = row(ui, area, &mut y, "Theme", "");
+    let before = app.cfg.theme.clone();
+    let opts: Vec<(&str, &str)> = dusk_core::theme::THEMES.iter().map(|(id, name, _, _)| (*id, *name)).collect();
+    if ui.segmented("theme", right(area), cy, &mut app.cfg.theme, &opts) && app.cfg.theme != before {
+        if let Some((_, _, acc, dark)) = dusk_core::theme::THEMES.iter().find(|t| t.0 == app.cfg.theme) {
+            app.cfg.accent = acc.to_string();
+            app.cfg.darken = *dark;
+        }
+    }
 
     let cy = row(ui, area, &mut y, "Accent colour", "Highlights");
     let sw_x = right(area) - ACCENTS.len() as f64 * 23.0;
     ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS);
 
-    let cy = row(ui, area, &mut y, "Background darkness", "0% = stock Mocha");
+    let cy = row(ui, area, &mut y, "Background darkness", "0% = the theme as designed");
     let mut d = app.cfg.darken;
     let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
     if ui.slider("darken", sr, &mut d, 0.0, 0.6, 0.05) {
@@ -499,49 +559,61 @@ fn preview(ui: &mut Ui, p: &Palette, cfg: &Config, r: R) {
 }
 
 fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Top bar", "Compact, event-driven — nothing polls faster than every few seconds");
+    let mut y = title(ui, area, "Top bar", "Event-driven — nothing polls faster than every few seconds");
     let cy = row(ui, area, &mut y, "Position", "");
     ui.segmented("pos", right(area), cy, &mut app.cfg.bar.position, &[("top", "Top"), ("bottom", "Bottom")]);
     let cy = row(ui, area, &mut y, "Height", "");
     let mut hh = app.cfg.bar.height as f64;
-    if ui.stepper("height", right(area), cy, &mut hh, 16.0, 36.0, 1.0, &|v| format!("{v} px")) {
+    if ui.stepper("height", right(area), cy, &mut hh, 22.0, 48.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.bar.height = hh as u16;
     }
     let cy = row(ui, area, &mut y, "Clock format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
-    ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%H:%M", false);
-    let cy = row(ui, area, &mut y, "Window icons", "Apps on this workspace, in the middle of the bar");
-    ui.toggle("winicons", right(area), cy, &mut app.cfg.bar.window_icons);
+    ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
 
-    y += 10.0;
-    section(ui, area, &mut y, "Modules on the right (top = leftmost)");
+    y += 8.0;
     let p = ui.p;
-    let rows_avail = (((area.y + area.h) - y) / 32.0).floor().max(1.0) as usize;
-    // enabled ones in order, then disabled ones
-    let mut order: Vec<String> = app.cfg.bar.right.clone();
+    ui.text(&ui.f.small, "MODULES", area.x, y + 14.0, p.overlay1);
+    ui.segmented("barsec", right(area), y + 14.0, &mut app.bar_section, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
+    y += 36.0;
+
+    // modules in this section (in order), then modules used nowhere (off)
+    let used: Vec<String> = app.cfg.bar.left.iter().chain(&app.cfg.bar.center).chain(&app.cfg.bar.right).cloned().collect();
+    let sec = app.bar_section.clone();
+    let list = match sec.as_str() {
+        "left" => app.cfg.bar.left.clone(),
+        "center" => app.cfg.bar.center.clone(),
+        _ => app.cfg.bar.right.clone(),
+    };
+    let mut rows: Vec<(String, bool)> = list.iter().map(|m| (m.clone(), true)).collect();
     for (m, _) in MODULES {
-        if !order.iter().any(|o| o == m) {
-            order.push(m.to_string());
+        if !used.iter().any(|u| u == m) {
+            rows.push((m.to_string(), false));
         }
     }
+    let rows_avail = (((area.y + area.h) - y) / 32.0).floor().max(1.0) as usize;
     if ui.inp.wheel != 0 && R::new(area.x, y, area.w, rows_avail as f64 * 32.0).contains(ui.inp.mouse) {
-        app.module_scroll = (app.module_scroll as i32 + ui.inp.wheel).clamp(0, order.len().saturating_sub(rows_avail) as i32) as usize;
+        app.module_scroll = (app.module_scroll as i32 + ui.inp.wheel).clamp(0, rows.len().saturating_sub(rows_avail) as i32) as usize;
         ui.inp.wheel = 0;
     }
-    let n_enabled = app.cfg.bar.right.len();
-    for (i, m) in order.iter().enumerate().skip(app.module_scroll).take(rows_avail) {
+    app.module_scroll = app.module_scroll.min(rows.len().saturating_sub(rows_avail));
+    let n_on = list.len();
+    let mut new_list = list.clone();
+    let mut changed = false;
+    for (i, (m, on0)) in rows.iter().enumerate().skip(app.module_scroll).take(rows_avail) {
         let cy = y + 16.0;
         let label = MODULES.iter().find(|(k, _)| k == m).map(|x| x.1).unwrap_or(m);
-        let mut on = app.cfg.bar.right.contains(m);
+        let mut on = *on0;
         ui.rect(R::new(area.x, y + 2.0, area.w, 28.0), 6.0, p.mantle);
         if ui.toggle(&format!("mod/{m}"), area.x + 44.0, cy, &mut on) {
             if on {
-                app.cfg.bar.right.push(m.clone());
+                new_list.push(m.clone());
             } else {
-                app.cfg.bar.right.retain(|x| x != m);
+                new_list.retain(|x| x != m);
             }
+            changed = true;
         }
         ui.text(&ui.f.body, label, area.x + 56.0, cy, if on { p.text } else { p.overlay1 });
-        if on {
+        if *on0 {
             let up = R::new(right(area) - 60.0, y + 4.0, 26.0, 24.0);
             let dn = R::new(right(area) - 30.0, y + 4.0, 26.0, 24.0);
             let (hu, cu) = ui.hit(ui::id(&format!("up/{m}")), up);
@@ -553,15 +625,25 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
                 ui.rect(dn, 5.0, p.surface0);
             }
             ui.text(&ui.f.body, "\u{f0143}", up.x + 6.0, up.y + 12.0, if i == 0 { p.surface2 } else { p.subtext0 });
-            ui.text(&ui.f.body, "\u{f0140}", dn.x + 6.0, dn.y + 12.0, if i + 1 >= n_enabled { p.surface2 } else { p.subtext0 });
+            ui.text(&ui.f.body, "\u{f0140}", dn.x + 6.0, dn.y + 12.0, if i + 1 >= n_on { p.surface2 } else { p.subtext0 });
             if cu && i > 0 {
-                app.cfg.bar.right.swap(i, i - 1);
+                new_list.swap(i, i - 1);
+                changed = true;
             }
-            if cd && i + 1 < n_enabled {
-                app.cfg.bar.right.swap(i, i + 1);
+            if cd && i + 1 < n_on {
+                new_list.swap(i, i + 1);
+                changed = true;
             }
         }
         y += 32.0;
+    }
+    if changed {
+        match sec.as_str() {
+            "left" => app.cfg.bar.left = new_list,
+            "center" => app.cfg.bar.center = new_list,
+            _ => app.cfg.bar.right = new_list,
+        }
+        ui.changed = true;
     }
 }
 
@@ -695,7 +777,6 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Enter", "terminal"),
         ("mod+d", "apps"),
         ("mod+c", "clock & calendar"),
-        ("mod+`", "dashboard"),
         ("mod+Shift+n", "Wi-Fi"),
         ("mod+Shift+b", "Bluetooth"),
         ("mod+Shift+a", "audio"),
@@ -716,7 +797,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
 }
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Panels & alerts", "Dashboard (click the logo), clock panel (click the clock), notifications");
+    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, now-playing card");
     section(ui, area, &mut y, "Weather (clock panel)");
     let cy = row(ui, area, &mut y, "Location", "City name; empty = guess from your connection");
     ui.text_input("wloc", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
@@ -731,7 +812,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("ntime", right(area), cy, &mut t, 2.0, 30.0, 1.0, &|v| format!("{v} s")) {
         app.cfg.panels.notify_timeout = t as u32;
     }
-    let cy = row(ui, area, &mut y, "Do not disturb", "Same as the bell in the dashboard");
+    let cy = row(ui, area, &mut y, "Do not disturb", "Only critical notifications show");
     let dnd = dusk_core::config::home().join(".cache/dusk/dnd");
     let mut on = dnd.exists();
     if ui.toggle("dnd", right(area), cy, &mut on) {
@@ -747,7 +828,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     if ui.button("testnote", R::new(area.x, y, 170.0, 32.0), "Send a test", false) {
         dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
     }
-    ui.f.small.draw_clipped(ui.cr, "Dashboard buttons & folders: edit [panels] in config.toml", area.x + 184.0, y + 16.0, area.w - 184.0, ui.p.overlay1);
+
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

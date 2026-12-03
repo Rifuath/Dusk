@@ -35,7 +35,9 @@ enum Cmd {
     Doctor,
     /// Print the palette (with the darkening applied)
     Palette {
-        #[arg(long, default_value_t = 0.30)]
+        #[arg(long, default_value = "manhattan")]
+        theme: String,
+        #[arg(long, default_value_t = 0.0)]
         darken: f64,
     },
 }
@@ -113,8 +115,8 @@ fn main() {
             detect::detect().report();
             Ok(())
         }
-        Cmd::Palette { darken } => {
-            for (n, c) in dusk_core::Palette::mocha(darken).named() {
+        Cmd::Palette { theme, darken } => {
+            for (n, c) in dusk_core::Palette::theme(&theme, darken).named() {
                 let (r, g, b) = (c.0, c.1, c.2);
                 println!("\x1b[48;2;{r};{g};{b}m      \x1b[0m  {:<10} {}", n, c.to_hex());
             }

@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod i3;
+pub mod icons;
 pub mod sys;
 pub mod theme;
 pub mod x;

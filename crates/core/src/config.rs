@@ -6,6 +6,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Colour theme: "manhattan" (slate + mint/pink) or "mocha" (Catppuccin).
+    pub theme: String,
     /// How much darker than stock Mocha the backgrounds are (0.3 = 30%).
     pub darken: f64,
     /// Pango font description used by the bar and pickers.
@@ -18,6 +20,27 @@ pub struct Config {
     pub wallpaper: WallConfig,
     pub lock: LockConfig,
     pub panels: PanelsConfig,
+    pub gtk: GtkConfig,
+}
+
+/// Look of regular (GTK) apps like Thunar or Firefox dialogs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GtkConfig {
+    /// Icon theme folder name, e.g. "Papirus-Dark". "" = leave unchanged.
+    pub icon_theme: String,
+    /// Cursor theme folder name, e.g. "Bibata-Modern-Classic". "" = leave unchanged.
+    pub cursor_theme: String,
+    pub cursor_size: u32,
+    /// GTK theme name. Adwaita-dark is built into GTK.
+    pub gtk_theme: String,
+    pub prefer_dark: bool,
+}
+
+impl Default for GtkConfig {
+    fn default() -> Self {
+        GtkConfig { icon_theme: String::new(), cursor_theme: String::new(), cursor_size: 24, gtk_theme: "Adwaita-dark".into(), prefer_dark: true }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,32 +54,13 @@ pub struct PanelsConfig {
     pub notifications: bool,
     /// Seconds a normal notification stays up.
     pub notify_timeout: u32,
-    /// Dashboard app buttons: [icon, command].
-    pub apps: Vec<[String; 2]>,
-    /// Dashboard folder shortcuts (relative to home).
-    pub folders: Vec<String>,
+    /// Show a "now playing" card with controls when music/video starts or the track changes.
+    pub media_card: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        let a = |i: &str, c: &str| [i.to_string(), c.to_string()];
-        PanelsConfig {
-            weather_location: String::new(),
-            units: "c".into(),
-            notifications: true,
-            notify_timeout: 6,
-            apps: vec![
-                a("\u{f0239}", "firefox"),
-                a("\u{f018d}", "kitty"),
-                a("\u{f024b}", "thunar"),
-                a("\u{f0a1e}", "code"),
-                a("\u{f0349}", "dusk-pick apps"),
-                a("\u{f0493}", "dusk"),
-                a("\u{f04c7}", "spotify"),
-                a("\u{f066f}", "discord"),
-            ],
-            folders: ["Downloads", "Documents", "Pictures", "Videos", "Projects", ""].map(String::from).to_vec(),
-        }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true }
     }
 }
 
@@ -85,7 +89,7 @@ pub struct LockConfig {
 
 impl Default for I3Config {
     fn default() -> Self {
-        I3Config { modkey: "auto".into(), gaps: 6, border: 2, rounded: true, radius: 10 }
+        I3Config { modkey: "auto".into(), gaps: 10, border: 2, rounded: true, radius: 8 }
     }
 }
 
@@ -101,17 +105,21 @@ pub struct BarConfig {
     pub height: u16,
     /// "top" or "bottom"
     pub position: String,
-    /// Modules on the right, in order. Known: cpu, mem, bluetooth, volume, wifi, battery, power
+    /// Modules, left → right, in each section. Known modules:
+    /// logo, launchers, caffeine, media, workspaces, windows, mode,
+    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, power
+    pub left: Vec<String>,
+    pub center: Vec<String>,
     pub right: Vec<String>,
-    /// Seconds between cpu/mem refreshes (higher = less power).
+    /// Buttons of the `launchers` module: [Nerd Font glyph, command].
+    pub launchers: Vec<[String; 2]>,
+    /// Seconds between cpu/mem/disk refreshes (higher = less power).
     pub sys_interval: u64,
-    /// Seconds between wifi/battery refreshes.
+    /// Seconds between wifi/battery/bluetooth/brightness refreshes.
     pub slow_interval: u64,
     /// strftime format for the clock.
     pub clock_format: String,
-    /// Icons of the windows on the current workspace, in the middle of the bar.
-    pub window_icons: bool,
-    /// Glyph on the leftmost pill (opens the dashboard).
+    /// Glyph of the `logo` module (opens the app launcher).
     pub logo: String,
 }
 
@@ -135,31 +143,40 @@ pub struct WallConfig {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            darken: 0.30,
+            theme: "manhattan".into(),
+            darken: 0.0,
             font: "JetBrainsMono Nerd Font 9".into(),
             terminal: "kitty".into(),
-            accent: "mauve".into(),
+            accent: "pink".into(),
             i3: I3Config::default(),
             bar: BarConfig::default(),
             wallpaper: WallConfig::default(),
             lock: LockConfig::default(),
             panels: PanelsConfig::default(),
+            gtk: GtkConfig::default(),
         }
     }
 }
 
 impl Default for BarConfig {
     fn default() -> Self {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let l = |i: &str, c: &str| [i.to_string(), c.to_string()];
         BarConfig {
-            height: 28,
+            height: 34,
             position: "top".into(),
-            right: ["volume", "wifi", "bluetooth", "battery", "clock", "power"]
-                .map(String::from)
-                .to_vec(),
+            left: v(&["logo", "launchers", "caffeine", "media"]),
+            center: v(&["workspaces", "mode", "cpu", "mem", "disk"]),
+            right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]),
+            launchers: vec![
+                l("\u{f018d}", "kitty"),
+                l("\u{f0239}", "firefox"),
+                l("\u{f024b}", "thunar"),
+                l("\u{f09ee}", "kitty -e nvim"),
+            ],
             sys_interval: 5,
             slow_interval: 20,
-            clock_format: "%a %d %b  %H:%M".into(),
-            window_icons: true,
+            clock_format: "%I:%M %p".into(),
             logo: "\u{f303}".into(),
         }
     }
@@ -194,11 +211,21 @@ impl Config {
         match std::fs::read_to_string(p) {
             Ok(s) => match toml::from_str::<Config>(&s) {
                 Ok(mut c) => {
-                    // Configs from before the island bar: the clock was fixed in the centre,
-                    // now it's a module — add it so it doesn't disappear.
-                    if !s.contains("window_icons") && !c.bar.right.iter().any(|m| m == "clock") {
-                        let at = c.bar.right.iter().position(|m| m == "power").unwrap_or(c.bar.right.len());
-                        c.bar.right.insert(at, "clock".into());
+                    // Configs from before themes existed: move to the new default look
+                    // (Manhattan + the reference-style bar), keep everything else.
+                    if !s.contains("theme =") {
+                        c.theme = "manhattan".into();
+                        c.darken = 0.0;
+                        if c.accent == "mauve" {
+                            c.accent = "pink".into();
+                        }
+                        let d = BarConfig::default();
+                        c.bar.left = d.left;
+                        c.bar.center = d.center;
+                        c.bar.right = d.right;
+                        c.bar.height = d.height;
+                        c.bar.clock_format = d.clock_format;
+                        c.i3.gaps = c.i3.gaps.max(10);
                     }
                     c
                 }
@@ -212,7 +239,7 @@ impl Config {
     }
 
     pub fn palette(&self) -> crate::Palette {
-        crate::Palette::mocha(self.darken).with_accent(&self.accent)
+        crate::Palette::theme(&self.theme, self.darken).with_accent(&self.accent)
     }
 
     pub fn to_toml(&self) -> String {

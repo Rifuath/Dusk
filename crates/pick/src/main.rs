@@ -35,7 +35,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|dashboard> [--x N] [--y N] [--up]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock> [--x N] [--y N] [--up]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -57,8 +57,7 @@ fn run(args: Args) -> Res<()> {
     let xc = Xc::connect()?;
     match args.kind.as_str() {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
-        "clock" => panels::run(xc, &cfg, &args, panels::Which::Clock),
-        "dashboard" | "dash" => panels::run(xc, &cfg, &args, panels::Which::Dashboard),
+        "clock" => panels::run(xc, &cfg, &args),
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "wifi" => list::run(xc, &cfg, &args, sources::Kind::Wifi),
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),
