@@ -2,6 +2,7 @@
 //! scaled to the screen, capped to the wallpaper frame rate and to a short loop, with a
 //! shared palette. The result lands in ~/.local/share/dusk/wallpapers.
 
+use super::job::Job;
 use super::{App, Msg};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -79,29 +80,27 @@ fn args(src: &Path, out: &Path, width: u16, fps: u32) -> Vec<String> {
 pub fn start(app: &mut App, src: PathBuf, tx: Sender<Msg>) {
     let out = out_path(&src);
     let a = args(&src, &out, app.screen_w, app.cfg.wallpaper.max_fps);
+    let ctl = Job::default();
+    app.conv_ctl = ctl.clone();
     app.conv_job = true;
     app.conv_line = "Starting ffmpeg…".into();
     app.status = ("Converting wallpaper…".into(), false);
     std::thread::spawn(move || {
-        let r = run(&a, &out, &tx);
+        let r = run(&a, &out, &tx, &ctl);
         let _ = tx.send(Msg::ConvDone(r.map(|_| out)));
     });
 }
 
-fn run(args: &[String], out: &Path, tx: &Sender<Msg>) -> Result<(), String> {
+fn run(args: &[String], out: &Path, tx: &Sender<Msg>, ctl: &Job) -> Result<(), String> {
     use std::io::Read;
     std::fs::create_dir_all(out_dir()).map_err(|e| e.to_string())?;
     // write to a temp name so a half-done file never becomes the wallpaper
     let tmp = out.with_extension("part.gif");
     let mut a = args.to_vec();
     *a.last_mut().unwrap() = tmp.display().to_string();
-    let mut child = std::process::Command::new("ffmpeg")
-        .args(&a)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("can't run ffmpeg: {e}"))?;
+    let mut child = ctl
+        .spawn(std::process::Command::new("ffmpeg").args(&a).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()))
+        .map_err(|e| ctl.err(format!("can't run ffmpeg: {e}")))?;
     // ffmpeg redraws its progress line with \r: read raw bytes and report each line
     let mut err = child.stderr.take().unwrap();
     let mut buf = [0u8; 512];
@@ -126,10 +125,12 @@ fn run(args: &[String], out: &Path, tx: &Sender<Msg>) -> Result<(), String> {
             }
         }
     }
-    let st = child.wait().map_err(|e| e.to_string())?;
-    if !st.success() {
+    let st = child.wait();
+    ctl.done();
+    let ok = matches!(&st, Ok(s) if s.success()) && !ctl.cancelled();
+    if !ok {
         let _ = std::fs::remove_file(&tmp);
-        return Err(if last_err.is_empty() { "ffmpeg failed".into() } else { last_err });
+        return Err(ctl.err(if last_err.is_empty() { "ffmpeg failed".to_string() } else { last_err }));
     }
     std::fs::rename(&tmp, out).map_err(|e| e.to_string())
 }

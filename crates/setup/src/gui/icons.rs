@@ -3,6 +3,7 @@
 //! Downloads go to ~/.local/share/icons (no password needed). Sources are the themes'
 //! own GitHub repositories (shallow `git clone`) or release archives.
 
+use super::job::Job;
 use super::ui::{self, Ui, R};
 use super::{right, row, section, title, App, Msg};
 use dusk_core::icons::{self, ThemeInfo};
@@ -148,11 +149,30 @@ pub fn icons_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/share")).join("icons")
 }
 
+/// Folders we may delete: only themes the user installed (never /usr/share/icons).
+fn user_owned(p: &Path) -> bool {
+    let home_icons = dusk_core::config::home().join(".icons");
+    p.starts_with(icons_dir()) || p.starts_with(&home_icons)
+}
+
+/// Delete a user-installed theme folder. Returns a status line.
+fn delete_theme(t: &ThemeInfo) -> Result<String, String> {
+    if !user_owned(&t.path) {
+        return Err(format!("{} is a system theme — remove its package with pacman", t.name));
+    }
+    std::fs::remove_dir_all(&t.path).map_err(|e| format!("{}: {e}", t.path.display()))?;
+    Ok(format!("Deleted {} ✓", t.name))
+}
+
 #[derive(Default)]
 pub struct IconState {
     pub installed: Vec<ThemeInfo>,
     pub previews: HashMap<String, Vec<Option<cairo::ImageSurface>>>,
     pub job: Option<&'static str>,
+    /// Pause / cancel handle of the running install.
+    pub ctl: Job,
+    /// Theme id waiting for a second click to confirm deletion.
+    pub confirm_delete: Option<String>,
     pub last_line: String,
     pub scroll: f64,
     pub loaded: bool,
@@ -202,13 +222,43 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let ch = 70.0;
     for (i, t) in themes.iter().enumerate() {
         let r = R::new(area.x + (i % cols) as f64 * (cw + 10.0), y + (i / cols) as f64 * (ch + 10.0), cw, ch);
-        let (hov, clicked) = ui.hit(ui::id(&format!("theme/{}", t.id)), r);
         let sel = t.id == cur_icons;
-        ui.rect(r, 10.0, if hov { ui.p.surface1 } else { ui.p.surface0 });
+        // Delete controls take the click before the card does (only for themes the user
+        // installed, and never the one in use).
+        let deletable = !sel && user_owned(&t.path);
+        let asking = deletable && app.icons.confirm_delete.as_deref() == Some(t.id.as_str());
+        let (yes_r, no_r) = (R::new(r.x + 12.0, r.y + 34.0, 70.0, 26.0), R::new(r.x + 90.0, r.y + 34.0, 70.0, 26.0));
+        let x_r = R::new(r.x + r.w - 28.0, r.y + 6.0, 22.0, 22.0);
+        if asking {
+            let (yh, yes) = ui.hit(ui::id(&format!("del-yes/{}", t.id)), yes_r);
+            let (nh, no) = ui.hit(ui::id(&format!("del-no/{}", t.id)), no_r);
+            let _ = ui.hit(ui::id(&format!("theme/{}", t.id)), r); // swallow clicks on the card
+            ui.rect(r, 10.0, ui.p.surface1);
+            ui.f.bold.draw_clipped(ui.cr, &format!("Delete {}?", t.name), r.x + 12.0, r.y + 18.0, r.w - 24.0, ui.p.red);
+            ui.rect(yes_r, 6.0, if yh { ui.p.red } else { ui.p.surface2 });
+            ui.text(&ui.f.bold, "Delete", yes_r.x + 12.0, yes_r.y + 13.0, if yh { ui.p.crust } else { ui.p.text });
+            ui.rect(no_r, 6.0, if nh { ui.p.surface2 } else { ui.p.surface0 });
+            ui.text(&ui.f.body, "Keep", no_r.x + 18.0, no_r.y + 13.0, ui.p.text);
+            if yes {
+                app.status = match delete_theme(t) {
+                    Ok(m) => (m, false),
+                    Err(e) => (e, true),
+                };
+                app.icons.confirm_delete = None;
+                app.icons.previews.remove(&t.id);
+                app.icons.refresh();
+            } else if no {
+                app.icons.confirm_delete = None;
+            }
+            continue;
+        }
+        let (xh, x_clicked) = if deletable { ui.hit(ui::id(&format!("del/{}", t.id)), x_r) } else { (false, false) };
+        let (hov, clicked) = ui.hit(ui::id(&format!("theme/{}", t.id)), r);
+        ui.rect(r, 10.0, if hov || xh { ui.p.surface1 } else { ui.p.surface0 });
         if sel {
             ui.stroke(r, 10.0, ui.p.accent, 2.0);
         }
-        ui.f.bold.draw_clipped(ui.cr, &t.name, r.x + 12.0, r.y + 16.0, r.w - 24.0, if sel { ui.p.accent } else { ui.p.text });
+        ui.f.bold.draw_clipped(ui.cr, &t.name, r.x + 12.0, r.y + 16.0, r.w - 40.0, if sel { ui.p.accent } else { ui.p.text });
         let prev = app.icons.preview(&t.id).clone();
         for (k, s) in prev.iter().enumerate() {
             let ix = r.x + 12.0 + k as f64 * 30.0;
@@ -222,7 +272,14 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
                 ui.rect(R::new(ix + 4.0, r.y + 36.0, 20.0, 20.0), 5.0, ui.p.surface1);
             }
         }
-        if clicked {
+        if deletable && (hov || xh) {
+            ui.rect(x_r, 6.0, if xh { ui.p.red } else { ui.p.surface2 });
+            let xw = ui.measure(&ui.f.bold, "×");
+            ui.text(&ui.f.bold, "×", x_r.x + (x_r.w - xw) / 2.0, x_r.y + 11.0, if xh { ui.p.crust } else { ui.p.text });
+        }
+        if x_clicked {
+            app.icons.confirm_delete = Some(t.id.clone());
+        } else if clicked {
             app.cfg.gtk.icon_theme = t.id.clone();
             super::apply(app);
         }
@@ -271,10 +328,39 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.f.small.draw_clipped(ui.cr, e.desc, r.x + 40.0, r.y + 31.0, r.w - 200.0, ui.p.overlay1);
         let br = R::new(right(area) - 110.0, r.y + 8.0, 100.0, 28.0);
         if app.icons.job == Some(e.id) {
-            ui.text_right(&ui.f.small, "installing…", right(area) - 12.0, r.y + 22.0, ui.p.yellow);
+            let paused = app.icons.ctl.paused();
+            let cancel_r = R::new(right(area) - 10.0 - 80.0, r.y + 8.0, 80.0, 28.0);
+            let pause_r = R::new(cancel_r.x - 8.0 - 80.0, r.y + 8.0, 80.0, 28.0);
+            if ui.button(&format!("pause/{}", e.id), pause_r, if paused { "Resume" } else { "Pause" }, false) {
+                let now = app.icons.ctl.toggle_pause();
+                app.status = (if now { format!("{} paused", e.name) } else { format!("Installing {}…", e.name) }, false);
+            }
+            if ui.button(&format!("cancel/{}", e.id), cancel_r, "Cancel", false) {
+                app.icons.ctl.cancel();
+                app.status = (format!("Cancelling {}…", e.name), false);
+            }
+            let t = if paused { "paused" } else { "installing…" };
+            ui.text_right(&ui.f.small, t, pause_r.x - 10.0, r.y + 22.0, ui.p.yellow);
         } else if installed {
             let first = e.provides.iter().find(|p| app.icons.installed.iter().any(|t| t.id == **p)).copied().unwrap_or(e.provides[0]);
             let in_use = first == cur_icons || first == cur_cursor || e.provides.contains(&cur_icons.as_str());
+            // themes of this entry that the user installed (so we may delete them)
+            let mine: Vec<ThemeInfo> = app.icons.installed.iter().filter(|t| e.provides.contains(&t.id.as_str()) && user_owned(&t.path)).cloned().collect();
+            let rr = R::new(br.x - 8.0 - 90.0, br.y, 90.0, 28.0);
+            if !in_use && !mine.is_empty() {
+                let asking = app.icons.confirm_delete.as_deref() == Some(e.id);
+                if ui.button(&format!("rm/{}", e.id), rr, if asking { "Sure?" } else { "Remove" }, false) {
+                    if asking {
+                        let errs: Vec<String> = mine.iter().filter_map(|t| delete_theme(t).err()).collect();
+                        app.status = if errs.is_empty() { (format!("Removed {} ✓", e.name), false) } else { (errs.join("; "), true) };
+                        app.icons.confirm_delete = None;
+                        app.icons.refresh();
+                        app.icons.previews.clear();
+                    } else {
+                        app.icons.confirm_delete = Some(e.id.to_string());
+                    }
+                }
+            }
             if in_use {
                 ui.text_right(&ui.f.small, "in use", right(area) - 14.0, r.y + 22.0, ui.p.green);
             } else if ui.button(&format!("use/{}", e.id), br, "Use", false) {
@@ -304,23 +390,20 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
 }
 
 fn start_install(app: &mut App, e: &'static Entry, tx: Sender<Msg>) {
+    let ctl = Job::default();
+    app.icons.ctl = ctl.clone();
     app.icons.job = Some(e.id);
     app.icons.last_line = format!("Downloading {}…", e.name);
     app.status = (format!("Installing {}…", e.name), false);
     std::thread::spawn(move || {
-        let r = install(e, &tx);
+        let r = install(e, &tx, &ctl);
         let _ = tx.send(Msg::IconDone(e.id, r));
     });
 }
 
-fn run_logged(cmd: &mut std::process::Command, tx: &Sender<Msg>) -> Result<(), String> {
+fn run_logged(cmd: &mut std::process::Command, tx: &Sender<Msg>, ctl: &Job) -> Result<(), String> {
     use std::io::BufRead;
-    let mut child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = ctl.spawn(cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null()))?;
     let err = child.stderr.take();
     let tx2 = tx.clone();
     let t = std::thread::spawn(move || {
@@ -335,18 +418,21 @@ fn run_logged(cmd: &mut std::process::Command, tx: &Sender<Msg>) -> Result<(), S
             let _ = tx.send(Msg::IconLog(l));
         }
     }
-    let st = child.wait().map_err(|e| e.to_string())?;
+    let st = child.wait().map_err(|e| e.to_string());
+    ctl.done();
     let _ = t.join();
-    if st.success() {
-        Ok(())
-    } else {
-        Err("command failed".into())
+    match st {
+        Ok(st) if st.success() && !ctl.cancelled() => Ok(()),
+        Ok(_) => Err(ctl.err("command failed")),
+        Err(e) => Err(ctl.err(e)),
     }
 }
 
-fn install(e: &Entry, tx: &Sender<Msg>) -> Result<(), String> {
+fn install(e: &Entry, tx: &Sender<Msg>, ctl: &Job) -> Result<(), String> {
     let dest = icons_dir();
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    // folders that were already there before (so a cancel/failure only removes what we added)
+    let before: Vec<&str> = e.provides.iter().copied().filter(|d| dest.join(d).exists()).collect();
     let work = std::env::temp_dir().join(format!("dusk-icons-{}-{}", e.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
@@ -354,14 +440,14 @@ fn install(e: &Entry, tx: &Sender<Msg>) -> Result<(), String> {
         match &e.source {
             Source::Repo { url, dirs } => {
                 let src = work.join("src");
-                run_logged(std::process::Command::new("git").args(["clone", "--depth", "1", "--progress", url, src.to_str().unwrap()]), tx)?;
+                run_logged(std::process::Command::new("git").args(["clone", "--depth", "1", "--progress", url, src.to_str().unwrap()]), tx, ctl)?;
                 let mut copied = 0;
                 for d in *dirs {
                     if let Some(found) = find_dir(&src, d, 2) {
                         let _ = tx.send(Msg::IconLog(format!("installing {d}")));
                         let target = dest.join(d);
                         let _ = std::fs::remove_dir_all(&target);
-                        run_logged(std::process::Command::new("cp").args(["-a", found.to_str().unwrap(), target.to_str().unwrap()]), tx)?;
+                        run_logged(std::process::Command::new("cp").args(["-a", found.to_str().unwrap(), target.to_str().unwrap()]), tx, ctl)?;
                         copied += 1;
                     }
                 }
@@ -372,20 +458,26 @@ fn install(e: &Entry, tx: &Sender<Msg>) -> Result<(), String> {
             }
             Source::Script { url, args } => {
                 let src = work.join("src");
-                run_logged(std::process::Command::new("git").args(["clone", "--depth", "1", "--progress", url, src.to_str().unwrap()]), tx)?;
+                run_logged(std::process::Command::new("git").args(["clone", "--depth", "1", "--progress", url, src.to_str().unwrap()]), tx, ctl)?;
                 let mut a = vec!["install.sh".to_string(), "-d".into(), dest.display().to_string()];
                 a.extend(args.iter().map(|s| s.to_string()));
-                run_logged(std::process::Command::new("bash").args(&a).current_dir(&src), tx)
+                run_logged(std::process::Command::new("bash").args(&a).current_dir(&src), tx, ctl)
             }
             Source::Archive { url } => {
                 let file = work.join("download.tar");
-                run_logged(std::process::Command::new("curl").args(["-fL", "--retry", "2", "-o", file.to_str().unwrap(), url]), tx)?;
-                run_logged(std::process::Command::new("tar").args(["-xf", file.to_str().unwrap(), "-C", dest.to_str().unwrap()]), tx)
+                run_logged(std::process::Command::new("curl").args(["-fL", "--retry", "2", "-o", file.to_str().unwrap(), url]), tx, ctl)?;
+                run_logged(std::process::Command::new("tar").args(["-xf", file.to_str().unwrap(), "-C", dest.to_str().unwrap()]), tx, ctl)
             }
         }
     })();
     let _ = std::fs::remove_dir_all(&work);
-    r
+    if r.is_err() {
+        // don't leave half-copied themes behind
+        for d in e.provides.iter().filter(|d| !before.contains(d)) {
+            let _ = std::fs::remove_dir_all(dest.join(d));
+        }
+    }
+    r.map_err(|m| ctl.err(m))
 }
 
 /// Find a directory named `name` holding an index.theme, up to `depth` levels down.

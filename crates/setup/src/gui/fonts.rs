@@ -161,6 +161,58 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+// ---------------------------------------------------------------- added fonts
+
+/// Something the user put in ~/.local/share/fonts: a folder (one per archive) or a loose file.
+#[derive(Clone)]
+pub struct Added {
+    pub path: PathBuf,
+    pub name: String,
+    pub files: usize,
+    /// Font families inside (from fc-scan).
+    pub families: Vec<String>,
+}
+
+pub fn added() -> Vec<Added> {
+    let Ok(rd) = std::fs::read_dir(fonts_dir()) else { return vec![] };
+    let mut v: Vec<Added> = rd
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let files = if path.is_dir() {
+                let mut f = vec![];
+                walk(&path, &mut f, 0);
+                f.len()
+            } else if is_font(&path) {
+                1
+            } else {
+                return None;
+            };
+            if files == 0 {
+                return None;
+            }
+            let out = dusk_core::sys::output("fc-scan", &["--format", "%{family[0]}\n", path.to_str()?]);
+            let mut families: Vec<String> = out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+            families.sort();
+            families.dedup();
+            Some(Added { name: e.file_name().to_string_lossy().into_owned(), path, files, families })
+        })
+        .collect();
+    v.sort_by_key(|a| a.name.to_lowercase());
+    v
+}
+
+/// Delete one added font (folder or file) and refresh the font cache.
+pub fn remove(a: &Added) -> Result<(), String> {
+    if !a.path.starts_with(fonts_dir()) {
+        return Err("only fonts in ~/.local/share/fonts can be removed here".into());
+    }
+    let r = if a.path.is_dir() { std::fs::remove_dir_all(&a.path) } else { std::fs::remove_file(&a.path) };
+    r.map_err(|e| format!("{}: {e}", a.path.display()))?;
+    let _ = std::process::Command::new("fc-cache").arg("-f").arg(fonts_dir()).status();
+    Ok(())
+}
+
 // ---------------------------------------------------------------- installing
 
 pub fn fonts_dir() -> PathBuf {

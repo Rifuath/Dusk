@@ -5,6 +5,7 @@
 
 mod fonts;
 mod icons;
+mod job;
 mod ui;
 mod wallconv;
 
@@ -33,17 +34,19 @@ enum Page {
     Wallpaper,
     Lock,
     Keyboard,
+    Fonts,
     Panels,
     Icons,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 8] = [
+const PAGES: [(Page, &str, &str); 9] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
+    (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
     (Page::Icons, "\u{f024b}", "Apps & icons"),
     (Page::System, "\u{f0493}", "System"),
@@ -104,10 +107,16 @@ pub(super) struct App {
     fonts_new: Vec<String>,
     pub(super) fonts_job: bool,
     font_path: String,
+    /// Fonts in ~/.local/share/fonts (None = reload on next view).
+    fonts_added: Option<Vec<fonts::Added>>,
+    fonts_scroll: usize,
+    /// Added font waiting for a second click to confirm deletion.
+    font_confirm: Option<String>,
     /// Something is being dragged over the window.
     drop_over: bool,
     pub(super) screen_w: u16,
     pub(super) conv_job: bool,
+    pub(super) conv_ctl: job::Job,
     pub(super) conv_line: String,
     /// Is ffmpeg installed? Checked once, when first needed.
     ffmpeg: Option<bool>,
@@ -186,9 +195,13 @@ pub fn run() -> Res<()> {
         fonts_new: vec![],
         fonts_job: false,
         font_path: String::new(),
+        fonts_added: None,
+        fonts_scroll: 0,
+        font_confirm: None,
         drop_over: false,
         screen_w: xc.primary_monitor().w,
         conv_job: false,
+        conv_ctl: job::Job::default(),
         conv_line: String::new(),
         ffmpeg: None,
         module_scroll: 0,
@@ -312,6 +325,10 @@ pub fn run() -> Res<()> {
                                 app.icons.last_line.clear();
                             }
                         }
+                        Err(e) if e == job::CANCELLED => {
+                            app.status = ("Install cancelled — nothing was left behind".into(), false);
+                            app.icons.last_line.clear();
+                        }
                         Err(e) => app.status = (format!("Install failed: {e}"), true),
                     }
                     redraw = true;
@@ -319,6 +336,7 @@ pub fn run() -> Res<()> {
                 Msg::FontDone(r) => {
                     app.fonts_job = false;
                     app.fonts_installed = installed_nerd_fonts();
+                    app.fonts_added = None;
                     match r {
                         Ok(fams) => {
                             app.status = match fams.len() {
@@ -347,6 +365,7 @@ pub fn run() -> Res<()> {
                             apply(&mut app);
                             app.status = (format!("Wallpaper converted ({mb:.1} MB) and applied ✓"), false);
                         }
+                        Err(e) if e == job::CANCELLED => app.status = ("Conversion cancelled".into(), false),
                         Err(e) => app.status = (format!("Convert failed: {e}"), true),
                     }
                     redraw = true;
@@ -393,7 +412,8 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
                 Page::Bar => page_bar(&mut ui, app, area),
                 Page::Wallpaper => page_wallpaper(&mut ui, app, area, tx),
                 Page::Lock => page_lock(&mut ui, app, area),
-                Page::Keyboard => page_keyboard(&mut ui, app, area, tx),
+                Page::Keyboard => page_keyboard(&mut ui, app, area),
+                Page::Fonts => page_fonts(&mut ui, app, area, tx),
                 Page::Panels => page_panels(&mut ui, app, area),
                 Page::Icons => icons::page(&mut ui, app, area, tx),
                 Page::System => page_system(&mut ui, app, area, tx),
@@ -775,8 +795,18 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
 
     // heavy GIF / video → offer a light GIF
     if app.conv_job {
-        ui.f.small.draw_clipped(ui.cr, &format!("Converting… {}", app.conv_line), area.x, y + 10.0, area.w, ui.p.yellow);
-        y += 30.0;
+        let paused = app.conv_ctl.paused();
+        let what = if paused { "Paused" } else { "Converting…" };
+        ui.f.small.draw_clipped(ui.cr, &format!("{what} {}", app.conv_line), area.x, y + 10.0, area.w, ui.p.yellow);
+        y += 22.0;
+        if ui.button("convpause", R::new(area.x, y, 90.0, 30.0), if paused { "Resume" } else { "Pause" }, false) {
+            app.conv_ctl.toggle_pause();
+        }
+        if ui.button("convcancel", R::new(area.x + 100.0, y, 90.0, 30.0), "Cancel", false) {
+            app.conv_ctl.cancel();
+            app.conv_line = "cancelling…".into();
+        }
+        y += 44.0;
     } else if let Some(why) = wallconv::advice(&path) {
         ui.f.small.draw_clipped(ui.cr, &why, area.x, y + 10.0, area.w, ui.p.peach);
         y += 22.0;
@@ -829,13 +859,43 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
     ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
 }
 
-fn page_keyboard(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
+fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Keyboard & apps", "");
     let vm = if app.hw.is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
     let cy = row(ui, area, &mut y, "Modifier key", vm);
     ui.segmented("modkey", right(area), cy, &mut app.cfg.i3.modkey, &[("auto", "Auto"), ("super", "Super"), ("alt", "Alt")]);
     let cy = row(ui, area, &mut y, "Terminal", "Opened with mod+Enter");
     ui.text_input("term", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.terminal, "kitty", false);
+    y += 8.0;
+    section(ui, area, &mut y, "Shortcuts");
+    let keys = [
+        ("mod+Enter", "terminal"),
+        ("mod+d", "apps"),
+        ("mod+c", "clock & calendar"),
+        ("mod+Shift+n", "Wi-Fi"),
+        ("mod+Shift+b", "Bluetooth"),
+        ("mod+Shift+a", "audio"),
+        ("mod+Esc", "power"),
+        ("mod+Shift+x", "lock"),
+        ("mod+comma", "these settings"),
+        ("mod+q", "close window"),
+        ("mod+r", "resize mode"),
+    ];
+    let colw = area.w / 2.0;
+    for (i, (k, d)) in keys.iter().enumerate() {
+        let (cx, cy) = (area.x + (i % 2) as f64 * colw, y + (i / 2) as f64 * 22.0 + 8.0);
+        let w = ui.measure(&ui.f.small, k) + 12.0;
+        ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
+        ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
+        ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
+    }
+}
+
+fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
+    if app.fonts_added.is_none() {
+        app.fonts_added = Some(fonts::added());
+    }
+    let mut y = title(ui, area, "Fonts", "The font used by the bar, pickers, window titles and kitty");
     let (mut fam, mut size) = app.cfg.font_parts();
     let cy = row(ui, area, &mut y, "Font size", "Bar, pickers, window titles (kitty: +1.5)");
     if ui.stepper("fsize", right(area), cy, &mut size, 7.0, 16.0, 0.5, &|v| format!("{v}")) {
@@ -871,27 +931,54 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     }
     y += 44.0;
     y = font_drop_zone(ui, app, area, y, tx);
-    section(ui, area, &mut y, "Shortcuts");
-    let keys = [
-        ("mod+Enter", "terminal"),
-        ("mod+d", "apps"),
-        ("mod+c", "clock & calendar"),
-        ("mod+Shift+n", "Wi-Fi"),
-        ("mod+Shift+b", "Bluetooth"),
-        ("mod+Shift+a", "audio"),
-        ("mod+Esc", "power"),
-        ("mod+Shift+x", "lock"),
-        ("mod+comma", "these settings"),
-        ("mod+q", "close window"),
-        ("mod+r", "resize mode"),
-    ];
-    let colw = area.w / 2.0;
-    for (i, (k, d)) in keys.iter().enumerate() {
-        let (cx, cy) = (area.x + (i % 2) as f64 * colw, y + (i / 2) as f64 * 22.0 + 8.0);
-        let w = ui.measure(&ui.f.small, k) + 12.0;
-        ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
-        ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
-        ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
+
+    // ---- fonts the user added (~/.local/share/fonts), with delete
+    let list = app.fonts_added.clone().unwrap_or_default();
+    section(ui, area, &mut y, &format!("Added fonts ({})", list.len()));
+    if list.is_empty() {
+        ui.text(&ui.f.small, "None yet — fonts you add here land in ~/.local/share/fonts", area.x, y + 10.0, ui.p.overlay1);
+        return;
+    }
+    const LROW: f64 = 34.0;
+    let bottom = area.y + area.h;
+    let fits = (((bottom - y) / LROW).floor() as usize).max(1);
+    if ui.inp.wheel != 0 && R::new(area.x, y, area.w, bottom - y).contains(ui.inp.mouse) {
+        app.fonts_scroll = (app.fonts_scroll as i32 + ui.inp.wheel).max(0) as usize;
+        ui.inp.wheel = 0;
+    }
+    app.fonts_scroll = app.fonts_scroll.min(list.len().saturating_sub(fits));
+    for a in list.iter().skip(app.fonts_scroll).take(fits) {
+        let r = R::new(area.x, y, area.w, LROW - 4.0);
+        ui.rect(r, 8.0, ui.p.mantle);
+        let fams = if a.families.is_empty() { format!("{} file(s)", a.files) } else { format!("{} · {} file(s)", a.families.join(", "), a.files) };
+        ui.f.body.draw_clipped(ui.cr, &a.name, r.x + 12.0, r.y + r.h / 2.0, r.w * 0.38, ui.p.text);
+        ui.f.small.draw_clipped(ui.cr, &fams, r.x + 12.0 + r.w * 0.4, r.y + r.h / 2.0, r.w * 0.6 - 120.0, ui.p.overlay1);
+        let br = R::new(right(area) - 8.0 - 90.0, r.y + 2.0, 90.0, r.h - 4.0);
+        let in_use = a.families.contains(&fam);
+        if in_use {
+            ui.text_right(&ui.f.small, "in use", right(area) - 16.0, r.y + r.h / 2.0, ui.p.green);
+        } else {
+            let key = a.path.display().to_string();
+            let asking = app.font_confirm.as_deref() == Some(key.as_str());
+            if ui.button(&format!("fdel/{key}"), br, if asking { "Sure?" } else { "Delete" }, false) {
+                if asking {
+                    app.status = match fonts::remove(a) {
+                        Ok(()) => (format!("Deleted {} ✓", a.name), false),
+                        Err(e) => (e, true),
+                    };
+                    app.font_confirm = None;
+                    app.fonts_added = None;
+                    app.fonts_installed = installed_nerd_fonts();
+                    app.fonts_new.retain(|f| !a.families.contains(f));
+                } else {
+                    app.font_confirm = Some(key);
+                }
+            }
+        }
+        y += LROW;
+    }
+    if list.len() > fits {
+        ui.text_right(&ui.f.small, "scroll for more", right(area), y + 6.0, ui.p.overlay0);
     }
 }
 
@@ -966,7 +1053,7 @@ fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> 
             if app.fonts_job {
                 app.status = ("Still installing the last fonts — try again in a moment".into(), true);
             } else {
-                app.page = Page::Keyboard;
+                app.page = Page::Fonts;
                 app.browser = None;
                 fonts::start_install(app, paths, tx.clone());
             }

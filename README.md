@@ -77,17 +77,22 @@ reloads in place.
   gaps, borders, and a live preview.
 - **Top bar:** which modules sit on the left, centre and right, and in what order.
 - **Top bar** also has position, height and clock format.
-- **Wallpaper:** pick a GIF/PNG/JPG with the built-in browser, fill or fit, frame-rate cap, pause rules.
+- **Wallpaper:** pick a GIF/PNG/JPG (or drop one on the window), fill or fit, frame-rate cap, pause
+  rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, preview button.
-- **Keyboard & apps:** modifier key, terminal, font and size, and a shortcut cheat sheet.
+- **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
+- **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
+  path); a list of the fonts you added, each with *Delete*.
 - **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
   Do-Not-Disturb, and a test button.
 - **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
   a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
   are kept); your installed icon themes as cards with sample icons; click one to use it.
   "Get more" downloads Papirus, Tela (incl. pink), Colloid, Qogir, Fluent, WhiteSur, Kora,
-  Luv and Bibata cursors into `~/.local/share/icons`, with no password needed. They apply
-  live to running GTK apps through xsettingsd.
+  Luv and Bibata cursors into `~/.local/share/icons`, with no password needed. Downloads can be
+  paused or cancelled (nothing half-installed is left), and themes you installed can be
+  deleted from their card (×) or with *Remove*. They apply live to running GTK apps through
+  xsettingsd.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
 
