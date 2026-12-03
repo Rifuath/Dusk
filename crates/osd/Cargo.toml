@@ -1,0 +1,11 @@
+[package]
+name = "dusk-osd"
+description = "Volume / brightness popup for the dusk desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+x11rb.workspace = true

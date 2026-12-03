@@ -1,0 +1,324 @@
+//! dusk-osd — the small popup that shows volume / brightness while you press the keys.
+//!
+//!   dusk-osd volume up|down|mute
+//!   dusk-osd mic mute
+//!   dusk-osd brightness up|down
+//!
+//! Each call changes the value (wpctl / brightnessctl), then shows it: a rounded pill at the
+//! bottom centre with an icon, a bar and the percent. Holding a key doesn't stack popups —
+//! later calls hand their value to the one already on screen over a unix socket, and it hides
+//! itself 1.5 s after the last press. Nothing runs between key presses.
+
+use dusk_core::x::{self, Font, Res, Xc};
+use dusk_core::{sys, Config, Palette, Rgb};
+use std::os::unix::net::UnixDatagram;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+
+const W: u16 = 300;
+const H: u16 = 52;
+/// Gap between the popup and the bottom of the screen.
+const BOTTOM: i16 = 96;
+const SHOW_FOR: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Volume,
+    Mic,
+    Brightness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct State {
+    kind: Kind,
+    pct: u8,
+    muted: bool,
+}
+
+impl State {
+    fn encode(&self) -> String {
+        let k = match self.kind {
+            Kind::Volume => "volume",
+            Kind::Mic => "mic",
+            Kind::Brightness => "brightness",
+        };
+        format!("{k} {} {}", self.pct, self.muted as u8)
+    }
+
+    fn decode(s: &str) -> Option<State> {
+        let mut it = s.split_whitespace();
+        let kind = match it.next()? {
+            "volume" => Kind::Volume,
+            "mic" => Kind::Mic,
+            "brightness" => Kind::Brightness,
+            _ => return None,
+        };
+        let pct = it.next()?.parse().ok()?;
+        let muted = it.next()? == "1";
+        Some(State { kind, pct, muted })
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
+    let Some(state) = change(what, how) else {
+        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down");
+        std::process::exit(2);
+    };
+    let cfg = Config::load();
+    if !cfg.panels.osd {
+        return;
+    }
+    if let Err(e) = show(state, &cfg) {
+        eprintln!("dusk-osd: {e}");
+    }
+}
+
+/// Apply the key press, then read back the value to show. None for bad arguments or when
+/// the device isn't there (no backlight in a VM, no PipeWire).
+fn change(what: &str, how: &str) -> Option<State> {
+    const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+    const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
+    match (what, how) {
+        ("volume", "up") => {
+            sys::run_ok("wpctl", &["set-mute", SINK, "0"]);
+            sys::run_ok("wpctl", &["set-volume", "-l", "1.0", SINK, "5%+"]);
+        }
+        ("volume", "down") => {
+            sys::run_ok("wpctl", &["set-volume", SINK, "5%-"]);
+        }
+        ("volume", "mute") => {
+            sys::run_ok("wpctl", &["set-mute", SINK, "toggle"]);
+        }
+        ("mic", "mute") => {
+            sys::run_ok("wpctl", &["set-mute", SOURCE, "toggle"]);
+        }
+        ("brightness", "up") => {
+            sys::run_ok("brightnessctl", &["-q", "set", "5%+"]);
+        }
+        // never all the way to black: a 0 backlight looks like a dead screen
+        ("brightness", "down") => {
+            sys::run_ok("brightnessctl", &["-q", "--min-value=1", "set", "5%-"]);
+        }
+        _ => return None,
+    }
+    match what {
+        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted }),
+        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted }),
+        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false }),
+    }
+}
+
+/// "Volume: 0.45" / "Volume: 0.45 [MUTED]" → (45, muted)
+fn parse_wpctl(s: &str) -> Option<(u8, bool)> {
+    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
+    Some(((v * 100.0).round().clamp(0.0, 100.0) as u8, s.contains("[MUTED]")))
+}
+
+/// "intel_backlight,backlight,1200,50%,2400" → 50
+fn parse_brightnessctl(s: &str) -> Option<u8> {
+    let line = s.lines().next()?;
+    line.split(',').nth(3)?.trim().trim_end_matches('%').parse().ok()
+}
+
+fn socket_path() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(d) => PathBuf::from(d).join("dusk-osd.sock"),
+        None => std::env::temp_dir().join(format!("dusk-osd-{}.sock", std::env::var("USER").unwrap_or_default())),
+    }
+}
+
+/// Hand the value to a popup that's already up, or become the popup.
+fn show(first: State, cfg: &Config) -> Res<()> {
+    let path = socket_path();
+    let msg = first.encode();
+    let client = UnixDatagram::unbound()?;
+    if client.send_to(msg.as_bytes(), &path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&path); // stale, from a popup that was killed
+    let mut server = match UnixDatagram::bind(&path) {
+        Ok(s) => s,
+        // another key press won the race to become the popup: hand it our value instead
+        Err(_) => {
+            let _ = client.send_to(msg.as_bytes(), &path);
+            return Ok(());
+        }
+    };
+
+    let pal = cfg.palette();
+    let (family, _) = cfg.font_parts();
+    let ui = Ui { pal, num: Font::new(&format!("{family} Bold 11")), icon: Font::new(&format!("{family} 15")) };
+    let xc = Xc::connect()?;
+    let mon = xc.primary_monitor();
+    let (wx, wy) = (mon.x + (mon.w as i16 - W as i16) / 2, mon.y + mon.h as i16 - H as i16 - BOTTOM);
+    let win = xc.conn.generate_id()?;
+    xc.conn.create_window(
+        xc.depth,
+        win,
+        xc.root,
+        wx,
+        wy,
+        W,
+        H,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        xc.visual,
+        &CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::EXPOSURE),
+    )?;
+    xc.set_title(win, "dusk-osd", "dusk-osd")?;
+    let _ = xc.round_corners(win, W, H, 12);
+    let gc = xc.conn.generate_id()?;
+    xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    xc.conn.map_window(win)?;
+    xc.conn.flush()?;
+    // draw once the window is really on screen
+    while let Ok(e) = xc.conn.wait_for_event() {
+        if matches!(e, Event::Expose(_)) {
+            break;
+        }
+    }
+
+    let mut st = first;
+    let mut deadline = Instant::now() + SHOW_FOR;
+    draw(&xc, win, gc, &ui, st)?;
+    let mut buf = [0u8; 64];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let got = if left.is_zero() {
+            None
+        } else {
+            server.set_read_timeout(Some(left))?;
+            server.recv(&mut buf).ok()
+        };
+        let got = match got {
+            Some(n) => Some(n),
+            None => {
+                // time's up. Stop taking new presses, but catch one that slipped in meanwhile.
+                let _ = std::fs::remove_file(&path);
+                server.set_nonblocking(true)?;
+                match server.recv(&mut buf) {
+                    Ok(n) => match UnixDatagram::bind(&path) {
+                        Ok(s) => {
+                            server = s;
+                            Some(n)
+                        }
+                        Err(_) => break,
+                    },
+                    Err(_) => break,
+                }
+            }
+        };
+        if let Some(s) = got.and_then(|n| State::decode(std::str::from_utf8(&buf[..n]).unwrap_or(""))) {
+            st = s;
+            deadline = Instant::now() + SHOW_FOR;
+            // stay above anything that opened meanwhile (fullscreen video, a picker)
+            xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            draw(&xc, win, gc, &ui, st)?;
+        }
+        while let Some(e) = xc.conn.poll_for_event()? {
+            if matches!(e, Event::Expose(_)) {
+                draw(&xc, win, gc, &ui, st)?;
+            }
+        }
+    }
+    xc.conn.destroy_window(win)?;
+    xc.conn.flush()?;
+    Ok(())
+}
+
+struct Ui {
+    pal: Palette,
+    num: Font,
+    icon: Font,
+}
+
+fn glyph(st: State) -> &'static str {
+    match st.kind {
+        Kind::Volume if st.muted || st.pct == 0 => "\u{f0581}",
+        Kind::Volume if st.pct <= 33 => "\u{f057f}",
+        Kind::Volume if st.pct <= 66 => "\u{f0580}",
+        Kind::Volume => "\u{f057e}",
+        Kind::Mic if st.muted => "\u{f036d}",
+        Kind::Mic => "\u{f036c}",
+        Kind::Brightness if st.pct <= 33 => "\u{f00de}",
+        Kind::Brightness if st.pct <= 66 => "\u{f00df}",
+        Kind::Brightness => "\u{f00e0}",
+    }
+}
+
+fn colour(p: &Palette, st: State) -> Rgb {
+    match st.kind {
+        Kind::Mic if st.muted => p.red,
+        _ if st.muted => p.overlay1,
+        Kind::Volume => p.accent,
+        Kind::Mic => p.mauve,
+        Kind::Brightness => p.yellow,
+    }
+}
+
+fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: State) -> Res<()> {
+    let p = &ui.pal;
+    let (w, h) = (W as f64, H as f64);
+    let surf = x::new_surface(W, H);
+    {
+        let cr = cairo::Context::new(&surf)?;
+        x::panel_bg(&cr, w, h, p.base, p.surface1);
+        let c = colour(p, st);
+
+        // icon cell
+        let cell = 36.0;
+        let (ix, iy) = (8.0, (h - cell) / 2.0);
+        x::fill_rounded(&cr, ix, iy, cell, cell, 9.0, p.surface0);
+        ui.icon.draw_centered(&cr, glyph(st), ix + cell / 2.0, iy + cell / 2.0, c);
+
+        // bar
+        let label = if st.muted { "mute".to_string() } else { format!("{}%", st.pct) };
+        let label_w = 46.0;
+        let (bx, bh) = (ix + cell + 14.0, 8.0);
+        let bw = w - bx - label_w - 10.0;
+        let by = (h - bh) / 2.0;
+        x::fill_rounded(&cr, bx, by, bw, bh, bh / 2.0, p.surface0);
+        let fill = bw * st.pct as f64 / 100.0;
+        if fill >= 1.0 {
+            x::fill_rounded(&cr, bx, by, fill.max(bh), bh, bh / 2.0, if st.muted { p.overlay0 } else { c });
+        }
+
+        // percent, right-aligned
+        let (tw, _) = ui.num.measure(&cr, &label);
+        ui.num.draw(&cr, &label, w - 14.0 - tw, h / 2.0, if st.muted { p.overlay1 } else { p.text });
+    }
+    xc.put_surface(win, gc, &surf, 0, 0)?;
+    xc.conn.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wpctl() {
+        assert_eq!(parse_wpctl("Volume: 0.45\n"), Some((45, false)));
+        assert_eq!(parse_wpctl("Volume: 0.30 [MUTED]\n"), Some((30, true)));
+        assert_eq!(parse_wpctl("Volume: 1.20"), Some((100, false)));
+        assert_eq!(parse_wpctl(""), None);
+    }
+
+    #[test]
+    fn brightnessctl() {
+        assert_eq!(parse_brightnessctl("intel_backlight,backlight,1200,50%,2400\n"), Some(50));
+        assert_eq!(parse_brightnessctl(""), None);
+    }
+
+    #[test]
+    fn message_roundtrip() {
+        let s = State { kind: Kind::Mic, pct: 7, muted: true };
+        assert_eq!(State::decode(&s.encode()), Some(s));
+        assert_eq!(State::decode("nonsense"), None);
+    }
+}

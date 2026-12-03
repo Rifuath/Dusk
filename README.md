@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.6.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.7.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -24,6 +24,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
 | `dusk-pick` | Popups: **app launcher** (real app icons, type to search), **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
+| `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: rounded panel, welcome, big clock, user/password pills |
 | `dusk-lock` | Lock screen: blurred wallpaper with a frosted centre panel — welcome, clock, user and password pills, now playing; checks your password through PAM |
@@ -78,7 +79,7 @@ reloads in place.
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
 - **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
-  Do-Not-Disturb, and a test button.
+  Do-Not-Disturb, the volume/brightness popup on/off, and a test button.
 - **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
   a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
   are kept); your installed icon themes as cards with sample icons; click one to use it.
@@ -119,6 +120,7 @@ user pill and a password pill.
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
 | `mod+Shift+s` / `Shift+Print` | screenshot of an area right away (Esc cancels, a click takes that monitor) |
 | `Ctrl+Print` | screenshot of the whole screen right away |
+| volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
 | `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
@@ -157,6 +159,7 @@ units = "c"
 notifications = true
 notify_timeout = 6
 media_card = true
+osd = true              # volume / brightness popup
 
 [gtk]
 icon_theme = "Papirus-Dark"
@@ -203,6 +206,7 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   When idle, `dusk-bar` uses about 15 MB of RAM and almost no CPU (it measured 0 CPU ticks
   over 20 s in testing).
 - **Pickers are short-lived processes.** They exit when you close them, so they cost nothing.
+  The volume/brightness popup is the same: it only exists for 1.5 s after a key press.
 - **The GIF wallpaper does all its work up front.** Every frame is scaled once at start-up and
   stored on the X server, so showing a frame is just a background swap. Frames are merged to
   stay under `max_fps`, which keeps the animation's speed. The animation stops completely
@@ -231,6 +235,7 @@ crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
 crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding)
+crates/osd     dusk-osd (volume / brightness popup)
 crates/setup   dusk (Settings GUI + installer)
 templates/     i3, kitty, picom, btop, xinitrc, greetd — rendered with your settings
 ```
@@ -242,6 +247,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.7.0 | Volume / brightness popup (dusk-osd); btop instead of htop, in the dusk colours |
 | 0.6.0 | Frosted lock screen with now playing; login screen restyled to match |
 | 0.5.0 | Screenshot tool (screen, area, delays; saved, copied, announced) |
 | 0.4.2 | Launcher-style app picker with real icons and rounded corners |

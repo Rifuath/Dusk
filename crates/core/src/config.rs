@@ -58,11 +58,13 @@ pub struct PanelsConfig {
     pub notify_timeout: u32,
     /// Show a "now playing" card with controls when music/video starts or the track changes.
     pub media_card: bool,
+    /// Show a volume / brightness popup when the media keys are pressed.
+    pub osd: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true }
     }
 }
 

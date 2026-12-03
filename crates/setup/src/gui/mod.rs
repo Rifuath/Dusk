@@ -1095,6 +1095,8 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
         }
         ui.changed = false; // not a config change
     }
+    let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys");
+    ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
     y += 14.0;
     if ui.button("testnote", R::new(area.x, y, 170.0, 32.0), "Send a test", false) {
         dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
