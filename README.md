@@ -7,23 +7,13 @@ A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour them
 
 ![desktop](docs/desktop.png)
 
-![bar](docs/bar.png)
-
-| Notifications + now playing | Clock panel |
+| Lock screen | Dusk Settings |
 |---|---|
-| ![notifications](docs/notifications.png) | ![clock](docs/panels.png) |
+| ![lock](docs/lock.png) | ![settings](docs/settings.png) |
 
-| Icon themes | Screenshot tool |
+| Launcher | Screenshot tool |
 |---|---|
-| ![icons](docs/icons.png) | ![screenshot tool](docs/screenshot.png) |
-
-| Dusk Settings | Lock screen |
-|---|---|
-| ![settings](docs/settings.png) | ![lock](docs/lock.png) |
-
-| Pickers | Launcher |
-|---|---|
-| ![power + calendar](docs/power-calendar.png) | ![launcher](docs/launcher.png) |
+| ![launcher](docs/launcher.png) | ![screenshot tool](docs/screenshot.png) |
 
 Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt. Regular GTK and Qt
 apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colours and accent.
