@@ -443,8 +443,8 @@ struct Bar {
 enum Look {
     /// Two-tone pill: coloured icon cell + value cell.
     Pill { icon: String, color: Rgb, text: String },
-    /// Solid square button with a dark glyph.
-    Button { icon: String, bg: Rgb },
+    /// Square button: glyph `fg` on `bg`.
+    Button { icon: String, bg: Rgb, fg: Rgb },
     /// Glyphs straight on the bar.
     Plain(Vec<(String, Rgb, Action)>),
     /// Full-height block at the bar's edge.
@@ -484,8 +484,9 @@ impl Bar {
                 (Look::Plain(items), None)
             }
             "caffeine" => {
-                let (ic, bg) = if st.caffeine { (icons::EYE, p.green) } else { (icons::EYE_OFF, p.pink) };
-                (Look::Button { icon: ic.into(), bg }, Some(Action::Caffeine))
+                // off is the normal state: keep it quiet; on is a clear green cup
+                let (ic, bg, fg) = if st.caffeine { (icons::COFFEE, p.green, p.base) } else { (icons::COFFEE_OFF, p.surface0, p.overlay2) };
+                (Look::Button { icon: ic.into(), bg, fg }, Some(Action::Caffeine))
             }
             "media" => {
                 st.media.as_ref()?;
@@ -512,7 +513,7 @@ impl Bar {
             "cpu" => (pill(icons::CPU, p.pink, format!("{}%", st.cpu)), Some(Action::Run(format!("{} -e htop", self.cfg.terminal)))),
             "mem" => (pill(icons::MEM, p.green, st.mem.clone()), Some(Action::Run(format!("{} -e htop", self.cfg.terminal)))),
             "disk" => (pill(icons::DISK, p.peach, st.disk.clone()), Some(Action::Run("thunar".into()))),
-            "theme" => (Look::Button { icon: icons::PALETTE.into(), bg: p.mauve }, Some(Action::Run("dusk".into()))),
+            "theme" => (Look::Button { icon: icons::PALETTE.into(), bg: p.mauve, fg: p.base }, Some(Action::Run("dusk".into()))),
             "volume" => {
                 let (v, muted) = st.vol?;
                 let l = if muted { pill(icons::VOL_MUTE, p.overlay1, "mute".into()) } else { pill(icons::volume(v), p.sky, format!("{v}%")) };
@@ -555,7 +556,7 @@ impl Bar {
                 (l, Some(Action::Picker("wifi")))
             }
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
-            "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink }, Some(Action::Picker("power"))),
+            "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("power"))),
             _ => return None,
         })
     }
@@ -599,14 +600,12 @@ impl Bar {
                 x::set(cr, p.surface1);
                 cr.rectangle(x + icw - r, pad, r, ph);
                 let _ = cr.fill();
-                let gw = self.icon.measure(cr, icon).0;
-                self.icon.draw(cr, icon, x + (icw - gw) / 2.0, cy, *color);
+                self.icon.draw_centered(cr, icon, x + icw / 2.0, pad + ph / 2.0, *color);
                 self.font.draw(cr, text, x + icw + 10.0, cy, p.text);
             }
-            Look::Button { icon, bg } => {
+            Look::Button { icon, bg, fg } => {
                 fill_rounded(cr, x, pad, w, ph, r, *bg);
-                let gw = self.icon.measure(cr, icon).0;
-                self.icon.draw(cr, icon, x + (w - gw) / 2.0, cy, p.base);
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *fg);
             }
             Look::Plain(items) => {
                 let mut cx = x + 4.0;

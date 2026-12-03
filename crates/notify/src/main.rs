@@ -443,7 +443,6 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         let p = &mut pops[i];
         if p.h != h {
             xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h as u32))?;
-            let _ = xc.round_corners(p.win, W, h, 12);
             p.h = h;
         }
         p.kind = kind;
@@ -472,7 +471,6 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
             .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW),
     )?;
     xc.set_title(win, "dusk notification", "dusk-notify")?;
-    let _ = xc.round_corners(win, W, h, 12);
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
     let popup = Popup {
@@ -630,7 +628,7 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
         let accent: Rgb = if critical { pal.red } else { pal.accent };
         x::panel_bg(&cr, w, h, pal.base, if p.hovered { accent } else { pal.surface1 });
         cr.save()?;
-        x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
+        cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
         cr.clip();
         // icon column (darker, like the bar's icon cells)
         x::set(&cr, pal.surface0);
@@ -698,8 +696,6 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
                 if let Some(pic) = &p.pic {
                     let s = (ICON_COL / pic.width() as f64).max(h / pic.height() as f64);
                     cr.save()?;
-                    x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
-                    cr.clip();
                     cr.rectangle(0.0, 0.0, ICON_COL, h);
                     cr.clip();
                     cr.translate(ICON_COL / 2.0 - pic.width() as f64 * s / 2.0, h / 2.0 - pic.height() as f64 * s / 2.0);

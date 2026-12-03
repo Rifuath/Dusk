@@ -8,12 +8,12 @@ use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette};
 use std::sync::mpsc::{channel, Sender};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const PAD: f64 = 8.0;
 const HEAD: f64 = 24.0;
 const INPUT: f64 = 28.0;
-const ROW: f64 = 26.0;
 const STATUS: f64 = 20.0;
 
 enum Msg {
@@ -43,6 +43,9 @@ struct Ui {
     /// Item whose activation is in flight (so a NeedPassword reply knows the network).
     pending: Option<Item>,
     busy: bool,
+    /// App icons by name, loaded the first time a row shows them.
+    images: HashMap<String, Option<cairo::ImageSurface>>,
+    icon_theme: String,
     w: u16,
     h: u16,
 }
@@ -52,7 +55,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let pal = cfg.palette();
     let font = Font::new(&cfg.font);
     let input_h = if spec.filterable { INPUT + 6.0 } else { 0.0 };
-    let h = (PAD * 2.0 + HEAD + input_h + ROW * spec.rows as f64 + STATUS) as u16;
+    let h = (PAD * 2.0 + HEAD + input_h + spec.row * spec.rows as f64 + STATUS) as u16;
     let w = spec.width;
     let rect = place(&xc, args, w, h);
     let mut ui = Ui {
@@ -72,6 +75,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         confirm: None,
         pending: None,
         busy: false,
+        images: HashMap::new(),
+        icon_theme: if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() },
         w,
         h,
         spec,
@@ -382,7 +387,7 @@ fn row_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
     if x < PAD || x > ui.w as f64 - PAD || y < top {
         return None;
     }
-    let r = ((y - top) / ROW) as usize;
+    let r = ((y - top) / ui.spec.row) as usize;
     if r >= ui.spec.rows {
         return None;
     }
@@ -430,6 +435,7 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
 fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
     let surf = x::new_surface(ui.w, ui.h);
     let p = &ui.pal;
+    let row = ui.spec.row;
     let (w, h) = (ui.w as f64, ui.h as f64);
     {
         let cr = cairo::Context::new(&surf)?;
@@ -490,26 +496,48 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 (Kind::Apps, _) if !ui.query.is_empty() => "Enter runs it as a command",
                 _ => "Nothing here",
             };
-            ui.small.draw(&cr, msg, PAD + 10.0, y + ROW / 2.0, p.overlay1);
+            ui.small.draw(&cr, msg, PAD + 10.0, y + row / 2.0, p.overlay1);
         }
         for r in 0..ui.spec.rows {
             let idx = ui.scroll + r;
             let Some(&i) = ui.shown.get(idx) else { break };
             let it = &ui.items[i];
-            let ry = y + r as f64 * ROW;
-            let cy = ry + ROW / 2.0;
+            let ry = y + r as f64 * row;
+            let cy = ry + row / 2.0;
             if it.header {
                 ui.small.draw(&cr, &it.label, PAD + 6.0, cy + 2.0, p.overlay1);
                 continue;
             }
             let selected = idx == ui.sel;
             if selected {
-                fill_rounded(&cr, PAD, ry + 1.0, w - PAD * 2.0, ROW - 2.0, 6.0, p.surface0);
+                fill_rounded(&cr, PAD, ry + 1.0, w - PAD * 2.0, row - 2.0, 6.0, p.surface0);
                 x::set(&cr, p.accent);
-                cr.rectangle(PAD, ry + 6.0, 2.0, ROW - 12.0);
+                cr.rectangle(PAD, ry + 6.0, 2.0, row - 12.0);
                 cr.fill()?;
             }
-            ui.font.draw(&cr, it.icon, PAD + 9.0, cy, it.icon_color);
+            // real app icon when the theme has one, else the Nerd Font glyph
+            let isz = (row - 14.0).clamp(16.0, 32.0);
+            let mut text_x = PAD + 30.0;
+            let img = if it.image.is_empty() {
+                None
+            } else {
+                let theme = &ui.icon_theme;
+                ui.images
+                    .entry(it.image.clone())
+                    .or_insert_with(|| dusk_core::icons::lookup(&it.image, isz as u32, theme).and_then(|f| dusk_core::icons::load(&f, isz as u32)))
+                    .as_ref()
+            };
+            if row > 30.0 {
+                text_x = PAD + 12.0 + isz + 12.0;
+            }
+            if let Some(s) = img {
+                cr.set_source_surface(s, PAD + 12.0, (cy - isz / 2.0).round())?;
+                cr.paint()?;
+            } else if row > 30.0 {
+                ui.font.draw_centered(&cr, it.icon, PAD + 12.0 + isz / 2.0, cy, it.icon_color);
+            } else {
+                ui.font.draw(&cr, it.icon, PAD + 9.0, cy, it.icon_color);
+            }
             let mut right = w - PAD - 8.0;
             if it.active {
                 let (cw, _) = ui.font.measure(&cr, ic::CHECK);
@@ -524,12 +552,12 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 right -= dw + 8.0;
             }
             let lc = if it.active || selected { p.text } else { p.subtext1 };
-            ui.font.draw_clipped(&cr, &it.label, PAD + 30.0, cy, right - PAD - 30.0, lc);
+            ui.font.draw_clipped(&cr, &it.label, text_x, cy, right - text_x, lc);
         }
 
         // scroll hint
         if ui.shown.len() > ui.spec.rows {
-            let track = ROW * ui.spec.rows as f64;
+            let track = row * ui.spec.rows as f64;
             let frac = ui.spec.rows as f64 / ui.shown.len() as f64;
             let th = (track * frac).max(12.0);
             let ty = y + (track - th) * ui.scroll as f64 / (ui.shown.len() - ui.spec.rows) as f64;

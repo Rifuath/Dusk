@@ -9,4 +9,5 @@ license.workspace = true
 dusk-core.workspace = true
 cairo-rs.workspace = true
 x11rb = { workspace = true, features = ["dpms"] }
+gif = "0.14"
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }

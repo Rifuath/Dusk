@@ -53,14 +53,11 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{lock_cmd}}", &lock_cmd(cfg))
         .replace("{{vm_lines}}", vm)
         .replace("{{radius}}", &cfg.i3.radius.to_string())
-        .replace(
-            "{{picom_line}}",
-            if cfg.i3.rounded {
-                "exec_always --no-startup-id sh -c 'pkill -x picom; sleep 0.2; exec picom --config ~/.config/picom/picom.conf'"
-            } else {
-                "exec_always --no-startup-id pkill -x picom"
-            },
-        )
+        .replace("{{gsettings}}", &gsettings_cmd(cfg))
+        .replace("{{gtk_env}}", &gtk_env(cfg))
+        // Rounded window corners (picom) are switched off for now: they caused redraw glitches.
+        // `i3.rounded` stays in the config so it can come back later.
+        .replace("{{picom_line}}", "exec_always --no-startup-id pkill -x picom")
         .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
     cfg.palette().render(&out)
 }
@@ -72,7 +69,7 @@ pub fn user_files(cfg: &Config, hw: &Hw) -> Vec<(PathBuf, String)> {
         (c.join("i3/config"), render(T_I3, cfg, hw)),
         (c.join("kitty/kitty.conf"), render(T_KITTY, cfg, hw)),
         (c.join("picom/picom.conf"), render(T_PICOM, cfg, hw)),
-        (home().join(".xinitrc"), T_XINITRC.to_string()),
+        (home().join(".xinitrc"), render(T_XINITRC, cfg, hw)),
     ]
 }
 
@@ -209,20 +206,55 @@ pub fn write_gtk(cfg: &Config) -> std::io::Result<Vec<String>> {
     Ok(log)
 }
 
+/// `export GTK_THEME=…` line for ~/.xinitrc. GTK_THEME beats every other setting, so GTK3
+/// apps (Thunar…) are dark even if settings.ini / XSETTINGS name a theme that isn't there.
+fn gtk_env(cfg: &Config) -> String {
+    let g = &cfg.gtk;
+    let theme = match g.gtk_theme.as_str() {
+        "" if g.prefer_dark => "Adwaita:dark".to_string(),
+        "" => return String::new(),
+        "Adwaita-dark" => "Adwaita:dark".to_string(),
+        t if g.prefer_dark && !t.to_ascii_lowercase().contains("dark") && !t.contains(':') => format!("{t}:dark"),
+        t => t.to_string(),
+    };
+    format!("export GTK_THEME='{}'\n", theme.replace('\'', ""))
+}
+
+/// gsettings calls for the GNOME interface keys (`color-scheme` is what GTK4/libadwaita,
+/// Firefox and xdg-desktop-portal read). Only double quotes: it gets embedded in '…'.
+fn gsettings_cmd(cfg: &Config) -> String {
+    let g = &cfg.gtk;
+    let q = |s: &str| s.replace(['"', '\'', '\\', '$', '`'], "");
+    let k = "gsettings set org.gnome.desktop.interface";
+    let mut v = vec![format!("{k} color-scheme {}", if g.prefer_dark { "prefer-dark" } else { "default" })];
+    if !g.gtk_theme.is_empty() {
+        v.push(format!("{k} gtk-theme \"{}\"", q(&g.gtk_theme)));
+    }
+    if !g.icon_theme.is_empty() {
+        v.push(format!("{k} icon-theme \"{}\"", q(&g.icon_theme)));
+    }
+    if !g.cursor_theme.is_empty() {
+        v.push(format!("{k} cursor-theme \"{}\"", q(&g.cursor_theme)));
+        v.push(format!("{k} cursor-size {}", g.cursor_size));
+    }
+    format!("command -v gsettings >/dev/null || exit 0; {}", v.join("; "))
+}
+
 /// Push GTK/cursor changes to the running session.
-pub fn reload_gtk() {
+pub fn reload_gtk(cfg: &Config) {
     let _ = std::process::Command::new("sh")
         .arg("-c")
         .arg("xrdb -merge ~/.Xresources 2>/dev/null; xsetroot -cursor_name left_ptr 2>/dev/null; \
               if pgrep -x xsettingsd >/dev/null; then pkill -HUP -x xsettingsd; \
               else setsid -f xsettingsd -c ~/.config/xsettingsd/xsettingsd.conf >/dev/null 2>&1; fi")
         .status();
+    let _ = std::process::Command::new("sh").arg("-c").arg(gsettings_cmd(cfg)).output();
 }
 
 /// Make the running session pick up new configs: restart i3 in place (re-runs dusk-bar /
 /// dusk-wall via exec_always) and ask kitty to reload its config.
-pub fn reload_session() {
-    reload_gtk();
+pub fn reload_session(cfg: &Config) {
+    reload_gtk(cfg);
     let _ = std::process::Command::new("i3-msg").arg("restart").output();
     let _ = std::process::Command::new("pkill").args(["-USR1", "-x", "kitty"]).output();
 }

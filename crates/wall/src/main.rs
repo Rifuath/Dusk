@@ -1,7 +1,8 @@
 //! dusk-wall — animated GIF wallpaper that tries hard to do nothing.
 //!
 //! How it stays cheap:
-//! * Every frame is scaled **once** at start-up and stored as an X pixmap. Showing a frame is
+//! * GIF frames are decoded one at a time (huge files never sit in memory) and the kept ones
+//!   are scaled **once** at start-up and stored as X pixmaps. Showing a frame is
 //!   then just "swap the root background + repaint the visible bits" — no decoding, no scaling.
 //! * The frame rate is capped (`max_fps`, default 12) by merging frames, not by speeding up.
 //! * Animation stops completely (zero wake-ups) while:
@@ -54,42 +55,56 @@ fn run() -> Res<()> {
     let (sw, sh) = (xc.screen_w, xc.screen_h);
     let monitors = xc.monitors();
 
-    // ---- decode
-    let raw = match &path {
-        Some(p) => decode(p).map_err(|e| format!("{}: {e}", p.display()))?,
-        None => vec![],
+    // ---- plan: which GIF frames to keep (from frame timings only — no pixels decoded)
+    let delays = match &path {
+        Some(p) if is_gif(p) => gif_delays(p).map_err(|e| format!("{}: {e}", p.display()))?,
+        _ => vec![],
     };
-    if raw.len() <= 1 {
+    if delays.len() <= 1 {
         // Static: one pixmap, kept by the server after we exit.
-        let pm = render_frame(&xc, raw.first().map(|f| &f.0), sw, sh, &monitors, base, &wc.mode)?;
+        let img = match &path {
+            Some(p) => Some(image::open(p).map_err(|e| format!("{}: {e}", p.display()))?.to_rgba8()),
+            None => None,
+        };
+        let pm = render_frame(&xc, img.as_ref(), sw, sh, &monitors, base, &wc.mode)?;
         xc.conn.set_close_down_mode(CloseDown::RETAIN_PERMANENT)?;
         set_root(&xc, pm, true)?;
         xc.conn.flush()?;
         return Ok(());
     }
-
-    // ---- merge frames to respect max_fps and the memory budget
     let frame_bytes = sw as u64 * sh as u64 * 4;
     let budget = wc.budget_mb as u64 * 1024 * 1024;
-    let mut min_gap = Duration::from_millis(1000 / wc.max_fps.max(1) as u64);
-    let mut frames = merge(&raw, min_gap);
-    while frames.len() as u64 * frame_bytes > budget && frames.len() > 2 {
-        min_gap *= 2;
-        frames = merge(&raw, min_gap);
-    }
-    if frames.len() < raw.len() {
-        eprintln!("dusk-wall: using {} of {} frames (max_fps / budget_mb)", frames.len(), raw.len());
+    let plan = plan_frames(&delays, wc.max_fps, (budget / frame_bytes.max(1)).max(2) as usize);
+    if plan.len() < delays.len() {
+        eprintln!("dusk-wall: using {} of {} frames (max_fps / budget_mb)", plan.len(), delays.len());
     }
 
-    let mut shown: Vec<Frame> = Vec::with_capacity(frames.len());
-    for (img, delay) in &frames {
-        let pixmap = render_frame(&xc, Some(img), sw, sh, &monitors, base, &wc.mode)?;
-        shown.push(Frame { pixmap, delay: *delay });
+    // ---- decode one frame at a time; scale + upload only the kept ones. Peak memory is a
+    // single decoded frame, however big the GIF is. The first frame goes up immediately.
+    let path = path.expect("animated implies a path");
+    let mut shown: Vec<Frame> = Vec::with_capacity(plan.len());
+    {
+        let f = std::io::BufReader::new(std::fs::File::open(&path)?);
+        let dec = image::codecs::gif::GifDecoder::new(f)?;
+        let mut want = plan.iter().peekable();
+        for (i, fr) in dec.into_frames().enumerate() {
+            let Some(&&(idx, delay)) = want.peek() else { break };
+            if i != idx {
+                continue;
+            }
+            want.next();
+            let img = fr?.into_buffer();
+            let pixmap = render_frame(&xc, Some(&img), sw, sh, &monitors, base, &wc.mode)?;
+            shown.push(Frame { pixmap, delay });
+            if shown.len() == 1 {
+                set_root(&xc, pixmap, false)?;
+                xc.conn.flush()?;
+            }
+        }
     }
-    drop(frames);
-    drop(raw);
-    set_root(&xc, shown[0].pixmap, false)?;
-    xc.conn.flush()?;
+    if shown.is_empty() {
+        return Err("no frames decoded".into());
+    }
 
     // ---- watchers
     let (tx, rx) = channel::<Msg>();
@@ -154,39 +169,51 @@ fn expand(p: PathBuf) -> PathBuf {
     p
 }
 
-/// Decode into (rgba, delay) pairs. GIF frames come back fully composited.
-fn decode(p: &Path) -> Result<Vec<(image::RgbaImage, Duration)>, Box<dyn std::error::Error>> {
-    let is_gif = p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false);
-    if is_gif {
-        let f = std::io::BufReader::new(std::fs::File::open(p)?);
-        let dec = image::codecs::gif::GifDecoder::new(f)?;
-        let mut out = vec![];
-        for fr in dec.into_frames() {
-            let fr = fr?;
-            let (n, d) = fr.delay().numer_denom_ms();
-            let mut ms = if d == 0 { 100 } else { n / d };
-            if ms < 20 {
-                ms = 100; // same rule browsers use for "0" delays
-            }
-            out.push((fr.into_buffer(), Duration::from_millis(ms as u64)));
+fn is_gif(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
+}
+
+/// Every frame's delay, read without LZW-decoding any pixels (fast even for huge GIFs).
+fn gif_delays(p: &Path) -> Result<Vec<Duration>, Box<dyn std::error::Error>> {
+    let mut opts = gif::DecodeOptions::new();
+    opts.skip_frame_decoding(true);
+    opts.set_memory_limit(gif::MemoryLimit::Unlimited);
+    let mut d = opts.read_info(std::io::BufReader::new(std::fs::File::open(p)?))?;
+    let mut out = vec![];
+    while let Some(f) = d.read_next_frame()? {
+        let mut ms = f.delay as u64 * 10;
+        if ms < 20 {
+            ms = 100; // same rule browsers use for "0" delays
         }
-        Ok(out)
-    } else {
-        Ok(vec![(image::open(p)?.to_rgba8(), Duration::from_secs(1))])
+        out.push(Duration::from_millis(ms));
     }
+    Ok(out)
 }
 
 /// Keep a frame only when at least `gap` has passed since the last kept one;
 /// the kept frame inherits the time of the frames it absorbed, so speed is preserved.
-fn merge(raw: &[(image::RgbaImage, Duration)], gap: Duration) -> Vec<(image::RgbaImage, Duration)> {
-    let mut out: Vec<(image::RgbaImage, Duration)> = vec![];
-    for (img, d) in raw {
+/// Returns (source frame index, display time).
+fn merge(delays: &[Duration], gap: Duration) -> Vec<(usize, Duration)> {
+    let mut out: Vec<(usize, Duration)> = vec![];
+    for (i, d) in delays.iter().enumerate() {
         match out.last_mut() {
             Some(last) if last.1 < gap => last.1 += *d,
-            _ => out.push((img.clone(), *d)),
+            _ => out.push((i, *d)),
         }
     }
     out
+}
+
+/// Frames to keep: no faster than `max_fps`, and at most `max_frames` (memory budget) —
+/// widening the gap until it fits. Playback speed is unchanged either way.
+fn plan_frames(delays: &[Duration], max_fps: u32, max_frames: usize) -> Vec<(usize, Duration)> {
+    let mut gap = Duration::from_millis(1000 / max_fps.max(1) as u64);
+    let mut plan = merge(delays, gap);
+    while plan.len() > max_frames && plan.len() > 2 {
+        gap *= 2;
+        plan = merge(delays, gap);
+    }
+    plan
 }
 
 /// Scale one image onto every monitor (cover/contain) into a new screen-sized pixmap.
@@ -340,11 +367,19 @@ mod tests {
     use super::*;
     #[test]
     fn merge_keeps_speed() {
-        let f = |ms| (image::RgbaImage::new(1, 1), Duration::from_millis(ms));
-        let raw = vec![f(20), f(20), f(20), f(20), f(20), f(20)];
+        let raw = vec![Duration::from_millis(20); 6];
         let m = merge(&raw, Duration::from_millis(50));
         let total: Duration = m.iter().map(|x| x.1).sum();
         assert_eq!(total, Duration::from_millis(120));
-        assert_eq!(m.len(), 2);
+        assert_eq!(m.iter().map(|x| x.0).collect::<Vec<_>>(), vec![0, 3]);
+    }
+
+    #[test]
+    fn plan_respects_budget() {
+        let raw = vec![Duration::from_millis(40); 1000]; // 40 s at 25 fps
+        let p = plan_frames(&raw, 15, 24);
+        assert!(p.len() <= 24 && p.len() > 2);
+        let total: Duration = p.iter().map(|x| x.1).sum();
+        assert_eq!(total, Duration::from_secs(40));
     }
 }

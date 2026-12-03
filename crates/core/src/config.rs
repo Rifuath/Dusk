@@ -39,7 +39,7 @@ pub struct GtkConfig {
 
 impl Default for GtkConfig {
     fn default() -> Self {
-        GtkConfig { icon_theme: String::new(), cursor_theme: String::new(), cursor_size: 24, gtk_theme: "Adwaita-dark".into(), prefer_dark: true }
+        GtkConfig { icon_theme: "Papirus-Dark".into(), cursor_theme: String::new(), cursor_size: 24, gtk_theme: "Adwaita-dark".into(), prefer_dark: true }
     }
 }
 
@@ -71,7 +71,7 @@ pub struct I3Config {
     pub modkey: String,
     pub gaps: u16,
     pub border: u16,
-    /// Round window corners (runs picom, the lightweight compositor).
+    /// Round window corners (runs picom). Currently ignored: corners are always square.
     pub rounded: bool,
     pub radius: u16,
 }
@@ -89,7 +89,7 @@ pub struct LockConfig {
 
 impl Default for I3Config {
     fn default() -> Self {
-        I3Config { modkey: "auto".into(), gaps: 10, border: 2, rounded: true, radius: 8 }
+        I3Config { modkey: "auto".into(), gaps: 10, border: 2, rounded: false, radius: 8 }
     }
 }
 

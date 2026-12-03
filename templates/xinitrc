@@ -11,4 +11,7 @@ fi
 
 [ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources"
 
+# Dark theme everywhere: GTK3 apps (Thunar…) get it forced, Qt apps borrow GTK's look.
+{{gtk_env}}export QT_QPA_PLATFORMTHEME=gtk3
+
 exec ${DUSK_SESSION:-i3}

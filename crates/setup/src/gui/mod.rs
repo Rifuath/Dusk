@@ -6,6 +6,7 @@
 mod fonts;
 mod icons;
 mod ui;
+mod wallconv;
 
 use crate::detect::{detect, Hw};
 use crate::render;
@@ -76,6 +77,8 @@ pub(super) enum Msg {
     IconLog(String),
     IconDone(&'static str, Result<(), String>),
     FontDone(Result<Vec<String>, String>),
+    ConvLog(String),
+    ConvDone(Result<PathBuf, String>),
 }
 
 struct Thumb {
@@ -103,6 +106,11 @@ pub(super) struct App {
     font_path: String,
     /// Something is being dragged over the window.
     drop_over: bool,
+    pub(super) screen_w: u16,
+    pub(super) conv_job: bool,
+    pub(super) conv_line: String,
+    /// Is ffmpeg installed? Checked once, when first needed.
+    ffmpeg: Option<bool>,
     module_scroll: usize,
     bar_section: String,
     pub(super) icons: icons::IconState,
@@ -179,6 +187,10 @@ pub fn run() -> Res<()> {
         fonts_job: false,
         font_path: String::new(),
         drop_over: false,
+        screen_w: xc.primary_monitor().w,
+        conv_job: false,
+        conv_line: String::new(),
+        ffmpeg: None,
         module_scroll: 0,
         bar_section: "right".into(),
         icons: icons::IconState::default(),
@@ -321,6 +333,24 @@ pub fn run() -> Res<()> {
                     }
                     redraw = true;
                 }
+                Msg::ConvLog(l) => {
+                    app.conv_line = l;
+                    redraw = true;
+                }
+                Msg::ConvDone(r) => {
+                    app.conv_job = false;
+                    app.conv_line.clear();
+                    match r {
+                        Ok(out) => {
+                            let mb = std::fs::metadata(&out).map(|m| m.len() as f64 / 1048576.0).unwrap_or(0.0);
+                            app.wall_text = out.display().to_string();
+                            apply(&mut app);
+                            app.status = (format!("Wallpaper converted ({mb:.1} MB) and applied ✓"), false);
+                        }
+                        Err(e) => app.status = (format!("Convert failed: {e}"), true),
+                    }
+                    redraw = true;
+                }
                 Msg::JobDone(r) => {
                     app.job_running = false;
                     app.hw = detect();
@@ -361,7 +391,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
             match app.page {
                 Page::Appearance => page_appearance(&mut ui, app, area),
                 Page::Bar => page_bar(&mut ui, app, area),
-                Page::Wallpaper => page_wallpaper(&mut ui, app, area),
+                Page::Wallpaper => page_wallpaper(&mut ui, app, area, tx),
                 Page::Lock => page_lock(&mut ui, app, area),
                 Page::Keyboard => page_keyboard(&mut ui, app, area, tx),
                 Page::Panels => page_panels(&mut ui, app, area),
@@ -457,11 +487,15 @@ fn toml_parse(s: &str) -> Result<Config, String> {
 }
 
 pub(super) fn apply(app: &mut App) {
+    if wallconv::is_video(&expand(app.wall_text.trim())) {
+        app.status = ("A video can't be the wallpaper — use “Make light GIF” on the Wallpaper page".into(), true);
+        return;
+    }
     let path = app.wall_text.trim();
     app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
     match render::write_user(&app.cfg, &app.hw, false) {
         Ok(_) => {
-            render::reload_session();
+            render::reload_session(&app.cfg);
             app.saved = app.cfg.to_toml();
             let greeter_note = if std::path::Path::new("/etc/dusk/config.toml").exists() { " (login screen colours: System → Update)" } else { "" };
             app.status = (format!("Applied ✓{greeter_note}"), false);
@@ -511,7 +545,7 @@ pub(super) fn right(area: R) -> f64 {
 // ---------------------------------------------------------------- pages
 
 fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Appearance", "Colours, gaps and corners — the preview follows along");
+    let mut y = title(ui, area, "Appearance", "Colours, gaps and borders — the preview follows along");
     preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x, y, area.w, 100.0));
     y += 108.0;
 
@@ -547,14 +581,6 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("border", right(area), cy, &mut b, 0.0, 6.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.i3.border = b as u16;
     }
-    let cy = row(ui, area, &mut y, "Rounded corners", "Runs picom in its cheapest mode (no blur/shadows)");
-    if app.cfg.i3.rounded {
-        let mut r = app.cfg.i3.radius as f64;
-        if ui.stepper("radius", right(area) - 52.0, cy, &mut r, 2.0, 20.0, 1.0, &|v| format!("{v} px")) {
-            app.cfg.i3.radius = r as u16;
-        }
-    }
-    ui.toggle("rounded", right(area), cy, &mut app.cfg.i3.rounded);
 }
 
 /// Miniature desktop drawn with the current settings.
@@ -701,7 +727,7 @@ fn chrono_local() -> chrono::DateTime<chrono::Local> {
     chrono::Local::now()
 }
 
-fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R) {
+fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut y = title(ui, area, "Wallpaper", "Animated GIFs pause when covered, on battery, and when the screen is off");
     // thumbnail
     let tr = R::new(area.x, y, 240.0, 135.0);
@@ -718,7 +744,13 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R) {
         let _ = ui.cr.paint();
         ui.cr.restore().ok();
     } else {
-        let t = if app.wall_text.trim().is_empty() { "solid colour" } else { "can't read this file" };
+        let t = if app.wall_text.trim().is_empty() {
+            "solid colour"
+        } else if wallconv::is_video(&path) {
+            "video — convert it below"
+        } else {
+            "can't read this file"
+        };
         let w = ui.measure(&ui.f.small, t);
         ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0, ui.p.overlay1);
     }
@@ -738,6 +770,24 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R) {
         ui.changed = true;
     }
     y += 150.0;
+
+    // heavy GIF / video → offer a light GIF
+    if app.conv_job {
+        ui.f.small.draw_clipped(ui.cr, &format!("Converting… {}", app.conv_line), area.x, y + 10.0, area.w, ui.p.yellow);
+        y += 30.0;
+    } else if let Some(why) = wallconv::advice(&path) {
+        ui.f.small.draw_clipped(ui.cr, &why, area.x, y + 10.0, area.w, ui.p.peach);
+        y += 22.0;
+        if *app.ffmpeg.get_or_insert_with(wallconv::have_ffmpeg) {
+            if ui.button("convwall", R::new(area.x, y, 170.0, 30.0), "Make light GIF", true) {
+                wallconv::start(app, path.clone(), tx.clone());
+            }
+            ui.text(&ui.f.small, &format!("screen width, {} fps, first 20 s", app.cfg.wallpaper.max_fps), area.x + 182.0, y + 15.0, ui.p.overlay1);
+        } else {
+            ui.text(&ui.f.small, "Needs ffmpeg:  sudo pacman -S ffmpeg", area.x, y + 15.0, ui.p.overlay1);
+        }
+        y += 44.0;
+    }
 
     let cy = row(ui, area, &mut y, "Fit", "");
     ui.segmented("mode", right(area), cy, &mut app.cfg.wallpaper.mode, &[("cover", "Fill"), ("contain", "Fit")]);
@@ -886,10 +936,10 @@ fn drop_overlay(ui: &mut Ui, fw: f64, fh: f64) {
     ui.cr.set_dash(&[7.0, 5.0], 0.0);
     ui.stroke(bx, 14.0, ui.p.accent, 2.0);
     ui.cr.restore().ok();
-    let t = "Drop to install fonts";
+    let t = "Drop fonts or a wallpaper";
     let tw = ui.measure(&ui.f.title, t);
     ui.text(&ui.f.title, t, bx.x + (bx.w - tw) / 2.0, bx.y + 48.0, ui.p.text);
-    let s = ".ttf  .otf  .ttc  ·  .zip  .tar.*  .7z  ·  folders";
+    let s = "fonts: .ttf .otf .zip .tar.*   ·   wallpaper: .gif .png .jpg .mp4";
     let sw = ui.measure(&ui.f.small, s);
     ui.text(&ui.f.small, s, bx.x + (bx.w - sw) / 2.0, bx.y + 80.0, ui.p.overlay1);
 }
@@ -901,6 +951,16 @@ fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> 
         fonts::DndEvent::None => false,
         fonts::DndEvent::Redraw => true,
         fonts::DndEvent::Dropped(paths) => {
+            // a single picture or video → wallpaper; anything else → fonts
+            if let [one] = paths.as_slice() {
+                if wallconv::is_image(one) || wallconv::is_video(one) {
+                    app.page = Page::Wallpaper;
+                    app.browser = None;
+                    app.wall_text = one.display().to_string();
+                    app.status = if wallconv::is_video(one) { ("Video picked — convert it to a GIF below".into(), false) } else { ("Wallpaper picked — Apply to use it".into(), false) };
+                    return true;
+                }
+            }
             if app.fonts_job {
                 app.status = ("Still installing the last fonts — try again in a moment".into(), true);
             } else {
@@ -1091,7 +1151,7 @@ fn strip_ansi(s: &str) -> String {
 fn find_images() -> Vec<PathBuf> {
     let home = dusk_core::config::home();
     let mut out = vec![];
-    let exts = ["gif", "png", "jpg", "jpeg"];
+    let exts = ["gif", "png", "jpg", "jpeg", "mp4", "m4v", "webm", "mkv", "mov"];
     fn walk(dir: &std::path::Path, depth: u32, exts: &[&str], out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
@@ -1144,7 +1204,7 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         ui.inp.wheel = 0;
     }
     if files.is_empty() {
-        ui.text(&ui.f.body, "No .gif / .png / .jpg found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
+        ui.text(&ui.f.body, "No pictures or videos found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
     }
     let home = dusk_core::config::home();
     for (i, f) in files.iter().enumerate().skip(app.browser_scroll).take(rows) {

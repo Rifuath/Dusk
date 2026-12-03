@@ -27,11 +27,13 @@ pub struct Item {
     /// Section header rows are not selectable.
     pub header: bool,
     pub extra: String,
+    /// Freedesktop icon name or path (apps); drawn instead of `icon` when it resolves.
+    pub image: String,
 }
 
 impl Item {
     pub fn new(icon: &'static str, c: Rgb, label: impl Into<String>) -> Item {
-        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new() }
+        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new(), image: String::new() }
     }
     fn header(label: &str, p: &Palette) -> Item {
         Item { header: true, ..Item::new("", p.overlay1, label) }
@@ -57,6 +59,8 @@ pub mod ic {
 
 pub struct Spec {
     pub title: &'static str,
+    /// Row height in px.
+    pub row: f64,
     pub filterable: bool,
     pub rows: usize,
     pub width: u16,
@@ -65,11 +69,11 @@ pub struct Spec {
 
 pub fn spec(k: Kind) -> Spec {
     match k {
-        Kind::Apps => Spec { title: "Apps", filterable: true, rows: 9, width: 380, placeholder: "Search apps or type a command…" },
-        Kind::Wifi => Spec { title: "Wi-Fi", filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
-        Kind::Bluetooth => Spec { title: "Bluetooth", filterable: false, rows: 7, width: 300, placeholder: "" },
-        Kind::Audio => Spec { title: "Audio", filterable: false, rows: 8, width: 330, placeholder: "" },
-        Kind::Power => Spec { title: "Power", filterable: false, rows: 5, width: 220, placeholder: "" },
+        Kind::Apps => Spec { title: "Apps", row: 44.0, filterable: true, rows: 9, width: 560, placeholder: "Search apps or type a command…" },
+        Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
+        Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, filterable: false, rows: 7, width: 300, placeholder: "" },
+        Kind::Audio => Spec { title: "Audio", row: 26.0, filterable: false, rows: 8, width: 330, placeholder: "" },
+        Kind::Power => Spec { title: "Power", row: 26.0, filterable: false, rows: 5, width: 220, placeholder: "" },
     }
 }
 
@@ -252,6 +256,7 @@ fn wifi(p: &Palette) -> Vec<Item> {
                 active,
                 header: false,
                 extra: sec,
+                image: String::new(),
             }
         })
         .collect()
@@ -299,6 +304,7 @@ fn bluetooth(p: &Palette) -> Vec<Item> {
                 active,
                 header: false,
                 extra: if is_paired { "paired".into() } else { String::new() },
+                image: String::new(),
             }
         })
         .collect()
@@ -345,6 +351,7 @@ fn audio(p: &Palette) -> Vec<Item> {
                 active,
                 header: false,
                 extra: kind.into(),
+                image: String::new(),
             });
         }
         if !rows.is_empty() {
@@ -363,6 +370,7 @@ fn power(p: &Palette) -> Vec<Item> {
     let mk = |icon, c, label: &str, id: &str, confirm: bool| Item {
         id: id.to_string(),
         extra: if confirm { "confirm".into() } else { String::new() },
+        image: String::new(),
         ..Item::new(icon, c, label)
     };
     vec![
@@ -442,7 +450,7 @@ fn apps(p: &Palette) -> Vec<Item> {
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let mut in_entry = false;
-            let (mut name, mut exec, mut comment) = (None, None, String::new());
+            let (mut name, mut exec, mut comment, mut icon_name) = (None, None, String::new(), String::new());
             let (mut hidden, mut terminal, mut is_app) = (false, false, false);
             for line in text.lines() {
                 let line = line.trim();
@@ -458,6 +466,7 @@ fn apps(p: &Palette) -> Vec<Item> {
                     "Name" => name = Some(v.trim().to_string()),
                     "Exec" => exec = Some(strip_field_codes(v.trim())),
                     "GenericName" if comment.is_empty() => comment = v.trim().to_string(),
+                    "Icon" => icon_name = v.trim().to_string(),
                     "NoDisplay" | "Hidden" if v.trim() == "true" => hidden = true,
                     "Terminal" => terminal = v.trim() == "true",
                     "Type" => is_app = v.trim() == "Application",
@@ -477,6 +486,7 @@ fn apps(p: &Palette) -> Vec<Item> {
                 active: false,
                 header: false,
                 extra: if terminal { "terminal".into() } else { String::new() },
+                image: icon_name,
             });
         }
     }

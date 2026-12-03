@@ -74,7 +74,7 @@ Ctrl+S). Your config is saved, the i3 and kitty configs are regenerated, and the
 reloads in place.
 
 - **Appearance:** theme (Manhattan / Catppuccin Mocha), accent colour, background darkness,
-  gaps, borders, rounded corners, and a live preview.
+  gaps, borders, and a live preview.
 - **Top bar:** which modules sit on the left, centre and right, and in what order.
 - **Top bar** also has position, height and clock format.
 - **Wallpaper:** pick a GIF/PNG/JPG with the built-in browser, fill or fit, frame-rate cap, pause rules.
@@ -128,8 +128,6 @@ terminal = "kitty"
 modkey = "auto"      # auto | super | alt
 gaps = 6
 border = 2
-rounded = true       # picom, xrender backend, no shadows/blur
-radius = 10
 
 [panels]
 weather_location = ""   # "" = from your IP
@@ -168,9 +166,10 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 ## Why it's low power
 
 - **No GPU rendering.** The bar and pickers draw with cairo on the CPU, and only when a value
-  changes. Rounded corners use picom with its cheapest settings (CPU backend, damage-only
-  repaints, no shadows/fading/blur), and fullscreen apps bypass it. Turn rounded corners off in
-  Settings for zero compositor cost.
+  changes. No compositor runs at all: windows and popups have square corners.
+- **Wallpapers are decoded once, one frame at a time.** Only the frames that fit `max_fps` and
+  `budget_mb` are kept, pre-scaled to the screen. Videos and huge GIFs can be turned into a
+  light GIF in Settings → Wallpaper (“Make light GIF”, needs ffmpeg).
 - **Panels only tick while open.** The clock panel updates every second, but only while it's
   on screen. Media and notifications are event-driven: playerctl and D-Bus push changes. Weather is fetched from wttr.in when you open
   the clock panel, cached for 30 minutes.
