@@ -68,7 +68,7 @@ fn run() -> Res<()> {
         };
         let pm = render_frame(&xc, img.as_ref(), sw, sh, &monitors, base, &wc.mode)?;
         xc.conn.set_close_down_mode(CloseDown::RETAIN_PERMANENT)?;
-        set_root(&xc, pm, true)?;
+        set_root(&xc, pm, Root::Replace)?;
         xc.conn.flush()?;
         return Ok(());
     }
@@ -97,7 +97,7 @@ fn run() -> Res<()> {
             let pixmap = render_frame(&xc, Some(&img), sw, sh, &monitors, base, &wc.mode)?;
             shown.push(Frame { pixmap, delay });
             if shown.len() == 1 {
-                set_root(&xc, pixmap, false)?;
+                set_root(&xc, pixmap, Root::Replace)?;
                 xc.conn.flush()?;
             }
         }
@@ -141,7 +141,7 @@ fn run() -> Res<()> {
             Some(Msg::Blanked(b)) => blanked = b,
             None => {
                 i = (i + 1) % shown.len();
-                set_root(&xc, shown[i].pixmap, false)?;
+                set_root(&xc, shown[i].pixmap, Root::Frame)?;
                 xc.conn.flush()?;
                 next += shown[i].delay;
                 let now = Instant::now();
@@ -274,22 +274,32 @@ fn to_cairo(img: &image::RgbaImage, bg: Rgb) -> Res<cairo::ImageSurface> {
     Ok(s)
 }
 
-fn set_root(xc: &Xc, pm: Pixmap, publish: bool) -> Res<()> {
-    xc.conn.change_window_attributes(xc.root, &ChangeWindowAttributesAux::new().background_pixmap(pm))?;
-    xc.conn.clear_area(false, xc.root, 0, 0, 0, 0)?;
-    if publish {
-        // Let terminals/compositors find it, and free whatever a previous setter left behind.
-        let a = &xc.atoms;
+#[derive(Clone, Copy, PartialEq)]
+enum Root {
+    /// First picture we show: also free the pixmap a previous wallpaper setter left behind.
+    Replace,
+    /// Next frame of our own animation (never kill anything — the old pixmap is ours).
+    Frame,
+}
+
+/// Show `pm` as the desktop. Besides the root window background (what you see without a
+/// compositor) this always updates `_XROOTPMAP_ID`: picom paints the desktop from that
+/// property, so without it the wallpaper is black whenever picom runs.
+fn set_root(xc: &Xc, pm: Pixmap, how: Root) -> Res<()> {
+    let a = &xc.atoms;
+    if how == Root::Replace {
         if let Ok(r) = xc.conn.get_property(false, xc.root, a.ESETROOT_PMAP_ID, AtomEnum::PIXMAP, 0, 1)?.reply() {
             if let Some(old) = r.value32().and_then(|mut v| v.next()) {
-                if old != pm {
+                if old != pm && old != 0 {
                     let _ = xc.conn.kill_client(old);
                 }
             }
         }
-        xc.conn.change_property32(PropMode::REPLACE, xc.root, a._XROOTPMAP_ID, AtomEnum::PIXMAP, &[pm])?;
-        xc.conn.change_property32(PropMode::REPLACE, xc.root, a.ESETROOT_PMAP_ID, AtomEnum::PIXMAP, &[pm])?;
     }
+    xc.conn.change_window_attributes(xc.root, &ChangeWindowAttributesAux::new().background_pixmap(pm))?;
+    xc.conn.clear_area(false, xc.root, 0, 0, 0, 0)?;
+    xc.conn.change_property32(PropMode::REPLACE, xc.root, a._XROOTPMAP_ID, AtomEnum::PIXMAP, &[pm])?;
+    xc.conn.change_property32(PropMode::REPLACE, xc.root, a.ESETROOT_PMAP_ID, AtomEnum::PIXMAP, &[pm])?;
     Ok(())
 }
 
