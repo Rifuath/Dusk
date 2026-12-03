@@ -1,6 +1,7 @@
 //! Shared pieces for every dusk component.
 
 pub mod config;
+pub mod gamma;
 pub mod i3;
 pub mod icons;
 pub mod sys;

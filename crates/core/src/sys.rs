@@ -253,8 +253,24 @@ pub fn caffeine_file() -> std::path::PathBuf {
     cache_dir().join("caffeine")
 }
 
+/// X screensaver timers for an idle lock after `idle_minutes`: (saver, cycle, dpms) seconds.
+/// With dimming, the screensaver starts 10 s early (xss-lock runs `dusk-osd dim` then) and
+/// the lock follows one cycle later; any input in between cancels both.
+pub fn idle_timers(idle_minutes: u32, dim: bool) -> (u64, u64, u64) {
+    let idle = idle_minutes as u64 * 60;
+    if idle == 0 {
+        return (0, 0, 0);
+    }
+    let dpms = idle + 300;
+    if dim {
+        (idle.saturating_sub(10).max(20), 10, dpms)
+    } else {
+        (idle, idle, dpms)
+    }
+}
+
 /// Keep the screen awake: no screensaver → no auto-lock, no DPMS blanking.
-pub fn set_caffeine(on: bool, idle_minutes: u32) {
+pub fn set_caffeine(on: bool, cfg: &crate::Config) {
     let f = caffeine_file();
     if on {
         let _ = fs::create_dir_all(cache_dir());
@@ -263,9 +279,8 @@ pub fn set_caffeine(on: bool, idle_minutes: u32) {
         spawn("notify-send -t 2500 'Caffeine on' 'The screen will stay awake'");
     } else {
         let _ = fs::remove_file(&f);
-        let idle = idle_minutes as u64 * 60;
-        let dpms = if idle == 0 { 0 } else { idle + 300 };
-        spawn(&format!("xset s {idle} {idle} +dpms dpms {dpms} {dpms} {dpms}"));
+        let (s, c, dpms) = idle_timers(cfg.lock.idle_minutes, cfg.power.dim_before_lock);
+        spawn(&format!("xset s {s} {c} +dpms dpms {dpms} {dpms} {dpms}"));
         spawn("notify-send -t 2500 'Caffeine off' 'Normal screen timeout'");
     }
 }

@@ -20,7 +20,7 @@ ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x0300
 ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="on"
 "#;
 
-pub const BINARIES: [&str; 8] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd"];
+pub const BINARIES: [&str; 9] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip"];
 
 pub struct Ctx<'a> {
     o: &'a Opts,
@@ -140,7 +140,7 @@ impl<'a> Ctx<'a> {
             // runtime for bar/pickers
             "networkmanager", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip",
             // vsync compositor, files, weather, notifications test tool
-            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop",
+            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop", "unicode-emoji",
             // libraries the binaries link against
             "cairo", "pango", "pam",
         ];

@@ -1,12 +1,15 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
+//!             | emoji | clip | windows
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
 //! resident, so pickers cost zero power when closed.
 
+mod calc;
 mod calendar;
+mod extra;
 mod list;
 mod panels;
 mod quick;
@@ -41,7 +44,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick> [--x N] [--y N] [--up] [--mode screen|area|5|10]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows> [--x N] [--y N] [--up] [--mode screen|area|5|10]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -71,6 +74,9 @@ fn run(args: Args) -> Res<()> {
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),
         "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
         "power" => list::run(xc, &cfg, &args, sources::Kind::Power),
+        "emoji" => list::run(xc, &cfg, &args, sources::Kind::Emoji),
+        "clip" | "clipboard" => list::run(xc, &cfg, &args, sources::Kind::Clip),
+        "windows" | "switch" => list::run(xc, &cfg, &args, sources::Kind::Windows),
         _ => {
             eprintln!("{USAGE}");
             Ok(())

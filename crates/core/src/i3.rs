@@ -184,3 +184,42 @@ pub fn windows_on_workspace(tree: &Value, ws: &str) -> Vec<WinInfo> {
     }
     out
 }
+
+/// Every window with its workspace, most recently focused first (follows i3's `focus`
+/// order at each level, so the window you were just in comes second).
+pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
+    fn walk(n: &Value, ws: &str, out: &mut Vec<(WinInfo, String)>) {
+        let ws = if n.get("type").and_then(Value::as_str) == Some("workspace") { n.get("name").and_then(Value::as_str).unwrap_or("") } else { ws };
+        if ws.starts_with("__") {
+            return; // i3's scratchpad
+        }
+        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) {
+            let props = n.get("window_properties");
+            let get = |k: &str| props.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
+            out.push((
+                WinInfo {
+                    id: n.get("id").and_then(Value::as_i64).unwrap_or(0),
+                    class: get("class"),
+                    title: n.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                    focused: n.get("focused").and_then(Value::as_bool).unwrap_or(false),
+                    urgent: n.get("urgent").and_then(Value::as_bool).unwrap_or(false),
+                },
+                ws.to_string(),
+            ));
+        }
+        let kids: Vec<&Value> = ["nodes", "floating_nodes"].iter().flat_map(|k| n.get(*k).and_then(Value::as_array).into_iter().flatten()).collect();
+        let order: Vec<i64> = n.get("focus").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+        let id = |c: &Value| c.get("id").and_then(Value::as_i64).unwrap_or(0);
+        for f in &order {
+            if let Some(c) = kids.iter().find(|c| id(c) == *f) {
+                walk(c, ws, out);
+            }
+        }
+        for c in kids.iter().filter(|c| !order.contains(&id(c))) {
+            walk(c, ws, out);
+        }
+    }
+    let mut out = vec![];
+    walk(tree, "", &mut out);
+    out
+}

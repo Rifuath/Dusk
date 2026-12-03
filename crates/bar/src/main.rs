@@ -88,14 +88,35 @@ fn main() {
 }
 
 fn run() -> Res<()> {
-    sys::replace_previous_instance("dusk-bar");
+    // `dusk-bar` runs the bar on the primary monitor and starts one `dusk-bar --monitor NAME`
+    // per other monitor; those stop when the main one does.
+    let args: Vec<String> = std::env::args().collect();
+    let child_of = args.iter().position(|a| a == "--monitor").and_then(|i| args.get(i + 1)).cloned();
+    if child_of.is_some() {
+        // SAFETY: ask the kernel to SIGTERM us when the parent bar exits.
+        unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
+    } else {
+        sys::replace_previous_instance("dusk-bar");
+    }
     // SIGUSR1 = "something changed, refresh now" (sent by the quick settings panel). Block it
     // before any thread starts so only the waiting thread below receives it.
     let usr1 = block_usr1();
     let cfg = Config::load();
     let pal = cfg.palette();
     let xc = Arc::new(Xc::connect()?);
-    let mon = xc.primary_monitor();
+    let mons = xc.monitors_named();
+    let multi = cfg.bar.all_monitors && mons.len() > 1;
+    let (output, mon) = match &child_of {
+        Some(name) => mons.iter().find(|m| &m.0 == name).map(|m| (m.0.clone(), m.1)).ok_or("no such monitor")?,
+        None => mons.iter().find(|m| m.2).or(mons.first()).map(|m| (m.0.clone(), m.1)).unwrap_or((String::new(), xc.primary_monitor())),
+    };
+    if multi && child_of.is_none() {
+        if let Ok(me) = std::env::current_exe() {
+            for (name, _, _) in mons.iter().filter(|m| m.0 != output && !m.0.is_empty()) {
+                let _ = std::process::Command::new(&me).args(["--monitor", name]).spawn();
+            }
+        }
+    }
     let h = cfg.bar.height;
     let bottom = cfg.bar.position == "bottom";
     let y = if bottom { mon.y + mon.h as i16 - h as i16 } else { mon.y };
@@ -149,6 +170,7 @@ fn run() -> Res<()> {
     if uses("cpu") || uses("mem") || uses("disk") {
         spawn_sys(tx.clone(), cfg.bar.sys_interval.max(1));
     }
+    let (power_tx, power_rx) = channel::<()>();
     {
         let poke = poke_tx.clone();
         std::thread::spawn(move || loop {
@@ -157,7 +179,11 @@ fn run() -> Res<()> {
             if unsafe { libc::sigwait(&usr1, &mut sig) } != 0 || poke.send(()).is_err() {
                 break;
             }
+            let _ = power_tx.send(());
         });
+    }
+    if child_of.is_none() {
+        spawn_power(cfg.clone(), power_rx);
     }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2));
     if uses("volume") {
@@ -184,6 +210,7 @@ fn run() -> Res<()> {
         hits: vec![],
         mon_x: mon.x,
         bar_y: y,
+        output: multi.then_some(output),
     };
     bar.draw(&st)?;
     loop {
@@ -215,7 +242,12 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::X(Event::ButtonPress(e)) => bar.click(e.event_x as f64, e.detail, st, poke),
         Msg::X(_) => false,
         Msg::XGone => std::process::exit(0),
-        Msg::Workspaces(w, wins) => replace(&mut st.ws, w) | replace(&mut st.wins, wins),
+        Msg::Workspaces(mut w, wins) => {
+            if let Some(o) = &bar.output {
+                w.retain(|ws| &ws.output == o);
+            }
+            replace(&mut st.ws, w) | replace(&mut st.wins, wins)
+        }
         Msg::Mode(m) => replace(&mut st.mode, m),
         Msg::Clock(c) => replace(&mut st.clock, c),
         Msg::Sys(c, m, d) => {
@@ -328,6 +360,82 @@ fn spawn_clock(tx: Sender<Msg>, fmt: String) {
         };
         std::thread::sleep(Duration::from_millis(sleep.max(50) + 20));
     });
+}
+
+/// Night light schedule, battery warnings and power saver. Wakes once a minute (and when
+/// the quick settings panel pokes the bar), does nothing unless something changed.
+fn spawn_power(cfg: Config, wake: Receiver<()>) {
+    use dusk_core::gamma;
+    std::thread::spawn(move || {
+        let mut temp: Option<u32> = None;
+        let mut saver: Option<bool> = None;
+        let mut warned = 101u8;
+        loop {
+            let t = gamma::current_temp(&cfg.night);
+            if temp != Some(t) {
+                let _ = gamma::set(t, 1.0);
+                temp = Some(t);
+            }
+            if let Some(b) = sys::battery() {
+                if b.charging {
+                    warned = 101;
+                    if matches!(gamma::saver_state().as_str(), "auto" | "off") {
+                        gamma::set_saver("");
+                    }
+                } else {
+                    if cfg.power.battery_alerts {
+                        if let Some(&lvl) = [5u8, 10, 20].iter().find(|&&l| b.percent <= l && warned > l) {
+                            warned = lvl;
+                            let (urg, body) = match lvl {
+                                5 => ("critical", "Plug in now — the laptop will shut down soon."),
+                                10 => ("critical", "Plug in soon."),
+                                _ => ("normal", "Consider plugging in."),
+                            };
+                            sys::spawn(&format!("notify-send -u {urg} -i battery-caution 'Battery at {}%' '{body}'", b.percent));
+                        }
+                    }
+                    if cfg.power.saver_auto && b.percent <= cfg.power.saver_at && gamma::saver_state().is_empty() {
+                        gamma::set_saver("auto");
+                    }
+                }
+            }
+            let on = gamma::saver_on();
+            if saver != Some(on) {
+                // at start-up only act if it's on (don't restart picom for nothing)
+                if saver.is_some() || on {
+                    apply_saver(on, &cfg);
+                }
+                saver = Some(on);
+            }
+            let now = Local::now();
+            let secs = now.format("%S").to_string().parse::<u64>().unwrap_or(0);
+            let _ = wake.recv_timeout(Duration::from_secs(60 - secs.min(59)) + Duration::from_millis(50));
+            while wake.try_recv().is_ok() {}
+        }
+    });
+}
+
+/// Power saver: no compositor, the system's power-saver profile, a dimmer screen.
+fn apply_saver(on: bool, cfg: &Config) {
+    let ppd = !sys::output("sh", &["-c", "command -v powerprofilesctl"]).is_empty();
+    if on {
+        sys::spawn("pkill -x picom");
+        if ppd {
+            sys::spawn("powerprofilesctl set power-saver");
+        }
+        if sys::brightness().map(|b| b > 40).unwrap_or(false) {
+            sys::spawn("brightnessctl -q set 40%");
+        }
+        sys::spawn("notify-send -t 3000 -i battery 'Power saver on' 'Compositor off, screen dimmer, slower CPU'");
+    } else {
+        if cfg.i3.compositor {
+            sys::spawn("picom --config ~/.config/picom/picom.conf");
+        }
+        if ppd {
+            sys::spawn("powerprofilesctl set balanced");
+        }
+        sys::spawn("notify-send -t 3000 -i battery 'Power saver off' ''");
+    }
 }
 
 fn spawn_sys(tx: Sender<Msg>, every: u64) {
@@ -450,6 +558,8 @@ struct Bar {
     hits: Vec<Hit>,
     mon_x: i16,
     bar_y: i16,
+    /// With a bar per monitor: this bar's i3 output (only its workspaces are shown).
+    output: Option<String>,
 }
 
 /// What a module looks like.
@@ -785,7 +895,7 @@ impl Bar {
             }
             (Action::Caffeine, 1) => {
                 st.caffeine = !st.caffeine;
-                sys::set_caffeine(st.caffeine, self.cfg.lock.idle_minutes);
+                sys::set_caffeine(st.caffeine, &self.cfg);
                 return true;
             }
             (Action::Picker(p), 1) => {

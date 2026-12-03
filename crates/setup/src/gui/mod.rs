@@ -33,6 +33,7 @@ enum Page {
     Bar,
     Wallpaper,
     Lock,
+    Power,
     Keyboard,
     Fonts,
     Panels,
@@ -40,11 +41,12 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str, &str); 9] = [
+const PAGES: [(Page, &str, &str); 10] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
+    (Page::Power, "\u{f0594}", "Night & power"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
@@ -414,6 +416,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
                 Page::Bar => page_bar(&mut ui, app, area),
                 Page::Wallpaper => page_wallpaper(&mut ui, app, area, tx),
                 Page::Lock => page_lock(&mut ui, app, area),
+                Page::Power => page_power(&mut ui, app, area),
                 Page::Keyboard => page_keyboard(&mut ui, app, area),
                 Page::Fonts => page_fonts(&mut ui, app, area, tx),
                 Page::Panels => page_panels(&mut ui, app, area),
@@ -863,6 +866,36 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
     ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
 }
 
+fn page_power(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Night & power", "Night light, battery warnings, power saver — switch them now from quick settings (mod+o)");
+    let cy = row(ui, area, &mut y, "Night light on a schedule", "Warmer colours in the evening");
+    ui.toggle("nightsched", right(area), cy, &mut app.cfg.night.schedule);
+    if app.cfg.night.schedule {
+        let cy = row(ui, area, &mut y, "From / until", "24-hour, e.g. 20:00 and 07:00");
+        ui.text_input("nightto", R::new(right(area) - 80.0, cy - 15.0, 80.0, 30.0), &mut app.cfg.night.to, "07:00", false);
+        ui.text_input("nightfrom", R::new(right(area) - 172.0, cy - 15.0, 80.0, 30.0), &mut app.cfg.night.from, "20:00", false);
+    }
+    let cy = row(ui, area, &mut y, "Warmth", "Lower = warmer (6500 K is normal)");
+    let mut t = app.cfg.night.temperature as f64;
+    if ui.stepper("nighttemp", right(area), cy, &mut t, 2500.0, 6000.0, 250.0, &|v| format!("{v} K")) {
+        app.cfg.night.temperature = t as u32;
+    }
+    let cy = row(ui, area, &mut y, "Battery warnings", "At 20 %, 10 % and 5 % while unplugged");
+    ui.toggle("batwarn", right(area), cy, &mut app.cfg.power.battery_alerts);
+    let cy = row(ui, area, &mut y, "Automatic power saver", "Compositor off, dimmer screen, power-saver profile");
+    let mut at = if app.cfg.power.saver_auto { app.cfg.power.saver_at as f64 } else { 0.0 };
+    if ui.stepper("saverat", right(area), cy, &mut at, 0.0, 50.0, 5.0, &|v| if v == 0.0 { "never".to_string() } else { format!("below {v} %") }) {
+        app.cfg.power.saver_auto = at > 0.0;
+        if at > 0.0 {
+            app.cfg.power.saver_at = at as u8;
+        }
+    }
+    let cy = row(ui, area, &mut y, "Dim before locking", "The screen fades 10 s first; touch anything to cancel");
+    ui.toggle("dimlock", right(area), cy, &mut app.cfg.power.dim_before_lock);
+    let cy = row(ui, area, &mut y, "Clipboard history", "Remember copied text and images (mod+Shift+v)");
+    ui.toggle("cliphist", right(area), cy, &mut app.cfg.panels.clipboard);
+}
+
 fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Keyboard & apps", "");
     let vm = if app.hw.is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
@@ -877,6 +910,9 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+d", "apps"),
         ("mod+c", "clock & calendar"),
         ("mod+o", "quick settings"),
+        ("mod+Tab", "switch windows"),
+        ("mod+Shift+v", "clipboard history"),
+        ("mod+period", "emoji"),
         ("mod+Shift+n", "Wi-Fi"),
         ("mod+Shift+b", "Bluetooth"),
         ("mod+Shift+a", "audio"),

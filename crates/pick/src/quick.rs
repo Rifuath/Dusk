@@ -1,5 +1,6 @@
 //! Quick settings: a panel on the left edge with toggle tiles (Wi-Fi, Bluetooth, Do not
-//! disturb, keep awake, microphone, screenshot), volume and brightness sliders, what's
+//! disturb, keep awake, night light, power saver, microphone, screenshot), volume and
+//! brightness sliders, what's
 //! playing with ⏮ ⏯ ⏭, and Settings / Lock / Power.
 //!
 //! Keys are vim-style:
@@ -40,6 +41,9 @@ const G_AWAKE_OFF: &str = "\u{f06ca}";
 const G_MIC: &str = "\u{f036c}";
 const G_MIC_OFF: &str = "\u{f036d}";
 const G_SHOT: &str = "\u{f0100}";
+const G_NIGHT: &str = "\u{f0594}";
+const G_NIGHT_OFF: &str = "\u{f05a8}";
+const G_SAVER: &str = "\u{f032a}";
 const G_SUN: &str = "\u{f00e0}";
 const G_MUSIC: &str = "\u{f075a}";
 const G_PREV: &str = "\u{f04ae}";
@@ -58,6 +62,8 @@ enum Item {
     Awake,
     Mic,
     Shot,
+    Night,
+    Saver,
     Vol,
     Light,
     Prev,
@@ -82,6 +88,8 @@ struct State {
     bt: Option<(bool, Option<String>)>,
     dnd: bool,
     awake: bool,
+    night: bool,
+    saver: bool,
     mic: Option<(u8, bool)>,
     vol: Option<(u8, bool)>,
     light: Option<u8>,
@@ -95,6 +103,8 @@ impl State {
             bt: sys::bluetooth(),
             dnd: sys::dnd_file().exists(),
             awake: sys::caffeine_file().exists(),
+            night: dusk_core::gamma::night_wanted(&Config::load().night),
+            saver: dusk_core::gamma::saver_on(),
             mic: sys::mic(),
             vol: sys::volume().map(|(v, m)| (v.min(100), m)),
             light: sys::brightness(),
@@ -127,7 +137,7 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     let half = (inner - GAP) / 2.0;
     let mut rows = vec![];
     let mut y = PAD + HEAD + GAP;
-    for pair in [[Item::Wifi, Item::Bt], [Item::Dnd, Item::Awake], [Item::Mic, Item::Shot]] {
+    for pair in [[Item::Wifi, Item::Bt], [Item::Dnd, Item::Awake], [Item::Night, Item::Saver], [Item::Mic, Item::Shot]] {
         rows.push(vec![(pair[0], r(PAD, y, half, TILE_H)), (pair[1], r(PAD + half + GAP, y, half, TILE_H))]);
         y += TILE_H + GAP;
     }
@@ -384,11 +394,27 @@ fn activate(st: &mut State, it: Item) -> Option<After> {
         }
         Item::Awake => {
             st.awake = !st.awake;
-            sys::set_caffeine(st.awake, Config::load().lock.idle_minutes);
+            sys::set_caffeine(st.awake, &Config::load());
             sys::poke_bar();
         }
         Item::Mic => {
             toggle_mute(st, Item::Mic);
+        }
+        Item::Night => {
+            st.night = !st.night;
+            dusk_core::gamma::set_night(&Config::load().night, st.night);
+        }
+        Item::Saver => {
+            use dusk_core::gamma;
+            // turning off an automatic saver must stick until the charger goes in
+            let next = match (st.saver, gamma::saver_state().as_str()) {
+                (true, "auto") => "off",
+                (true, _) => "",
+                (false, _) => "on",
+            };
+            gamma::set_saver(next);
+            st.saver = !st.saver;
+            sys::poke_bar(); // the bar applies it (compositor, power profile, brightness)
         }
         Item::Vol | Item::Light => {
             toggle_mute(st, it);
@@ -573,6 +599,8 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         },
         Item::Dnd => (st.dnd, if st.dnd { G_DND } else { G_DND_OFF }, "Do not disturb", if st.dnd { "Only critical".into() } else { "Off".into() }),
         Item::Awake => (st.awake, if st.awake { G_AWAKE } else { G_AWAKE_OFF }, "Keep awake", if st.awake { "Screen stays on".into() } else { "Off".into() }),
+        Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
+        Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
         Item::Mic => match st.mic {
             None => (false, G_MIC_OFF, "Microphone", "None found".into()),
             Some((_, muted)) => (!muted, if muted { G_MIC_OFF } else { G_MIC }, "Microphone", if muted { "Muted".into() } else { "On".into() }),
@@ -656,6 +684,8 @@ mod tests {
             bt: None,
             dnd: false,
             awake: false,
+            night: false,
+            saver: false,
             mic: None,
             vol: Some((40, false)),
             light: light.then_some(50),
@@ -665,8 +695,8 @@ mod tests {
 
     #[test]
     fn rows_follow_what_exists() {
-        assert_eq!(layout(&st(false, false)).0.len(), 5); // 3 tile rows, volume, footer
-        assert_eq!(layout(&st(true, true)).0.len(), 7);
+        assert_eq!(layout(&st(false, false)).0.len(), 6); // 4 tile rows, volume, footer
+        assert_eq!(layout(&st(true, true)).0.len(), 8);
     }
 
     #[test]
@@ -682,10 +712,10 @@ mod tests {
     fn row_moves_keep_column_roughly() {
         let (rows, _) = layout(&st(true, true));
         let (mut row, mut col) = (0, 1);
-        move_row(&rows, &mut row, &mut col, 3); // tiles → volume slider
-        assert_eq!((row, col), (3, 0));
-        let (mut row, mut col) = (5, 2); // media next → footer power
-        move_row(&rows, &mut row, &mut col, 6);
-        assert_eq!((row, col), (6, 2));
+        move_row(&rows, &mut row, &mut col, 4); // tiles → volume slider
+        assert_eq!((row, col), (4, 0));
+        let (mut row, mut col) = (6, 2); // media next → footer power
+        move_row(&rows, &mut row, &mut col, 7);
+        assert_eq!((row, col), (7, 2));
     }
 }

@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.8.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.9.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -22,9 +22,10 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search), **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
-| `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent |
+| `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
+| `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: rounded panel, welcome, big clock, user/password pills |
 | `dusk-lock` | Lock screen: blurred wallpaper with a frosted centre panel — welcome, clock, user and password pills, now playing; checks your password through PAM |
@@ -75,6 +76,8 @@ reloads in place.
   rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, now-playing
   card, preview button.
+- **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
+  dimming before the lock, clipboard history on/off.
 - **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
@@ -95,7 +98,8 @@ reloads in place.
 
 `mod+o`, or the sliders button on the bar, opens a panel on the left edge of the screen:
 
-- **Tiles:** Wi-Fi, Bluetooth, Do not disturb, Keep awake, Microphone, Screenshot (area).
+- **Tiles:** Wi-Fi, Bluetooth, Do not disturb, Keep awake, Night light, Power saver, Microphone,
+  Screenshot (area).
 - **Sliders:** volume and brightness (brightness only when there's a backlight).
 - **Now playing** with ⏮ ⏯ ⏭, when something is playing.
 - **Settings, Lock, Power** buttons.
@@ -107,6 +111,38 @@ the full Wi-Fi / Bluetooth / audio picker, `g` / `G` jump to the top / bottom, a
 right-click a tile for its picker. The bar updates right away when you switch something.
 
 Older configs don't have the bar button yet: add **Quick settings** in Settings → Top bar.
+
+## Night light and power
+
+- **Night light** makes the screen warmer by changing the screen's colour ramps (no extra
+  program runs). Switch it from quick settings, or let it follow a schedule (Settings → Night &
+  power: from / until and how warm). Switching it by hand lasts until the schedule flips next.
+- **Battery warnings** at 20 %, 10 % and 5 % while unplugged (the last two are urgent).
+- **Power saver** turns the compositor off, dims the screen to 40 % and picks the power-saver
+  profile (if `power-profiles-daemon` is installed). It switches on by itself below 20 % (you
+  choose the level) and off again when you plug in; switch it by hand from quick settings.
+- **Dim before locking:** 10 s before the idle lock the screen fades out; touch anything and
+  it comes back without locking.
+
+## Launcher extras, clipboard, emoji, windows
+
+- **Calculator in the launcher:** type `12*7`, `(3+4)^2/7`, `sqrt(2)`, `15% of 80`, or a
+  conversion like `5 km to mi`, `100f in c`, `2 gib to mb`, `90 min to h`. The answer is the
+  first row; Enter copies it.
+- **Clipboard history** (`mod+Shift+v`): the last 50 things you copied, text and images, newest
+  first. Type to search, Enter copies it back, Delete forgets one. Stored only for you in
+  `~/.cache/dusk/clip`; copies that password managers mark as secret are never kept. Turn it off
+  in Settings → Night & power.
+- **Emoji** (`mod+period`): search by name, Enter copies it. Ones you use come first.
+- **Window switcher** (`mod+Tab`, and `Alt+Tab` when your mod key is Super): every window with
+  its icon and workspace, the one you were just in already selected. Hold Alt and press Tab to
+  move along, let go to switch.
+
+## More than one monitor
+
+Each monitor gets its own bar showing the workspaces that live on it (set
+`all_monitors = false` under `[bar]` for the primary one only). The wallpaper and lock screen
+already cover every monitor.
 
 ## Lock and login screens
 
@@ -133,6 +169,10 @@ user pill and a password pill.
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
 | `mod+o` | quick settings panel (left edge) |
+| `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
+| `mod+Shift+v` | clipboard history |
+| `mod+period` | emoji |
+| `mod+Shift+Tab` | toggle focus between tiled and floating windows |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
 | `mod+Shift+x` | lock the screen |
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
@@ -178,6 +218,7 @@ notifications = true
 notify_timeout = 6
 media_card = true
 osd = true              # volume / brightness popup
+clipboard = true        # clipboard history (dusk-clip)
 
 [gtk]
 icon_theme = "Papirus-Dark"
@@ -190,9 +231,22 @@ idle_minutes = 10
 show_wallpaper = true
 show_media = true     # now playing card on the lock screen
 
+[night]
+schedule = false     # night light by itself between from and until
+from = "20:00"
+to = "07:00"
+temperature = 4000   # kelvin; lower is warmer
+
+[power]
+battery_alerts = true
+saver_auto = true    # power saver by itself below saver_at % on battery
+saver_at = 20
+dim_before_lock = true
+
 [bar]
 height = 22
 position = "top"
+all_monitors = true  # a bar on every monitor
 left = ["logo", "quick", "launchers", "caffeine", "media"]
 center = ["workspaces", "mode", "cpu", "mem", "disk"]
 right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]
@@ -224,6 +278,8 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   When idle, `dusk-bar` uses about 15 MB of RAM and almost no CPU (it measured 0 CPU ticks
   over 20 s in testing).
 - **Pickers are short-lived processes.** They exit when you close them, so they cost nothing.
+  The clipboard recorder sleeps until X reports a new copy, and night light / battery checks ride
+  on the bar's once-a-minute wake-up.
   The volume/brightness popup is the same: it only exists for 1.5 s after a key press.
 - **The GIF wallpaper does all its work up front.** Every frame is scaled once at start-up and
   stored on the X server, so showing a frame is just a background swap. Frames are merged to
@@ -253,7 +309,8 @@ crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
 crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding)
-crates/osd     dusk-osd (volume / brightness popup)
+crates/osd     dusk-osd (volume / brightness popup, dim before lock)
+crates/clip    dusk-clip (clipboard history recorder)
 crates/setup   dusk (Settings GUI + installer)
 templates/     i3, kitty, picom, btop, xinitrc, greetd — rendered with your settings
 ```
@@ -265,6 +322,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.9.0 | Night light, battery warnings, power saver, dim before lock, launcher calculator, clipboard history, emoji picker, window switcher, a bar per monitor |
 | 0.8.0 | Quick settings panel on the left edge (tiles, sliders, now playing, vim keys) |
 | 0.7.0 | Volume / brightness popup (dusk-osd); btop instead of htop, in the dusk colours |
 | 0.6.0 | Frosted lock screen with now playing; login screen restyled to match |

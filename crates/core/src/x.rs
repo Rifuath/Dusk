@@ -73,6 +73,23 @@ impl Xc {
         m.map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).unwrap_or(full)
     }
 
+    /// Monitors with their RandR names (as i3 calls the outputs) and which one is primary.
+    pub fn monitors_named(&self) -> Vec<(String, Rect, bool)> {
+        let full = vec![(String::new(), Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h }, true)];
+        let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
+        let Ok(r) = c.reply() else { return full };
+        if r.monitors.is_empty() {
+            return full;
+        }
+        r.monitors
+            .iter()
+            .map(|m| {
+                let name = self.conn.get_atom_name(m.name).ok().and_then(|c| c.reply().ok()).map(|n| String::from_utf8_lossy(&n.name).to_string()).unwrap_or_default();
+                (name, Rect { x: m.x, y: m.y, w: m.width, h: m.height }, m.primary)
+            })
+            .collect()
+    }
+
     /// All monitors (falls back to the whole screen).
     pub fn monitors(&self) -> Vec<Rect> {
         let full = vec![Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h }];

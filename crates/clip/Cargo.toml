@@ -1,0 +1,10 @@
+[package]
+name = "dusk-clip"
+description = "Clipboard history recorder for the dusk desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+x11rb = { workspace = true, features = ["xfixes"] }

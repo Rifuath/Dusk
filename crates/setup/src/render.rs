@@ -41,8 +41,7 @@ pub fn lock_cmd(cfg: &Config) -> String {
 
 pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
     let (family, size) = cfg.font_parts();
-    let idle = cfg.lock.idle_minutes as u64 * 60;
-    let dpms = if idle == 0 { 0 } else { idle + 300 };
+    let (idle, cycle, dpms) = dusk_core::sys::idle_timers(cfg.lock.idle_minutes, cfg.power.dim_before_lock);
     let vm = if hw.is_virtualbox() { "exec --no-startup-id VBoxClient-all" } else { "" };
     let out = t
         .replace("{{mod}}", modkey(cfg, hw))
@@ -54,6 +53,8 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{border}}", &cfg.i3.border.to_string())
         .replace("{{idle_minutes}}", &cfg.lock.idle_minutes.to_string())
         .replace("{{idle_secs}}", &idle.to_string())
+        .replace("{{cycle_secs}}", &cycle.to_string())
+        .replace("{{dim_flag}}", if cfg.power.dim_before_lock && cfg.lock.idle_minutes > 0 { "-n 'dusk-osd dim' " } else { "" })
         .replace("{{dpms_secs}}", &dpms.to_string())
         .replace("{{lock_cmd}}", &lock_cmd(cfg))
         .replace("{{vm_lines}}", vm)
@@ -70,6 +71,9 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
                 "exec_always --no-startup-id pkill -x picom"
             },
         )
+        .replace("{{clip_line}}", if cfg.panels.clipboard { "exec_always --no-startup-id dusk-clip" } else { "exec_always --no-startup-id pkill -x dusk-clip" })
+        // Alt+Tab switches windows; with Super as mod, Super+Tab does too
+        .replace("{{alt_tab}}", if modkey(cfg, hw) == "Mod4" { "bindsym Mod1+Tab exec --no-startup-id dusk-pick windows\n" } else { "" })
         .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
     cfg.palette().render(&out)
 }

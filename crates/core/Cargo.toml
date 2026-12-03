@@ -13,5 +13,6 @@ pangocairo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+chrono.workspace = true
 libc = "0.2"
 resvg = { version = "0.45", default-features = false }

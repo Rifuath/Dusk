@@ -102,9 +102,25 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         spec,
     };
 
+    // the switcher must have its list before Alt can be let go
+    if kind == Kind::Windows {
+        ui.items = sources::load(kind, &ui.pal);
+        refilter(&mut ui);
+        ui.sel = if ui.shown.len() > 1 { 1 } else { 0 };
+    }
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, &format!("dusk {}", ui.spec.title))?;
     let keymap = Keymap::load(&xc)?;
+    // Alt+Tab style: letting go of Alt / Super switches. Already let go (a quick tap)? Switch now.
+    let mod_keys = if kind == Kind::Windows { held_mod_keys(&xc) } else { vec![] };
+    if kind == Kind::Windows && !mod_keys.is_empty() && !any_down(&xc, &mod_keys) {
+        if let Some(it) = ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) {
+            sources::activate(kind, &it, "");
+        }
+        xc.conn.destroy_window(win)?;
+        xc.conn.flush()?;
+        return Ok(());
+    }
     let (tx, rx) = channel::<Msg>();
     {
         let xc = xc.clone();
@@ -119,7 +135,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     }
 
     // Load fast data synchronously-ish on a thread so the window paints instantly.
-    load_async(&tx, kind, ui.pal.clone(), true);
+    if kind != Kind::Windows {
+        load_async(&tx, kind, ui.pal.clone(), true);
+    }
 
     let terminal = cfg.terminal.clone();
     draw(&xc, win, gc, &mut ui)?;
@@ -139,6 +157,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
                     break; // click outside closes
                 }
                 if !click(&mut ui, x, y, e.detail, &tx, &terminal) {
+                    break;
+                }
+            }
+            Msg::X(Event::KeyRelease(e)) if mod_keys.contains(&e.detail) => {
+                if !choose(&mut ui, &tx, &terminal) {
                     break;
                 }
             }
@@ -195,6 +218,18 @@ fn x11rb_time() -> u32 {
     0
 }
 
+/// Keycodes of the Alt (Mod1) and Super (Mod4) keys.
+fn held_mod_keys(xc: &Xc) -> Vec<u8> {
+    let Ok(Ok(m)) = xc.conn.get_modifier_mapping().map(|c| c.reply()) else { return vec![] };
+    let per = m.keycodes.len() / 8;
+    [3usize, 6].iter().flat_map(|&i| m.keycodes[i * per..(i + 1) * per].iter().copied()).filter(|&k| k != 0).collect()
+}
+
+fn any_down(xc: &Xc, keys: &[u8]) -> bool {
+    let Ok(Ok(km)) = xc.conn.query_keymap().map(|c| c.reply()) else { return true };
+    keys.iter().any(|&k| km.keys[k as usize / 8] & (1 << (k % 8)) != 0)
+}
+
 fn load_async(tx: &Sender<Msg>, kind: Kind, pal: Palette, with_refresh: bool) {
     let tx = tx.clone();
     std::thread::spawn(move || {
@@ -209,6 +244,8 @@ fn load_async(tx: &Sender<Msg>, kind: Kind, pal: Palette, with_refresh: bool) {
 }
 
 fn refilter(ui: &mut Ui) {
+    // the calculator row is rebuilt on every keystroke
+    ui.items.retain(|it| it.extra != "calc");
     let q = ui.query.trim();
     if !ui.spec.filterable || q.is_empty() {
         ui.shown = (0..ui.items.len()).collect();
@@ -224,6 +261,17 @@ fn refilter(ui: &mut Ui) {
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         ui.shown = scored.into_iter().map(|(_, i)| i).collect();
+    }
+    if ui.kind == Kind::Apps {
+        if let Some(a) = crate::calc::answer(&ui.query) {
+            let mut it = Item::new("\u{f00ec}", ui.pal.green, format!("= {a}"));
+            it.detail = "Enter copies it".into();
+            it.id = a;
+            it.extra = "calc".into();
+            ui.items.push(it);
+            ui.shown.insert(0, ui.items.len() - 1);
+            ui.sel = 0;
+        }
     }
     if ui.sel >= ui.shown.len() {
         ui.sel = 0;
@@ -315,6 +363,12 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
             refilter(ui);
         }
         Key::Char(' ') if !ui.spec.filterable && ui.toggle.is_some() => flip_toggle(ui, tx),
+        Key::Delete if ui.kind == Kind::Clip => {
+            if let Some(it) = ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) {
+                crate::extra::forget_clip(&it);
+                load_async(tx, ui.kind, ui.pal.clone(), false);
+            }
+        }
         Key::Char(c) if ui.spec.filterable && !ctrl => {
             ui.query.push(c);
             ui.sel = 0;
@@ -618,6 +672,9 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 Kind::Wifi | Kind::Bluetooth if ui.spec.filterable => "Enter: connect",
                 Kind::Bluetooth => "Enter: connect   Space: on/off",
                 Kind::Power => "Enter: choose   Esc: close",
+                Kind::Clip => "Enter: copy   Del: forget",
+                Kind::Emoji => "Enter: copy",
+                Kind::Windows => "Tab: next   let go of Alt: switch",
                 _ => "",
             };
             if !hint.is_empty() {

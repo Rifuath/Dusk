@@ -3,6 +3,7 @@
 //!   dusk-osd volume up|down|mute
 //!   dusk-osd mic mute
 //!   dusk-osd brightness up|down
+//!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
 //! Each call changes the value (wpctl / brightnessctl), then shows it: a rounded pill at the
 //! bottom centre with an icon, a bar and the percent. Holding a key doesn't stack popups —
@@ -64,6 +65,10 @@ impl State {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("dim") {
+        dim();
+        return;
+    }
     let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
     let Some(state) = change(what, how) else {
         eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down");
@@ -76,6 +81,43 @@ fn main() {
     if let Err(e) = show(state, &cfg) {
         eprintln!("dusk-osd: {e}");
     }
+}
+
+/// Fade the screen to 35 % over ~1.5 s, then wait. xss-lock kills us (SIGTERM) when you
+/// touch something or when the lock screen starts; either way the normal colours come back.
+fn dim() {
+    use dusk_core::gamma;
+    let cfg = Config::load();
+    // SAFETY: plain signal-mask setup before any other thread exists.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    let temp = gamma::current_temp(&cfg.night);
+    let wait = |ms: i64| -> bool {
+        let ts = libc::timespec { tv_sec: ms / 1000, tv_nsec: (ms % 1000) * 1_000_000 };
+        // SAFETY: waits for one of the blocked signals, at most `ms`.
+        unsafe { libc::sigtimedwait(&set, std::ptr::null_mut(), &ts) > 0 }
+    };
+    let mut killed = false;
+    for i in 1..=15 {
+        let _ = gamma::set(temp, 1.0 - 0.65 * i as f64 / 15.0);
+        if wait(100) {
+            killed = true;
+            break;
+        }
+    }
+    if !killed {
+        let mut sig = 0;
+        // SAFETY: blocks until one of the signals above arrives.
+        unsafe { libc::sigwait(&set, &mut sig) };
+    }
+    let _ = gamma::set(gamma::current_temp(&cfg.night), 1.0);
 }
 
 /// Apply the key press, then read back the value to show. None for bad arguments or when

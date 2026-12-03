@@ -21,6 +21,46 @@ pub struct Config {
     pub lock: LockConfig,
     pub panels: PanelsConfig,
     pub gtk: GtkConfig,
+    pub night: NightConfig,
+    pub power: PowerConfig,
+}
+
+/// Night light: warmer screen colours in the evening (screen gamma, no extra program).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightConfig {
+    /// Turn on by itself between `from` and `to`.
+    pub schedule: bool,
+    /// "HH:MM", 24-hour.
+    pub from: String,
+    pub to: String,
+    /// Colour temperature when on, in kelvin (6500 = neutral, 3400 = quite warm).
+    pub temperature: u32,
+}
+
+impl Default for NightConfig {
+    fn default() -> Self {
+        NightConfig { schedule: false, from: "20:00".into(), to: "07:00".into(), temperature: 4000 }
+    }
+}
+
+/// Laptop battery behaviour.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PowerConfig {
+    /// Warn at 20 %, 10 % and 5 % while on battery.
+    pub battery_alerts: bool,
+    /// Switch power saver on by itself at `saver_at` percent (on battery).
+    pub saver_auto: bool,
+    pub saver_at: u8,
+    /// Dim the screen for a few seconds before it locks (any key/mouse cancels).
+    pub dim_before_lock: bool,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        PowerConfig { battery_alerts: true, saver_auto: true, saver_at: 20, dim_before_lock: true }
+    }
 }
 
 /// Look of regular (GTK) apps like Thunar or Firefox dialogs.
@@ -60,11 +100,13 @@ pub struct PanelsConfig {
     pub media_card: bool,
     /// Show a volume / brightness popup when the media keys are pressed.
     pub osd: bool,
+    /// Remember what you copy (dusk-clip) for the clipboard history picker.
+    pub clipboard: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, clipboard: true }
     }
 }
 
@@ -117,6 +159,8 @@ pub struct BarConfig {
     /// Modules, left → right, in each section. Known modules:
     /// logo, launchers, caffeine, media, workspaces, windows, mode,
     /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, quick, power
+    /// A bar on every monitor (each shows its own workspaces); off = primary monitor only.
+    pub all_monitors: bool,
     pub left: Vec<String>,
     pub center: Vec<String>,
     pub right: Vec<String>,
@@ -163,6 +207,8 @@ impl Default for Config {
             lock: LockConfig::default(),
             panels: PanelsConfig::default(),
             gtk: GtkConfig::default(),
+            night: NightConfig::default(),
+            power: PowerConfig::default(),
         }
     }
 }
@@ -174,6 +220,7 @@ impl Default for BarConfig {
         BarConfig {
             height: 34,
             position: "top".into(),
+            all_monitors: true,
             left: v(&["logo", "quick", "launchers", "caffeine", "media"]),
             center: v(&["workspaces", "mode", "cpu", "mem", "disk"]),
             right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]),
