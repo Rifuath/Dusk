@@ -128,6 +128,7 @@ terminal = "kitty"
 modkey = "auto"      # auto | super | alt
 gaps = 6
 border = 2
+compositor = true    # picom for vsync, xrender backend, no shadows/blur
 
 [panels]
 weather_location = ""   # "" = from your IP
@@ -166,7 +167,9 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 ## Why it's low power
 
 - **No GPU rendering.** The bar and pickers draw with cairo on the CPU, and only when a value
-  changes. No compositor runs at all: windows and popups have square corners.
+  changes. picom runs only for vsync (no tearing) in its cheapest mode: CPU backend,
+  damage-only repaints, no shadows/fading/blur, and fullscreen apps bypass it. Turn it off in
+  Settings → Appearance for zero compositor cost.
 - **Wallpapers are decoded once, one frame at a time.** Only the frames that fit `max_fps` and
   `budget_mb` are kept, pre-scaled to the screen. Videos and huge GIFs can be turned into a
   light GIF in Settings → Wallpaper (“Make light GIF”, needs ffmpeg).

@@ -71,7 +71,10 @@ pub struct I3Config {
     pub modkey: String,
     pub gaps: u16,
     pub border: u16,
-    /// Round window corners (runs picom). Currently ignored: corners are always square.
+    /// Run picom (xrender, vsync) so windows don't tear.
+    pub compositor: bool,
+    /// Round application window corners (needs the compositor). Currently ignored: app
+    /// windows are always square. dusk's own popups are rounded either way.
     pub rounded: bool,
     pub radius: u16,
 }
@@ -89,7 +92,7 @@ pub struct LockConfig {
 
 impl Default for I3Config {
     fn default() -> Self {
-        I3Config { modkey: "auto".into(), gaps: 10, border: 2, rounded: false, radius: 8 }
+        I3Config { modkey: "auto".into(), gaps: 10, border: 2, compositor: true, rounded: false, radius: 8 }
     }
 }
 

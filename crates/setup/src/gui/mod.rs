@@ -581,6 +581,8 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("border", right(area), cy, &mut b, 0.0, 6.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.i3.border = b as u16;
     }
+    let cy = row(ui, area, &mut y, "Compositor (picom)", "Stops tearing (vsync). Cheapest mode: no blur or shadows");
+    ui.toggle("compositor", right(area), cy, &mut app.cfg.i3.compositor);
 }
 
 /// Miniature desktop drawn with the current settings.

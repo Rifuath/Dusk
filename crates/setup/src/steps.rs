@@ -139,8 +139,8 @@ impl<'a> Ctx<'a> {
             "kitty", "ttf-jetbrains-mono-nerd", "noto-fonts", "noto-fonts-emoji",
             // runtime for bar/pickers
             "networkmanager", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip",
-            // files, weather, notifications test tool
-            "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "htop",
+            // vsync compositor, files, weather, notifications test tool
+            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "htop",
             // libraries the binaries link against
             "cairo", "pango", "pam",
         ];

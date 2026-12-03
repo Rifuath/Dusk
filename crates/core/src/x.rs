@@ -7,6 +7,7 @@ use crate::Rgb;
 use cairo::{Context, Format, ImageSurface};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -130,6 +131,27 @@ impl Xc {
         Ok(())
     }
 
+    /// Cut the window to a rounded rectangle with the X SHAPE extension. Works without a
+    /// compositor (edges are hard, not anti-aliased); with picom running it rounds them too.
+    pub fn round_corners(&self, win: Window, w: u16, h: u16, r: u16) -> Res<()> {
+        if r == 0 {
+            return Ok(());
+        }
+        let r = r.min(w / 2).min(h / 2) as i32;
+        let mut rects = Vec::with_capacity(r as usize * 2 + 1);
+        for i in 0..r {
+            // horizontal inset for this scanline of the corner circle
+            let dy = r as f64 - i as f64 - 0.5;
+            let inset = (r as f64 - (r as f64 * r as f64 - dy * dy).max(0.0).sqrt()).round() as i32;
+            let width = (w as i32 - 2 * inset).max(0) as u16;
+            rects.push(Rectangle { x: inset as i16, y: i as i16, width, height: 1 });
+            rects.push(Rectangle { x: inset as i16, y: (h as i32 - 1 - i) as i16, width, height: 1 });
+        }
+        rects.push(Rectangle { x: 0, y: r as i16, width: w, height: (h as i32 - 2 * r).max(0) as u16 });
+        self.conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, win, 0, 0, &rects)?;
+        Ok(())
+    }
+
     /// Override-redirect popup at a fixed position; grabs keyboard + pointer like dmenu.
     pub fn popup(&self, r: Rect, title: &str) -> Res<(Window, Gcontext)> {
         let win = self.conn.generate_id()?;
@@ -156,6 +178,7 @@ impl Xc {
                 ),
         )?;
         self.set_title(win, title, "dusk-pick")?;
+        let _ = self.round_corners(win, r.w, r.h, 12);
         let gc = self.conn.generate_id()?;
         self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
         self.conn.map_window(win)?;
@@ -225,13 +248,13 @@ pub fn fill_rounded(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Rgb
     let _ = cr.fill();
 }
 
-/// Popup background: fill + 1px square border (windows are plain rectangles).
+/// Popup background: fill + 1px rounded border matching `round_corners(…, 12)`.
 pub fn panel_bg(cr: &Context, w: f64, h: f64, bg: Rgb, border: Rgb) {
     set(cr, bg);
     let _ = cr.paint();
     set(cr, border);
     cr.set_line_width(1.0);
-    cr.rectangle(0.5, 0.5, w - 1.0, h - 1.0);
+    rounded(cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
     let _ = cr.stroke();
 }
 

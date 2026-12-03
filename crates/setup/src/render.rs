@@ -52,12 +52,19 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{dpms_secs}}", &dpms.to_string())
         .replace("{{lock_cmd}}", &lock_cmd(cfg))
         .replace("{{vm_lines}}", vm)
-        .replace("{{radius}}", &cfg.i3.radius.to_string())
+        // Rounded application corners are off for now (they glitched); picom still runs for
+        // tear-free vsync. `i3.rounded` stays in the config so corners can come back later.
+        .replace("{{radius}}", "0")
         .replace("{{gsettings}}", &gsettings_cmd(cfg))
         .replace("{{gtk_env}}", &gtk_env(cfg))
-        // Rounded window corners (picom) are switched off for now: they caused redraw glitches.
-        // `i3.rounded` stays in the config so it can come back later.
-        .replace("{{picom_line}}", "exec_always --no-startup-id pkill -x picom")
+        .replace(
+            "{{picom_line}}",
+            if cfg.i3.compositor {
+                "exec_always --no-startup-id sh -c 'pkill -x picom; sleep 0.2; exec picom --config ~/.config/picom/picom.conf'"
+            } else {
+                "exec_always --no-startup-id pkill -x picom"
+            },
+        )
         .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
     cfg.palette().render(&out)
 }
