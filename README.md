@@ -3,6 +3,8 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
+**Version 0.6.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+
 ![desktop](docs/desktop.png)
 
 ![bar](docs/bar.png)
@@ -11,9 +13,9 @@ A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour them
 |---|---|
 | ![notifications](docs/notifications.png) | ![clock](docs/panels.png) |
 
-| Icon themes | |
+| Icon themes | Screenshot tool |
 |---|---|
-| ![icons](docs/icons.png) | |
+| ![icons](docs/icons.png) | ![screenshot tool](docs/screenshot.png) |
 
 | Dusk Settings | Lock screen |
 |---|---|
@@ -23,22 +25,23 @@ A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour them
 |---|---|
 | ![power + calendar](docs/power-calendar.png) | ![launcher](docs/launcher.png) |
 
-Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt.
+Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt. Regular GTK and Qt
+apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colours and accent.
 
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power, **screenshot** |
+| `dusk-pick` | Popups: **app launcher** (real app icons, type to search), **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
-| `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
+| `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: rounded panel, welcome, big clock, user/password pills |
 | `dusk-lock` | Lock screen: blurred wallpaper with a frosted centre panel — welcome, clock, user and password pills, now playing; checks your password through PAM |
 
 ## Install (fresh Arch)
 
 ```sh
-git clone https://github.com/YOUR_NAME/dusk && cd dusk
+git clone https://github.com/Rifuath/Dusk.git && cd Dusk
 ./bootstrap.sh
 ```
 
@@ -79,7 +82,8 @@ reloads in place.
 - **Top bar** also has position, height and clock format.
 - **Wallpaper:** pick a GIF/PNG/JPG (or drop one on the window), fill or fit, frame-rate cap, pause
   rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
-- **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, preview button.
+- **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, now-playing
+  card, preview button.
 - **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
@@ -95,6 +99,20 @@ reloads in place.
   xsettingsd.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
+
+## Lock and login screens
+
+Both use the same layout: one panel in the middle with **Welcome!**, a big clock, the date, a
+user pill and a password pill.
+
+- **dusk-lock** blurs the whole wallpaper and floats a frosted panel over it. Your `~/.face`
+  picture sits in the user pill, the password pill shows calm dots (blue while typing, yellow
+  while checking, red when wrong), and a **now playing** card shows the cover, player, song and
+  artist from Spotify, browsers, mpv… Starts on idle, before suspend, and with `mod+Shift+x`.
+  `dusk-lock --preview` shows it with any password unlocking.
+- **dusk-greet** draws the same panel on the text console with half-block edges and pill rows,
+  in the dusk palette. Tab switches field, ←/→ picks the session, F2 changes user, F11/F12 shut
+  down / reboot (press twice). Boot messages that land on the screen are cleaned up.
 
 ## Keys
 
@@ -218,7 +236,7 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 ```
 crates/core    theme (Mocha + darken), config, i3 IPC, X11/cairo/pango helpers, sysfs readers
 crates/bar     dusk-bar
-crates/pick    dusk-pick (list UI + sources + calendar)
+crates/pick    dusk-pick (list UI + sources + calendar + screenshot tool)
 crates/wall    dusk-wall
 crates/greet   dusk-greet (greetd IPC + console UI)
 crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
@@ -229,6 +247,19 @@ templates/     i3, kitty, picom, xinitrc, greetd — rendered with your settings
 
 To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
 No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/pam.rs`.
+
+## Changelog
+
+| Version | What changed |
+|---|---|
+| 0.6.0 | Frosted lock screen with now playing; login screen restyled to match |
+| 0.5.0 | Screenshot tool (screen, area, delays; saved, copied, announced) |
+| 0.4.2 | Launcher-style app picker with real icons and rounded corners |
+| 0.4.1 | Animated wallpaper shows under picom |
+| 0.4.0 | Pause/cancel downloads and conversions, delete icon themes and fonts, Fonts page |
+| 0.3.0 | GTK apps follow the dusk theme colours |
+| 0.2.1 | Rounded popups, picom on with vsync |
+| 0.2.0 | Dark GTK/Qt apps, app icons, light wallpapers (video → GIF), square app windows |
 
 ## License
 
