@@ -1,6 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
-//!   dusk-pick apps | wifi | bluetooth | audio | power | calendar  [--x N] [--y N] [--up]
+//!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot
+//!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
 //! resident, so pickers cost zero power when closed.
@@ -8,6 +9,7 @@
 mod calendar;
 mod list;
 mod panels;
+mod shot;
 mod sources;
 
 use dusk_core::x::{Rect, Res, Xc};
@@ -18,24 +20,27 @@ pub struct Args {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub up: bool,
+    /// screenshot: skip the panel and capture right away.
+    pub mode: Option<String>,
 }
 
 fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let kind = it.next()?;
-    let mut a = Args { kind, x: None, y: None, up: false };
+    let mut a = Args { kind, x: None, y: None, up: false, mode: None };
     while let Some(s) = it.next() {
         match s.as_str() {
             "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
             "--y" => a.y = it.next().and_then(|v| v.parse().ok()),
             "--up" => a.up = true,
+            "--mode" => a.mode = it.next(),
             _ => {}
         }
     }
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock> [--x N] [--y N] [--up]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot> [--x N] [--y N] [--up] [--mode screen|area|5|10]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -58,6 +63,7 @@ fn run(args: Args) -> Res<()> {
     match args.kind.as_str() {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
         "clock" => panels::run(xc, &cfg, &args),
+        "screenshot" | "shot" => shot::run(xc, &cfg, &args),
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "wifi" => list::run(xc, &cfg, &args, sources::Kind::Wifi),
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),

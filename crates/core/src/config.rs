@@ -112,7 +112,7 @@ pub struct BarConfig {
     pub position: String,
     /// Modules, left → right, in each section. Known modules:
     /// logo, launchers, caffeine, media, workspaces, windows, mode,
-    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, power
+    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, power
     pub left: Vec<String>,
     pub center: Vec<String>,
     pub right: Vec<String>,

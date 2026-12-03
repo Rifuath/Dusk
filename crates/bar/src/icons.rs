@@ -9,6 +9,7 @@ pub const BT: &str = "\u{f00af}";
 pub const BT_CONNECTED: &str = "\u{f00b1}";
 pub const BT_OFF: &str = "\u{f00b2}";
 pub const POWER: &str = "\u{f0425}";
+pub const CAMERA: &str = "\u{f0100}";
 
 pub fn wifi(signal: u8) -> &'static str {
     match signal {

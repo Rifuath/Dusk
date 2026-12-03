@@ -1,6 +1,6 @@
 [package]
 name = "dusk-pick"
-description = "Compact popup pickers for dusk: apps, wifi, bluetooth, audio, power, calendar"
+description = "Compact popup pickers for dusk: apps, wifi, bluetooth, audio, power, calendar, screenshot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

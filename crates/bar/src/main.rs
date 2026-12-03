@@ -556,6 +556,7 @@ impl Bar {
                 (l, Some(Action::Picker("wifi")))
             }
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
+            "screenshot" => (Look::Button { icon: icons::CAMERA.into(), bg: p.sky, fg: p.base }, Some(Action::Picker("screenshot"))),
             "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("power"))),
             _ => return None,
         })

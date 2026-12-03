@@ -29,7 +29,7 @@ Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt.
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power |
+| `dusk-pick` | Popups: **clock** (big clock, calendar, weather), apps, Wi-Fi, Bluetooth, audio, power, **screenshot** |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg) |
 | `dusk-greet` | Login screen for greetd, drawn on the text console |
@@ -108,15 +108,21 @@ reloads in place.
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
 | `mod+Shift+x` | lock the screen |
+| `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
+| `mod+Shift+s` / `Shift+Print` | screenshot of an area right away (Esc cancels, a click takes that monitor) |
+| `Ctrl+Print` | screenshot of the whole screen right away |
 | `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
 | `mod+1…0` | workspaces |
 | `mod+r` | resize mode |
 
+Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), copied to the
+clipboard as PNG, and announced with a notification. No extra programs are needed.
+
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi, Bluetooth,
-volume and power open their pickers, and CPU/RAM opens htop. The pink eye button keeps the
-screen awake. Scroll on volume or brightness to change them, right-click volume to mute, and
+volume and power open their pickers, and CPU/RAM opens htop. The coffee cup keeps the
+screen awake (green while on). An optional `screenshot` module adds a camera button. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
 ## Config
