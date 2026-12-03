@@ -140,7 +140,7 @@ impl<'a> Ctx<'a> {
             // runtime for bar/pickers
             "networkmanager", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip",
             // vsync compositor, files, weather, notifications test tool
-            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "htop",
+            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop",
             // libraries the binaries link against
             "cairo", "pango", "pam",
         ];

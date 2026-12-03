@@ -41,7 +41,7 @@ git clone https://github.com/Rifuath/Dusk.git && cd Dusk
 2. Installs packages with `pacman --needed`: i3, kitty, the JetBrainsMono Nerd Font,
    PipeWire, NetworkManager, greetd, and others.
 3. Copies the binaries to `/usr/local/bin`.
-4. Writes `~/.config/i3/config`, `~/.config/kitty/kitty.conf`, `~/.xinitrc` and
+4. Writes `~/.config/i3/config`, `~/.config/kitty/kitty.conf`, a btop theme, `~/.xinitrc` and
    `~/.config/dusk/config.toml`. Any existing file is backed up as `*.bak-<time>`.
 5. Enables NetworkManager, plus Bluetooth, TLP (laptops only) and vboxservice (VirtualBox only).
 6. On laptops with NVIDIA (Turing or newer), lets the GPU power off fully when idle (RTD3).
@@ -129,7 +129,7 @@ Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), co
 clipboard as PNG, and announced with a notification. No extra programs are needed.
 
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi, Bluetooth,
-volume and power open their pickers, and CPU/RAM opens htop. The coffee cup keeps the
+volume and power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
 screen awake (green while on). An optional `screenshot` module adds a camera button. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
@@ -232,7 +232,7 @@ crates/greet   dusk-greet (greetd IPC + console UI)
 crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding)
 crates/setup   dusk (Settings GUI + installer)
-templates/     i3, kitty, picom, xinitrc, greetd — rendered with your settings
+templates/     i3, kitty, picom, btop, xinitrc, greetd — rendered with your settings
 ```
 
 To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).

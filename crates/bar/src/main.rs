@@ -464,6 +464,13 @@ impl Bar {
         (pad, ph, (ph * 0.28).round())
     }
 
+    /// CPU/RAM click: btop in the terminal (htop if btop isn't installed).
+    fn monitor_cmd(&self) -> String {
+        let on_path = |b: &str| std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(b).is_file())).unwrap_or(false);
+        let tool = if on_path("btop") || !on_path("htop") { "btop" } else { "htop" };
+        format!("{} -e {tool}", self.cfg.terminal)
+    }
+
     fn look(&self, name: &str, st: &State) -> Option<(Look, Option<Action>)> {
         let p = &self.pal;
         let pill = |icon: &str, color: Rgb, text: String| Look::Pill { icon: icon.to_string(), color, text };
@@ -510,8 +517,8 @@ impl Bar {
                 }
                 (pill(icons::RESIZE, p.peach, st.mode.clone()), None)
             }
-            "cpu" => (pill(icons::CPU, p.pink, format!("{}%", st.cpu)), Some(Action::Run(format!("{} -e htop", self.cfg.terminal)))),
-            "mem" => (pill(icons::MEM, p.green, st.mem.clone()), Some(Action::Run(format!("{} -e htop", self.cfg.terminal)))),
+            "cpu" => (pill(icons::CPU, p.pink, format!("{}%", st.cpu)), Some(Action::Run(self.monitor_cmd()))),
+            "mem" => (pill(icons::MEM, p.green, st.mem.clone()), Some(Action::Run(self.monitor_cmd()))),
             "disk" => (pill(icons::DISK, p.peach, st.disk.clone()), Some(Action::Run("thunar".into()))),
             "theme" => (Look::Button { icon: icons::PALETTE.into(), bg: p.mauve, fg: p.base }, Some(Action::Run("dusk".into()))),
             "volume" => {

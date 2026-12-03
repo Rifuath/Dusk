@@ -9,6 +9,7 @@ pub const T_I3: &str = include_str!("../../../templates/i3.conf");
 pub const T_KITTY: &str = include_str!("../../../templates/kitty.conf");
 pub const T_XINITRC: &str = include_str!("../../../templates/xinitrc");
 pub const T_PICOM: &str = include_str!("../../../templates/picom.conf");
+pub const T_BTOP: &str = include_str!("../../../templates/btop.theme");
 pub const T_GREETD: &str = include_str!("../../../templates/greetd.toml");
 pub const T_GTK_CSS: &str = include_str!("../../../templates/gtk.css");
 
@@ -80,6 +81,7 @@ pub fn user_files(cfg: &Config, hw: &Hw) -> Vec<(PathBuf, String)> {
         (c.join("i3/config"), render(T_I3, cfg, hw)),
         (c.join("kitty/kitty.conf"), render(T_KITTY, cfg, hw)),
         (c.join("picom/picom.conf"), render(T_PICOM, cfg, hw)),
+        (c.join("btop/themes/dusk.theme"), render(T_BTOP, cfg, hw)),
         (home().join(".xinitrc"), render(T_XINITRC, cfg, hw)),
     ]
 }
@@ -114,6 +116,10 @@ pub fn write_user(cfg: &Config, hw: &Hw, dry_run: bool) -> std::io::Result<Vec<S
     if !dry_run {
         cfg.save()?;
         log.extend(write_gtk(cfg)?);
+        // btop rewrites its own btop.conf: only point it at the dusk theme, keep the rest.
+        if set_flat(&config_dir().join("btop/btop.conf"), "color_theme", "\"dusk\"")? {
+            log.push("btop: color_theme = dusk".into());
+        }
     }
     log.push(format!("write {}", Config::path().display()));
     Ok(log)
@@ -159,6 +165,41 @@ fn splice_css(old: &str, block: Option<&str>) -> String {
         }
         None => rest.trim_start_matches('\n').to_string(),
     }
+}
+
+/// Set `key = value` in a flat `key = value` file (btop.conf), keeping every other line.
+/// Returns whether the file changed.
+pub fn set_flat(path: &std::path::Path, key: &str, value: &str) -> std::io::Result<bool> {
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let new = splice_flat(&old, key, value);
+    if new == old {
+        return Ok(false);
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, new)?;
+    Ok(true)
+}
+
+fn splice_flat(old: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let mut found = false;
+    let mut out: Vec<String> = old
+        .lines()
+        .map(|l| {
+            if l.split('=').next().map(|k| k.trim() == key).unwrap_or(false) {
+                found = true;
+                line.clone()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(line);
+    }
+    out.join("\n") + "\n"
 }
 
 /// Set `key=value` in an ini file's `[section]`, keeping every other line.
@@ -320,6 +361,20 @@ pub fn reload_session(cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn btop_flat_config() {
+        assert_eq!(splice_flat("", "color_theme", "\"dusk\""), "color_theme = \"dusk\"\n");
+        let old = "#c\ncolor_theme = \"Default\"\ntheme_background = True\n";
+        assert_eq!(splice_flat(old, "color_theme", "\"dusk\""), "#c\ncolor_theme = \"dusk\"\ntheme_background = True\n");
+    }
+
+    #[test]
+    fn btop_theme_fully_rendered() {
+        let t = Config::default().palette().render(T_BTOP);
+        assert!(!t.contains("{{"), "unrendered token in btop theme");
+        assert!(t.contains(MARK));
+    }
     #[test]
     fn templates_fully_rendered() {
         let hw = Hw::empty();
