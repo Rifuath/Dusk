@@ -87,12 +87,11 @@ fn main() {
     }
 }
 
-fn caffeine_file() -> std::path::PathBuf {
-    sys::cache_dir().join("caffeine")
-}
-
 fn run() -> Res<()> {
     sys::replace_previous_instance("dusk-bar");
+    // SIGUSR1 = "something changed, refresh now" (sent by the quick settings panel). Block it
+    // before any thread starts so only the waiting thread below receives it.
+    let usr1 = block_usr1();
     let cfg = Config::load();
     let pal = cfg.palette();
     let xc = Arc::new(Xc::connect()?);
@@ -150,6 +149,16 @@ fn run() -> Res<()> {
     if uses("cpu") || uses("mem") || uses("disk") {
         spawn_sys(tx.clone(), cfg.bar.sys_interval.max(1));
     }
+    {
+        let poke = poke_tx.clone();
+        std::thread::spawn(move || loop {
+            let mut sig = 0;
+            // SAFETY: waits on the signal set blocked in block_usr1().
+            if unsafe { libc::sigwait(&usr1, &mut sig) } != 0 || poke.send(()).is_err() {
+                break;
+            }
+        });
+    }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2));
     if uses("volume") {
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
@@ -159,7 +168,7 @@ fn run() -> Res<()> {
     }
 
     let (fam, size) = cfg.font_parts();
-    let mut st = State { caffeine: caffeine_file().exists(), ..Default::default() };
+    let mut st = State { caffeine: sys::caffeine_file().exists(), ..Default::default() };
     let mut bar = Bar {
         xc: xc.clone(),
         win,
@@ -218,7 +227,11 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
             }
             changed
         }
-        Msg::Slow(w, b, bt, l) => replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l),
+        Msg::Slow(w, b, bt, l) => {
+            // keep-awake can be switched from the quick settings panel too
+            let cafe = sys::caffeine_file().exists();
+            replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe)
+        }
         Msg::Volume(v) => replace(&mut st.vol, v),
         Msg::Media(m) => replace(&mut st.media, m),
     })
@@ -564,6 +577,7 @@ impl Bar {
             }
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
             "screenshot" => (Look::Button { icon: icons::CAMERA.into(), bg: p.sky, fg: p.base }, Some(Action::Picker("screenshot"))),
+            "quick" => (Look::Button { icon: icons::QUICK.into(), bg: p.lavender, fg: p.base }, Some(Action::Picker("quick"))),
             "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("power"))),
             _ => return None,
         })
@@ -771,7 +785,7 @@ impl Bar {
             }
             (Action::Caffeine, 1) => {
                 st.caffeine = !st.caffeine;
-                set_caffeine(st.caffeine, &self.cfg);
+                sys::set_caffeine(st.caffeine, self.cfg.lock.idle_minutes);
                 return true;
             }
             (Action::Picker(p), 1) => {
@@ -792,22 +806,6 @@ impl Bar {
     }
 }
 
-/// Keep the screen awake: no screensaver → no auto-lock, no DPMS blanking.
-fn set_caffeine(on: bool, cfg: &Config) {
-    let f = caffeine_file();
-    if on {
-        let _ = std::fs::create_dir_all(sys::cache_dir());
-        let _ = std::fs::write(&f, "");
-        sys::spawn("xset s off -dpms");
-        sys::spawn("notify-send -t 2500 'Caffeine on' 'The screen will stay awake'");
-    } else {
-        let _ = std::fs::remove_file(&f);
-        let idle = cfg.lock.idle_minutes as u64 * 60;
-        let dpms = if idle == 0 { 0 } else { idle + 300 };
-        sys::spawn(&format!("xset s {idle} {idle} +dpms dpms {dpms} {dpms} {dpms}"));
-        sys::spawn("notify-send -t 2500 'Caffeine off' 'Normal screen timeout'");
-    }
-}
 
 fn i3_cmd(c: &str) {
     if let Ok(mut i) = I3::connect() {
@@ -820,5 +818,17 @@ fn truncate(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         format!("{}…", s.chars().take(n - 1).collect::<String>())
+    }
+}
+
+/// Block SIGUSR1 for this thread and every thread started after it; returns the set to sigwait on.
+fn block_usr1() -> libc::sigset_t {
+    // SAFETY: plain signal-mask setup on a zeroed sigset_t, before other threads exist.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGUSR1);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
     }
 }

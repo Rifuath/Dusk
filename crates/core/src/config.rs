@@ -116,7 +116,7 @@ pub struct BarConfig {
     pub position: String,
     /// Modules, left → right, in each section. Known modules:
     /// logo, launchers, caffeine, media, workspaces, windows, mode,
-    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, power
+    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, quick, power
     pub left: Vec<String>,
     pub center: Vec<String>,
     pub right: Vec<String>,
@@ -174,7 +174,7 @@ impl Default for BarConfig {
         BarConfig {
             height: 34,
             position: "top".into(),
-            left: v(&["logo", "launchers", "caffeine", "media"]),
+            left: v(&["logo", "quick", "launchers", "caffeine", "media"]),
             center: v(&["workspaces", "mode", "cpu", "mem", "disk"]),
             right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]),
             launchers: vec![

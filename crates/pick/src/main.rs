@@ -1,6 +1,6 @@
 //! dusk-pick — small popup pickers.
 //!
-//!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot
+//!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -9,6 +9,7 @@
 mod calendar;
 mod list;
 mod panels;
+mod quick;
 mod shot;
 mod sources;
 
@@ -40,7 +41,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot> [--x N] [--y N] [--up] [--mode screen|area|5|10]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick> [--x N] [--y N] [--up] [--mode screen|area|5|10]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -64,6 +65,7 @@ fn run(args: Args) -> Res<()> {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
         "clock" => panels::run(xc, &cfg, &args),
         "screenshot" | "shot" => shot::run(xc, &cfg, &args),
+        "quick" | "qs" | "control" => quick::run(xc, &cfg, &args),
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "wifi" => list::run(xc, &cfg, &args, sources::Kind::Wifi),
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),

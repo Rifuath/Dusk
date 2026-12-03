@@ -167,7 +167,7 @@ fn escape(s: &str) -> String {
 }
 
 fn dnd() -> bool {
-    sys::cache_dir().join("dnd").exists()
+    sys::dnd_file().exists()
 }
 
 enum Kind {

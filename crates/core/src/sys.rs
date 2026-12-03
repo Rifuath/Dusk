@@ -246,6 +246,48 @@ pub fn cache_dir() -> std::path::PathBuf {
     std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| crate::config::home().join(".cache")).join("dusk")
 }
 
+// ---------------------------------------------------------------- shared toggles
+// Used by the bar and the quick settings panel, so both agree on the state.
+
+pub fn caffeine_file() -> std::path::PathBuf {
+    cache_dir().join("caffeine")
+}
+
+/// Keep the screen awake: no screensaver → no auto-lock, no DPMS blanking.
+pub fn set_caffeine(on: bool, idle_minutes: u32) {
+    let f = caffeine_file();
+    if on {
+        let _ = fs::create_dir_all(cache_dir());
+        let _ = fs::write(&f, "");
+        spawn("xset s off -dpms");
+        spawn("notify-send -t 2500 'Caffeine on' 'The screen will stay awake'");
+    } else {
+        let _ = fs::remove_file(&f);
+        let idle = idle_minutes as u64 * 60;
+        let dpms = if idle == 0 { 0 } else { idle + 300 };
+        spawn(&format!("xset s {idle} {idle} +dpms dpms {dpms} {dpms} {dpms}"));
+        spawn("notify-send -t 2500 'Caffeine off' 'Normal screen timeout'");
+    }
+}
+
+/// Do-not-disturb flag file (dusk-notify only shows critical notifications while it exists).
+pub fn dnd_file() -> std::path::PathBuf {
+    cache_dir().join("dnd")
+}
+
+/// Default microphone: (percent, muted).
+pub fn mic() -> Option<(u8, bool)> {
+    let s = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]);
+    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
+    Some(((v * 100.0).round().min(255.0) as u8, s.contains("MUTED")))
+}
+
+/// Ask dusk-bar to re-read Wi-Fi, Bluetooth, brightness and keep-awake right now
+/// (it handles SIGUSR1) instead of at its next slow tick.
+pub fn poke_bar() {
+    let _ = Command::new("pkill").args(["-USR1", "-x", "dusk-bar"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,3 +297,4 @@ mod tests {
         assert_eq!(nmcli_fields("::"), vec!["", "", ""]);
     }
 }
+

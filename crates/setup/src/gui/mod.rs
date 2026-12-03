@@ -52,7 +52,7 @@ const PAGES: [(Page, &str, &str); 9] = [
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 19] = [
+const MODULES: [(&str, &str); 20] = [
     ("logo", "Logo (app launcher)"),
     ("launchers", "Launcher icons"),
     ("caffeine", "Keep awake button"),
@@ -71,6 +71,7 @@ const MODULES: [(&str, &str); 19] = [
     ("wifi", "Wi-Fi / network"),
     ("clock", "Clock"),
     ("screenshot", "Screenshot button"),
+    ("quick", "Quick settings"),
     ("power", "Power button"),
 ];
 
@@ -875,6 +876,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Enter", "terminal"),
         ("mod+d", "apps"),
         ("mod+c", "clock & calendar"),
+        ("mod+o", "quick settings"),
         ("mod+Shift+n", "Wi-Fi"),
         ("mod+Shift+b", "Bluetooth"),
         ("mod+Shift+a", "audio"),

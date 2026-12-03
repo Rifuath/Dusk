@@ -10,3 +10,4 @@ dusk-core.workspace = true
 cairo-rs.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
+libc = "0.2"

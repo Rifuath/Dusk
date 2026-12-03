@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.7.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.8.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **app launcher** (real app icons, type to search), **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search), **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
@@ -91,6 +91,23 @@ reloads in place.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
 
+## Quick settings
+
+`mod+o`, or the sliders button on the bar, opens a panel on the left edge of the screen:
+
+- **Tiles:** Wi-Fi, Bluetooth, Do not disturb, Keep awake, Microphone, Screenshot (area).
+- **Sliders:** volume and brightness (brightness only when there's a backlight).
+- **Now playing** with ⏮ ⏯ ⏭, when something is playing.
+- **Settings, Lock, Power** buttons.
+
+It's driven with vim keys: `h` `j` `k` `l` move (arrows work too), and on a slider `h` / `l`
+change it by 5 and `H` / `L` by 1. `Enter` or `Space` toggles or presses, `m` mutes, `o` opens
+the full Wi-Fi / Bluetooth / audio picker, `g` / `G` jump to the top / bottom, and `q` or
+`Esc` closes it. With the mouse you can click tiles, drag or scroll the sliders, and
+right-click a tile for its picker. The bar updates right away when you switch something.
+
+Older configs don't have the bar button yet: add **Quick settings** in Settings → Top bar.
+
 ## Lock and login screens
 
 Both use the same layout: one panel in the middle with **Welcome!**, a big clock, the date, a
@@ -115,6 +132,7 @@ user pill and a password pill.
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
+| `mod+o` | quick settings panel (left edge) |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
 | `mod+Shift+x` | lock the screen |
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
@@ -175,7 +193,7 @@ show_media = true     # now playing card on the lock screen
 [bar]
 height = 22
 position = "top"
-left = ["logo", "launchers", "caffeine", "media"]
+left = ["logo", "quick", "launchers", "caffeine", "media"]
 center = ["workspaces", "mode", "cpu", "mem", "disk"]
 right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]
 launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]
@@ -247,6 +265,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.8.0 | Quick settings panel on the left edge (tiles, sliders, now playing, vim keys) |
 | 0.7.0 | Volume / brightness popup (dusk-osd); btop instead of htop, in the dusk colours |
 | 0.6.0 | Frosted lock screen with now playing; login screen restyled to match |
 | 0.5.0 | Screenshot tool (screen, area, delays; saved, copied, announced) |
