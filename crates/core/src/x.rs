@@ -194,19 +194,28 @@ impl Xc {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = self
-            .conn
-            .grab_pointer(
-                true,
-                win,
-                EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-                x11rb::NONE,
-                x11rb::NONE,
-                x11rb::CURRENT_TIME,
-            )?
-            .reply();
+        // The pointer grab is what lets a click outside close the popup. When we're launched
+        // from a bar click, the bar still holds the implicit grab until the button is released,
+        // so the first attempts fail with AlreadyGrabbed — keep retrying (up to ~2 s).
+        for _ in 0..200 {
+            let p = self
+                .conn
+                .grab_pointer(
+                    true,
+                    win,
+                    EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    x11rb::CURRENT_TIME,
+                )?
+                .reply();
+            if matches!(p, Ok(ref r) if r.status == GrabStatus::SUCCESS) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         Ok((win, gc))
     }
 }
