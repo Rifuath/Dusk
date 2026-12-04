@@ -413,6 +413,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.18.0 | Volume goes up to 200 %: it stops once at 100 % with a warning (press again to go louder), and shows the boost in peach; every volume change plays a short beep at the new level (`panels.volume_sound`) |
 | 0.17.2 | Hotspot works while you stay on Wi-Fi and shares that connection: it now runs with hostapd (Intel cards refused it through NetworkManager); the one-time password installs a small root helper; turning Wi-Fi off stops the hotspot |
 | 0.17.1 | Hotspot asks for your sudo password only once (it then installs a sudoers rule for just that command), and says when too many wrong tries have locked sudo; the number pad types digits in password and text fields; quick settings shows the keys for the focused tile along the bottom |
 | 0.17.0 | Quick settings details pages for Wi-Fi, Bluetooth and the new Hotspot tile: join networks, share the connected Wi-Fi as a QR code, pair devices, and a portable hotspot that shares your Wi-Fi (editable name and password, QR code to join); all with vim keys; Screenshot moves to the bottom row |
