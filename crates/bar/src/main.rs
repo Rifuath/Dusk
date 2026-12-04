@@ -626,8 +626,9 @@ enum Look {
     Plain(Vec<(String, Rgb, Action)>),
     /// Full-height block at the bar's edge (calm: a rounded pill).
     Logo,
-    /// A plain glyph (calm utility buttons); a soft background under the pointer.
-    Icon { icon: String, fg: Rgb },
+    /// A plain glyph (calm utility buttons); a soft background under the pointer. `on`: a
+    /// switched-on toggle (keep awake), shown by a soft cell and an accent glyph.
+    Icon { icon: String, fg: Rgb, on: bool },
     /// Calm status pill: (glyph, colour, text after it, what clicking it does).
     Status(Vec<(String, Rgb, String, Action)>),
     /// Calm clock: a dim date, then the time in bold.
@@ -699,6 +700,15 @@ impl Bar {
         out
     }
 
+    /// A module's looks: one, except calm launchers, which are separate icons (each with its own
+    /// hover, quiet like the utility buttons next to them).
+    fn looks(&self, name: &str, st: &State) -> Vec<(Look, Option<Action>)> {
+        if name == "launchers" && self.calm() {
+            return self.cfg.bar.launchers.iter().map(|[ic, cmd]| (Look::Icon { icon: ic.clone(), fg: self.pal.overlay1, on: false }, Some(Action::Run(cmd.clone())))).collect();
+        }
+        self.look(name, st).into_iter().collect()
+    }
+
     fn look(&self, name: &str, st: &State) -> Option<(Look, Option<Action>)> {
         let p = &self.pal;
         let calm = self.calm();
@@ -706,9 +716,10 @@ impl Bar {
         // calm: every icon the same quiet colour unless its state says otherwise
         let tint = |rainbow: Rgb, state: Option<Rgb>| state.unwrap_or(if calm { p.subtext0 } else { rainbow });
         // calm utility buttons: a plain glyph
-        let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: p.overlay2 } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
+        let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: p.overlay1, on: false } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
         Some(match name {
             "logo" => (Look::Logo, Some(Action::Picker("apps"))),
+            "launchers" if calm => return None, // see `looks`
             "launchers" => {
                 let items = self
                     .cfg
@@ -726,8 +737,9 @@ impl Bar {
             "caffeine" => {
                 // off is the normal state: keep it quiet; on is a clear green cup
                 let l = match (st.caffeine, calm) {
-                    (true, _) => Look::Button { icon: icons::COFFEE.into(), bg: p.green, fg: p.base },
-                    (false, true) => Look::Icon { icon: icons::COFFEE_OFF.into(), fg: p.overlay1 },
+                    (true, true) => Look::Icon { icon: icons::COFFEE.into(), fg: p.accent, on: true },
+                    (true, false) => Look::Button { icon: icons::COFFEE.into(), bg: p.green, fg: p.base },
+                    (false, true) => Look::Icon { icon: icons::COFFEE_OFF.into(), fg: p.overlay1, on: false },
                     (false, false) => Look::Button { icon: icons::COFFEE_OFF.into(), bg: p.surface0, fg: p.overlay2 },
                 };
                 (l, Some(Action::Caffeine))
@@ -906,11 +918,11 @@ impl Bar {
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
             }
-            Look::Icon { icon, fg } => {
-                if hot {
-                    fill_rounded(cr, x, pad, w, ph, r, p.surface0);
+            Look::Icon { icon, fg, on } => {
+                if hot || *on {
+                    fill_rounded(cr, x, pad, w, ph, r, if hot && *on { p.surface1 } else { p.surface0 });
                 }
-                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, if hot { p.text } else { *fg });
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, if *on { *fg } else if hot { p.text } else { *fg });
             }
             Look::Status(items) => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
@@ -1047,7 +1059,7 @@ impl Bar {
             let calm = self.calm();
             let mut placed = false;
             let (left, center, right) = (self.modules(&self.cfg.bar.left, &mut placed), self.modules(&self.cfg.bar.center, &mut placed), self.modules(&self.cfg.bar.right, &mut placed));
-            let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().filter_map(|n| self.look(n, st)).collect() };
+            let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().flat_map(|n| self.looks(n, st)).collect() };
             // calm: plain icons side by side form one tight group; everything else gets GAP
             let gap = |a: &Look, b: &Look| {
                 let plain = |l: &Look| matches!(l, Look::Icon { .. } | Look::Plain(_));
