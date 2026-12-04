@@ -261,9 +261,14 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
   `Documents`, `Archives`, `Apps` (apk, AppImage…) or `Other`, by their type. A name that's
   taken gets " (1)". Change the folder in Settings.
 - **Sending**: the › on the LocalSend tile (or `dusk-pick send`) opens a popup with the devices
-  nearby. Choose files (a small file chooser: `j k` move, `l` open, Space picks, Tab done) or the
-  text on your clipboard (`c`), then pick a device. In Thunar, right-click files →
-  **Send with LocalSend**. The other side accepts, and a notification follows the transfer.
+  nearby. Send **files** (`f`: a small file chooser, `j k` move, `l` open, Space picks, Tab
+  done), the text on your **clipboard** (`c`), or **type a message** (`i`, then ⏎ sends it to
+  the selected device, Esc stops typing). Pick a device with `j k` / `g G` and ⏎ (or click
+  it). In Thunar, right-click files → **Send with LocalSend**. The other side accepts, and a
+  notification follows the transfer.
+- **Favourites**: `s` (or the ☆ on a row) stars a device. Favourites stay at the top and show
+  even before they're seen on the network (dimmed, "not seen yet"); kept in
+  `~/.config/dusk/localsend-favourites.json`.
 - `dusk install` opens port 53317 (TCP and UDP) when ufw or firewalld is installed. Nothing
   listens there while receiving is off.
 

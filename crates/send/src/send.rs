@@ -17,6 +17,10 @@ const ICON: &str = "document-send";
 fn post(url: &str, body: Option<&[u8]>, file: Option<&PathBuf>, timeout: u32) -> Res<(u16, String)> {
     let mut c = Command::new("curl");
     c.args(["-sk", "-X", "POST", "--max-time", &timeout.to_string(), "--connect-timeout", "5", "-w", "\n%{http_code}"]);
+    // show who we are: the receiver checks our certificate against the fingerprint we sent
+    if let Some((cert, key)) = crate::tls::files() {
+        c.arg("--cert").arg(cert).arg("--key").arg(key);
+    }
     match (body, file) {
         (_, Some(f)) => {
             c.args(["-H", "Content-Type: application/octet-stream", "--data-binary"]).arg(format!("@{}", f.display()));

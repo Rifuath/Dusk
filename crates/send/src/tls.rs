@@ -42,6 +42,13 @@ pub fn fingerprint_of(der: &[u8]) -> String {
 }
 
 /// Just the fingerprint (for announcing from the send popup).
+/// Our certificate and key files (made the first time). Newer LocalSend apps want the
+/// sender to show its certificate (mutual TLS) and check it matches the fingerprint it gave.
+pub fn files() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    pems().ok()?;
+    Some((dir().join("cert.pem"), dir().join("key.pem")))
+}
+
 pub fn fingerprint() -> String {
     pems().ok().and_then(|(c, _)| rustls_pemfile::certs(&mut c.as_bytes()).next()?.ok()).map(|d| fingerprint_of(&d)).unwrap_or_else(|| crate::proto::random_hex(32).to_uppercase())
 }
