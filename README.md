@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.12.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.13.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -130,9 +130,12 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   conversion like `5 km to mi`, `100f in c`, `2 gib to mb`, `90 min to h`. The answer is the
   first row; Enter copies it.
 - **Clipboard history** (`mod+Shift+v`): the last 50 things you copied, text and images, newest
-  first. Type to search, Enter copies it back, Delete forgets one. Stored only for you in
-  `~/.cache/dusk/clip`; copies that password managers mark as secret are never kept. Turn it off
-  in Settings → Night & power.
+  first, as cards (with a thumbnail for images and how long ago you copied it), and the
+  highlighted one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G`
+  first and last; Enter or Space copies it back. `x`, `dd` or Delete forgets one. `/` searches
+  (every word must match; "image" finds pictures); Enter keeps the results, Esc clears. `q` or
+  Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
+  secret are never kept. Turn it off in Settings → Night & power.
 - **Emoji** (`mod+period`): a grid of big emoji with category tabs, the ones you use most in
   "Frequently used" at the top. `h j k l` move, `Tab` / `Shift+Tab` jump between categories,
   `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and last; Enter or Space copies it. `/`
@@ -337,6 +340,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.13.0 | New clipboard history picker (cards, thumbnails, full preview, vim keys, `/` search, `x` / `dd` to forget) |
 | 0.12.0 | New emoji picker (grid, category tabs, vim keys, `/` search); shortcuts popup scrolls with vim keys and searches with `/` |
 | 0.11.0 | Keyboard shortcuts popup (mod+slash, read from the running i3 config); Dusk Settings shows in the window switcher |
 | 0.10.1 | Quick settings panel opens on the right edge |

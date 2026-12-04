@@ -10,9 +10,10 @@
 mod calc;
 mod calendar;
 mod color;
+mod clip;
+mod clipdata;
 mod emoji;
 mod emojidata;
-mod extra;
 mod keyparse;
 mod keys;
 mod list;
@@ -82,7 +83,7 @@ fn run(args: Args) -> Res<()> {
         "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
         "power" => list::run(xc, &cfg, &args, sources::Kind::Power),
         "emoji" => emoji::run(xc, &cfg),
-        "clip" | "clipboard" => list::run(xc, &cfg, &args, sources::Kind::Clip),
+        "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),
         "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),
         _ => {

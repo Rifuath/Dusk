@@ -325,6 +325,20 @@ impl Font {
         cr.move_to(x.round(), y.round());
         pangocairo::functions::show_layout(cr, &l);
     }
+    /// Draw text wrapped to `max_w` from the top-left corner (x, y), cut off with an ellipsis
+    /// once it would pass `max_h`. Returns the height used.
+    pub fn draw_wrapped(&self, cr: &Context, text: &str, (x, y): (f64, f64), (max_w, max_h): (f64, f64), c: Rgb) -> f64 {
+        let l = self.layout(cr, text);
+        l.set_width((max_w * pango::SCALE as f64) as i32);
+        l.set_wrap(pango::WrapMode::WordChar);
+        l.set_height((max_h * pango::SCALE as f64) as i32);
+        l.set_ellipsize(pango::EllipsizeMode::End);
+        let (_, h) = l.pixel_size();
+        set(cr, c);
+        cr.move_to(x.round(), y.round());
+        pangocairo::functions::show_layout(cr, &l);
+        h as f64
+    }
     /// Draw text truncated with an ellipsis to `max_w`.
     pub fn draw_clipped(&self, cr: &Context, text: &str, x: f64, cy: f64, max_w: f64, c: Rgb) -> f64 {
         let l = self.layout(cr, text);

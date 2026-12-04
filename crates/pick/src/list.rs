@@ -329,12 +329,6 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
             refilter(ui);
         }
         Key::Char(' ') if !ui.spec.filterable && ui.toggle.is_some() => flip_toggle(ui, tx),
-        Key::Delete if ui.kind == Kind::Clip => {
-            if let Some(it) = ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) {
-                crate::extra::forget_clip(&it);
-                load_async(tx, ui.kind, ui.pal.clone(), false);
-            }
-        }
         Key::Char(c) if ui.spec.filterable && !ctrl => {
             ui.query.push(c);
             ui.sel = 0;
@@ -638,7 +632,6 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 Kind::Wifi | Kind::Bluetooth if ui.spec.filterable => "Enter: connect",
                 Kind::Bluetooth => "Enter: connect   Space: on/off",
                 Kind::Power => "Enter: choose   Esc: close",
-                Kind::Clip => "Enter: copy   Del: forget",
                 _ => "",
             };
             if !hint.is_empty() {
