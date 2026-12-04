@@ -417,7 +417,9 @@ fn rgba(cr: &cairo::Context, c: Rgb, a: f64) {
 
 // Layout, relative to the primary monitor. The clock sits in the upper part of the screen,
 // you (avatar, name, password) a little below the middle, the music card near the bottom.
-const AVATAR_R: f64 = 56.0;
+const AVATAR_R: f64 = 50.0;
+/// Date line to the bottom of the password pill: one group, centred (a little high) on screen.
+const STACK_H: f64 = 66.0 + 44.0 + 64.0 + 2.0 * AVATAR_R + 28.0 + 24.0 + 44.0;
 const PILL_W: f64 = 300.0;
 const CARD_W: f64 = 360.0;
 
@@ -457,7 +459,7 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         let cx = mw / 2.0;
 
         // ---- date and clock
-        let top = (mh * 0.17).max(70.0);
+        let top = ((mh - STACK_H) / 2.0 - mh * 0.04).max(40.0).round();
         ui.date.draw_centered(&cr, &Local::now().format("%A, %B %-d").to_string(), cx, top, p.subtext1);
         let (time, ampm) = clock_text(&ui.clock_fmt);
         let (tw, _) = ui.clock.measure(&cr, &time);
@@ -470,7 +472,7 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         }
 
         // ---- you: avatar, name, password
-        let ay = (mh * 0.56).max(ty + 90.0 + AVATAR_R);
+        let ay = ty + 44.0 + 64.0 + AVATAR_R;
         // soft halo, then the picture (or your initial) in a ring
         rgba(&cr, p.crust, 0.35);
         cr.arc(cx, ay + 3.0, AVATAR_R + 6.0, 0.0, std::f64::consts::TAU);
@@ -489,11 +491,11 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         cr.set_line_width(2.0);
         cr.arc(cx, ay, AVATAR_R + 1.0, 0.0, std::f64::consts::TAU);
         cr.stroke()?;
-        let ny = ay + AVATAR_R + 30.0;
+        let ny = ay + AVATAR_R + 28.0;
         ui.name.draw_centered(&cr, &ui.display_name, cx, ny, p.text);
 
         // the password pill: lock icon, dots or a hint, and a round ⏎ button
-        let (px, py, ph) = (cx - PILL_W / 2.0, ny + 26.0, 44.0);
+        let (px, py, ph) = (cx - PILL_W / 2.0, ny + 24.0, 44.0);
         let edge = match ui.status {
             Status::Wrong(_) => Some(p.red),
             Status::Checking => Some(p.yellow),
