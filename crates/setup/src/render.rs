@@ -130,9 +130,44 @@ pub fn write_user(cfg: &Config, hw: &Hw, dry_run: bool) -> std::io::Result<Vec<S
         if set_flat(&config_dir().join("btop/btop.conf"), "color_theme", "\"dusk\"")? {
             log.push("btop: color_theme = dusk".into());
         }
+        if add_thunar_action(&config_dir().join("Thunar/uca.xml"))? {
+            log.push("Thunar: right-click → Send with LocalSend".into());
+        }
     }
     log.push(format!("write {}", Config::path().display()));
     Ok(log)
+}
+
+const THUNAR_ID: &str = "dusk-send-localsend";
+
+/// Thunar's custom action for LocalSend, as an `<action>` block.
+fn thunar_action() -> String {
+    format!(
+        "<action>\n\t<icon>document-send</icon>\n\t<name>Send with LocalSend</name>\n\t<submenu></submenu>\n\t<unique-id>{THUNAR_ID}</unique-id>\n\t<command>dusk-send %F</command>\n\t<description>Send to a phone or computer nearby</description>\n\t<range>*</range>\n\t<patterns>*</patterns>\n\t<audio-files/>\n\t<image-files/>\n\t<other-files/>\n\t<text-files/>\n\t<video-files/>\n</action>\n"
+    )
+}
+
+/// `uca.xml` with our action added (the user's own actions kept). None when it's already there.
+fn with_thunar_action(old: &str) -> Option<String> {
+    if old.contains(THUNAR_ID) {
+        return None;
+    }
+    let base = if old.contains("</actions>") { old.to_string() } else { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n</actions>\n".to_string() };
+    let at = base.rfind("</actions>")?;
+    Some(format!("{}{}{}", &base[..at], thunar_action(), &base[at..]))
+}
+
+/// Add "Send with LocalSend" to Thunar's right-click menu. Thunar reads the system default
+/// (Open Terminal Here) only while you have no uca.xml, so a new one starts from that.
+/// Returns whether the file changed.
+pub fn add_thunar_action(path: &std::path::Path) -> std::io::Result<bool> {
+    let old = std::fs::read_to_string(path).or_else(|_| std::fs::read_to_string("/etc/xdg/Thunar/uca.xml")).unwrap_or_default();
+    let Some(new) = with_thunar_action(&old) else { return Ok(false) };
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(path, new)?;
+    Ok(true)
 }
 
 /// Put `block` between the dusk markers in a gtk.css (replacing the old one), or remove the
@@ -385,6 +420,16 @@ mod tests {
         assert!(!t.contains("{{"), "unrendered token in btop theme");
         assert!(t.contains(MARK));
     }
+    #[test]
+    fn thunar_action_is_added_once() {
+        let stock = "<?xml version=\"1.0\"?>\n<actions>\n<action><name>Open Terminal Here</name></action>\n</actions>\n";
+        let new = with_thunar_action(stock).unwrap();
+        assert!(new.contains("Open Terminal Here") && new.contains("dusk-send %F"));
+        assert!(new.trim_end().ends_with("</actions>"));
+        assert!(with_thunar_action(&new).is_none());
+        assert!(with_thunar_action("").unwrap().contains("<actions>"));
+    }
+
     #[test]
     fn rounded_corners_use_glx() {
         let hw = Hw::empty();

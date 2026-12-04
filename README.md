@@ -22,10 +22,11 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
+| `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: date, block clock, greeting, password field |
 | `dusk-lock` | Lock screen: blurred wallpaper, big clock, round profile picture, password pill, now playing; checks your password through PAM |
@@ -124,7 +125,8 @@ Everything works from the keyboard too:
 `mod+o`, or the sliders button on the bar, opens a panel on the right edge of the screen:
 
 - **Tiles:** Wi-Fi, Bluetooth, Hotspot, Microphone, Do not disturb, Keep awake, Night light,
-  Power saver, and **NVIDIA card** on laptops that have one. That tile opens a page where you
+  Power saver, **LocalSend** (receiving on/off; its › opens the send popup, see
+  [LocalSend](#localsend-share-with-phones)), and **NVIDIA card** on laptops that have one. That tile opens a page where you
   turn the card off or on (see [Turning the NVIDIA card off](#turning-the-nvidia-card-off)). The
   first time, it asks for your password once.
 - **Sliders:** volume and brightness (brightness only when there's a backlight).
@@ -241,6 +243,29 @@ near the top, then a greeting or your picture, your name and a password field.
   console to a sharp Terminus font sized for your screen (about 190 columns on 1080p), so it
   looks like text, not a poster. Tab changes user, ←/→ picks the session, F11/F12 shut down /
   restart (press twice). Boot messages that land on the screen are cleaned up.
+
+## LocalSend (share with phones)
+
+Dusk speaks the [LocalSend](https://localsend.org) protocol itself, so any phone or computer
+running the LocalSend app on the same network can swap files with it. No account and no
+internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made on first use).
+
+- **Receiving** is off until you turn it on: the **LocalSend** tile in quick settings, Settings →
+  Panels & alerts, or `dusk-send on`. While it's on, other devices see this one by its name
+  (your hostname, or the one you set in Settings).
+- **Every offer asks first**: a notification says who wants to send what ("Pixel 8 wants to
+  send 3 photos · IMG_2041.jpg, … · 12.4 MB") with **Accept** and **Decline**; no answer in a
+  minute declines it. While it arrives the notification shows the progress, and at the end
+  **Open** shows the file or its folder. Text messages show in a notification with **Copy**.
+- **Sorted into Downloads**: files go to `~/Downloads/Pictures`, `Videos`, `Music`,
+  `Documents`, `Archives`, `Apps` (apk, AppImage…) or `Other`, by their type. A name that's
+  taken gets " (1)". Change the folder in Settings.
+- **Sending**: the › on the LocalSend tile (or `dusk-pick send`) opens a popup with the devices
+  nearby. Choose files (a small file chooser: `j k` move, `l` open, Space picks, Tab done) or the
+  text on your clipboard (`c`), then pick a device. In Thunar, right-click files →
+  **Send with LocalSend**. The other side accepts, and a notification follows the transfer.
+- `dusk install` opens port 53317 (TCP and UDP) when ufw or firewalld is installed. Nothing
+  listens there while receiving is off.
 
 ## Keys
 

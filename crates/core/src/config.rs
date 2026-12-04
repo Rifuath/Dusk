@@ -28,6 +28,45 @@ pub struct Config {
     pub power: PowerConfig,
     pub touchpad: TouchpadConfig,
     pub mouse: MouseConfig,
+    pub localsend: LocalSendConfig,
+}
+
+/// LocalSend: receive files from phones and PCs nearby (dusk-send), send from a popup.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalSendConfig {
+    /// Visible to other devices and accepting offers (each still needs your Accept).
+    pub enabled: bool,
+    /// The name others see; empty = this machine's hostname.
+    pub name: String,
+    /// Where received files go, sorted into Pictures, Videos, Music, Documents, …
+    pub folder: String,
+}
+
+impl Default for LocalSendConfig {
+    fn default() -> Self {
+        LocalSendConfig { enabled: false, name: String::new(), folder: "~/Downloads".into() }
+    }
+}
+
+impl LocalSendConfig {
+    /// The name others see.
+    pub fn alias(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "Dusk".into())
+    }
+
+    /// The receive folder with ~ expanded.
+    pub fn dir(&self) -> PathBuf {
+        let f = if self.folder.trim().is_empty() { "~/Downloads" } else { self.folder.trim() };
+        match f.strip_prefix("~/") {
+            Some(r) => home().join(r),
+            None if f == "~" => home(),
+            None => PathBuf::from(f),
+        }
+    }
 }
 
 /// Touchpad (libinput), applied with xinput at login and on Apply.
@@ -260,6 +299,7 @@ impl Default for Config {
             power: PowerConfig::default(),
             touchpad: TouchpadConfig::default(),
             mouse: MouseConfig::default(),
+            localsend: LocalSendConfig::default(),
         }
     }
 }

@@ -86,6 +86,7 @@ const G_PENCIL: &str = "\u{f03eb}";
 const G_KEY: &str = "\u{f0306}";
 const G_WARN: &str = "\u{f0026}";
 const G_GPU: &str = "\u{f08ae}";
+const G_SEND: &str = "\u{f048a}";
 const G_INFO: &str = "\u{f02fc}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -100,6 +101,8 @@ enum Item {
     Saver,
     /// The NVIDIA card (only shown when there is one, or we turned it off).
     Gpu,
+    /// LocalSend: receiving on/off; › opens the send popup.
+    Send,
     Vol,
     Light,
     Prev,
@@ -144,6 +147,8 @@ struct State {
     gpu: gpu::State,
     /// Turning the card on or off (~30 s: the boot image is rebuilt).
     gpu_busy: bool,
+    /// dusk-send is receiving.
+    send_on: bool,
 }
 
 impl State {
@@ -168,6 +173,7 @@ impl State {
             hs: None,
             gpu: gpu::state(),
             gpu_busy: false,
+            send_on: send_running(),
         }
     }
 }
@@ -222,9 +228,11 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
         y += TILE_H + GAP;
     }
     if st.gpu != gpu::State::None {
-        rows.push(vec![(Item::Gpu, r(PAD, y, inner, TILE_H))]);
-        y += TILE_H + GAP;
+        rows.push(vec![(Item::Send, r(PAD, y, half, TILE_H)), (Item::Gpu, r(PAD + half + GAP, y, half, TILE_H))]);
+    } else {
+        rows.push(vec![(Item::Send, r(PAD, y, inner, TILE_H))]);
     }
+    y += TILE_H + GAP;
     y += 2.0;
     rows.push(vec![(Item::Vol, r(PAD, y, inner, SLIDER_H))]);
     y += SLIDER_H + 6.0;
@@ -395,7 +403,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                     (row, col) = (r, c);
                     let (it, rr) = rows[r][c];
                     let slider = matches!(it, Item::Vol | Item::Light);
-                    let on_more = page_for(it).is_some() && x >= rr.x as f64 + rr.w as f64 - MORE_W;
+                    let on_more = has_more(it) && x >= rr.x as f64 + rr.w as f64 - MORE_W;
                     match e.detail {
                         1 if slider && x < rr.x as f64 + 44.0 => redraw = toggle_mute(&mut st, it),
                         1 if slider => {
@@ -403,8 +411,13 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                             redraw = set_from_x(&mut st, it, rr, x);
                         }
                         1 if on_more => {
-                            detail = page_for(it).map(|pg| open_page(pg, &mut st, &tx, &ui.p));
-                            redraw = true;
+                            if let Some(pg) = page_for(it) {
+                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                redraw = true;
+                            } else if let Some(cmd) = picker_for(it) {
+                                after = Some(cmd.into());
+                                break;
+                            }
                         }
                         1 => match activate(&mut st, it, &tx) {
                             Press::Run(cmd) => {
@@ -592,9 +605,30 @@ fn page_for(it: Item) -> Option<Page> {
     }
 }
 
+/// Tiles with a › on the right (a details page, or a popup of their own).
+fn has_more(it: Item) -> bool {
+    page_for(it).is_some() || it == Item::Send
+}
+
+/// dusk-send takes a moment to start (its certificate, the first time): wait up to 2 s.
+fn wait_for_send() -> bool {
+    (0..20).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        send_running()
+    })
+}
+
+/// Is dusk-send receiving? (its pid file names a live dusk-send)
+fn send_running() -> bool {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let Some(pid) = std::fs::read_to_string(format!("{dir}/dusk-send.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "dusk-send")
+}
+
 fn picker_for(it: Item) -> Option<&'static str> {
     match it {
         Item::Vol | Item::Mic => Some("dusk-pick audio"),
+        Item::Send => Some("dusk-pick send"),
         _ => None,
     }
 }
@@ -713,6 +747,11 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
         }
         Item::Mic => {
             toggle_mute(st, Item::Mic);
+        }
+        Item::Send => {
+            let on = !st.send_on;
+            let _ = std::process::Command::new("dusk-send").arg(if on { "on" } else { "off" }).status();
+            st.send_on = if on { wait_for_send() } else { false };
         }
         Item::Night => {
             st.night = !st.night;
@@ -1547,6 +1586,7 @@ fn main_hint(it: Item) -> &'static str {
         Item::Light => "h/l brightness · H/L fine · jk move · q close",
         Item::Mic => "hjkl move · ⏎ mute · o devices · q close",
         Item::Gpu => "hjkl move · ⏎ on/off page · q close",
+        Item::Send => "hjkl move · ⏎ receive on/off · o send files · q close",
         _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
         _ => "hjkl move · ⏎ select · q close",
     }
@@ -1590,6 +1630,7 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         Item::Awake => (st.awake, if st.awake { G_AWAKE } else { G_AWAKE_OFF }, "Keep awake", if st.awake { "Screen stays on".into() } else { "Off".into() }),
         Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
         Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
+        Item::Send => (st.send_on, G_SEND, "LocalSend", if st.send_on { "Receiving".into() } else { "Off".into() }),
         Item::Gpu => {
             let sub = match (st.gpu_busy, st.gpu.is_off()) {
                 (true, true) => "Turning on…".into(),
@@ -1612,7 +1653,7 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
     cr.arc(icx, icy, 15.0, 0.0, std::f64::consts::TAU);
     cr.fill()?;
     ui.icon.draw_centered(cr, glyph, icx, icy, if on { p.crust } else { p.subtext1 });
-    let more = page_for(it).is_some();
+    let more = has_more(it);
     let tx = x + 48.0;
     let tw = w - 48.0 - if more { MORE_W } else { 10.0 };
     ui.bold.draw_clipped(cr, name, tx, y + h / 2.0 - 9.0, tw, fg);
@@ -1872,6 +1913,7 @@ mod tests {
             hs: None,
             gpu: gpu::State::None,
             gpu_busy: false,
+            send_on: false,
         }
     }
 
@@ -1887,8 +1929,8 @@ mod tests {
 
     #[test]
     fn rows_follow_what_exists() {
-        assert_eq!(layout(&st(false, false)).0.len(), 6); // 4 tile rows, volume, footer
-        assert_eq!(layout(&st(true, true)).0.len(), 8);
+        assert_eq!(layout(&st(false, false)).0.len(), 7); // 4 tile rows, LocalSend, volume, footer
+        assert_eq!(layout(&st(true, true)).0.len(), 9);
     }
 
     #[test]
@@ -1904,11 +1946,11 @@ mod tests {
     fn row_moves_keep_column_roughly() {
         let (rows, _) = layout(&st(true, true));
         let (mut row, mut col) = (0, 1);
-        move_row(&rows, &mut row, &mut col, 4); // tiles → volume slider
+        move_row(&rows, &mut row, &mut col, 4); // tiles → LocalSend (one wide tile)
         assert_eq!((row, col), (4, 0));
-        let (mut row, mut col) = (6, 2); // media next → footer power
-        move_row(&rows, &mut row, &mut col, 7);
-        assert_eq!((row, col), (7, 3));
+        let (mut row, mut col) = (7, 2); // media next → footer power
+        move_row(&rows, &mut row, &mut col, 8);
+        assert_eq!((row, col), (8, 3));
     }
 
     #[test]

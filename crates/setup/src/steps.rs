@@ -20,7 +20,7 @@ ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x0300
 ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="on"
 "#;
 
-pub const BINARIES: [&str; 9] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip"];
+pub const BINARIES: [&str; 10] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send"];
 
 pub struct Ctx<'a> {
     o: &'a Opts,
@@ -251,6 +251,17 @@ impl<'a> Ctx<'a> {
         if self.hw.is_virtualbox() {
             self.sudo(&["systemctl", "enable", "vboxservice.service"])?;
         }
+        // LocalSend (dusk-send) talks on 53317, TCP and UDP; nothing listens there while it's off
+        if crate::detect::has("ufw") {
+            info("firewall (ufw): allow LocalSend on port 53317");
+            self.sudo(&["ufw", "allow", "53317/tcp"])?;
+            self.sudo(&["ufw", "allow", "53317/udp"])?;
+        }
+        if crate::detect::has("firewall-cmd") {
+            info("firewall (firewalld): allow LocalSend on port 53317");
+            self.sudo(&["firewall-cmd", "--permanent", "--add-port=53317/tcp", "--add-port=53317/udp"])?;
+            let _ = self.sudo(&["firewall-cmd", "--reload"]);
+        }
         Ok(())
     }
 
@@ -318,7 +329,6 @@ fn absolute(p: &str) -> String {
     std::fs::canonicalize(p).map(|x| x.display().to_string()).unwrap_or_else(|_| p.to_string())
 }
 
-/// The screen's width in pixels (the console's framebuffer), if known.
 /// /etc/vconsole.conf with FONT= set to `font` (the other lines kept).
 fn with_console_font(old: &str, font: &str) -> String {
     let mut lines: Vec<String> = old.lines().filter(|l| !l.trim_start().starts_with("FONT=")).map(String::from).collect();

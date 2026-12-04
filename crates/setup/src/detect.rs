@@ -43,7 +43,7 @@ impl Hw {
         } else {
             println!("Missing tools     {}", self.missing_tools.join(", "));
         }
-        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip"] {
+        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send"] {
             let p = format!("/usr/local/bin/{b}");
             println!("{b:<17} {}", if Path::new(&p).exists() { "installed" } else { "not installed" });
         }
@@ -52,7 +52,7 @@ impl Hw {
 
 /// Is `cmd` an executable on $PATH? Looked up in-process: spawning `sh -c "command -v …"`
 /// for each tool cost ~10 ms apiece and made Dusk Settings slow to open.
-fn has(cmd: &str) -> bool {
+pub(crate) fn has(cmd: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     std::env::split_paths(&path).any(|d| std::fs::metadata(d.join(cmd)).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))

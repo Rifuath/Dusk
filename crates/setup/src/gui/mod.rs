@@ -989,9 +989,15 @@ pub(super) fn apply(app: &mut App) {
     let path = app.wall_text.trim();
     app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
     app.hw();
+    let before = dusk_core::Config::load().localsend;
     match render::write_user(&app.cfg, app.hw.as_ref().expect("hw"), false) {
         Ok(_) => {
             render::reload_session(&app.cfg);
+            // a new LocalSend name or folder: restart the receiver so it uses them now
+            let ls = &app.cfg.localsend;
+            if ls.enabled && (before.name != ls.name || before.folder != ls.folder) {
+                dusk_core::sys::spawn("dusk-send daemon");
+            }
             app.saved = app.cfg.to_toml();
             let greeter_note = if std::path::Path::new("/etc/dusk/config.toml").exists() { " (login screen colours: System → Update)" } else { "" };
             app.status = (format!("Applied ✓{greeter_note}"), false);
@@ -1856,7 +1862,7 @@ fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> 
 }
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, now-playing card");
+    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, LocalSend");
     section(ui, area, &mut y, "Weather (clock panel)");
     let cy = row(ui, area, &mut y, "Location", "City name; empty = guess from your connection");
     ui.text_input("wloc", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
@@ -1892,6 +1898,21 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
     let cy = row(ui, area, &mut y, "Volume sound", "A short beep at the new level when it changes");
     ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
+    y += 8.0;
+    section(ui, area, &mut y, "LocalSend (share with phones)");
+    let cy = row(ui, area, &mut y, "Receive files", "Nearby phones and PCs see this one; you Accept each time");
+    if ui.toggle("lsend", right(area), cy, &mut app.cfg.localsend.enabled) {
+        // takes effect now (dusk-send remembers it in the config itself)
+        dusk_core::sys::spawn(if app.cfg.localsend.enabled { "dusk-send on" } else { "dusk-send off" });
+    }
+    if ui.button("lsendgo", R::new(right(area) - 60.0 - 104.0, cy - 14.0, 104.0, 28.0), "Send files…", false) {
+        dusk_core::sys::spawn("dusk-pick send");
+    }
+    let cy = row(ui, area, &mut y, "Name", "What other devices see");
+    let host = dusk_core::config::LocalSendConfig::default().alias();
+    ui.text_input("lsname", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.name, &host, false);
+    let cy = row(ui, area, &mut y, "Save to", "Sorted into Pictures, Videos, Music…");
+    ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
