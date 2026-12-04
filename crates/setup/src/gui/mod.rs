@@ -1734,6 +1734,8 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys");
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
+    let cy = row(ui, area, &mut y, "Volume sound", "A short beep at the new level when it changes");
+    ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

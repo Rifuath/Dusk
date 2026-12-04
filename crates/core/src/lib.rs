@@ -8,6 +8,7 @@ pub mod input;
 pub mod notes;
 pub mod sys;
 pub mod theme;
+pub mod volume;
 pub mod x;
 
 pub use config::Config;

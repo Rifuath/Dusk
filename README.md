@@ -244,6 +244,13 @@ user pill and a password pill.
 | `Ctrl+Print` | screenshot of the whole screen right away |
 | `mod+p` | eyedropper: click a pixel to copy its colour as `#rrggbb` |
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
+
+Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows
+"Over 100% · press again". Press again within a few seconds to go louder. Above 100 % the
+popup, bar pill and quick settings slider turn peach, because amplifying past 100 % can
+distort or strain your speakers. Every change plays a short beep at the new level, so you hear
+how loud it is (turn it off with `volume_sound = false`, or in Settings → Panels & alerts). The
+keys, scrolling on the bar, quick settings and the audio picker all behave this way.
 | `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
@@ -289,6 +296,7 @@ notifications = true
 notify_timeout = 6
 media_card = true
 osd = true              # volume / brightness popup
+volume_sound = true     # beep at the new level when the volume changes
 clipboard = true        # clipboard history (dusk-clip)
 notify_history = true   # notification history (mod+n)
 

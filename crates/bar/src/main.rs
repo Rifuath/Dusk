@@ -675,7 +675,7 @@ impl Bar {
             "theme" => (Look::Button { icon: icons::PALETTE.into(), bg: p.mauve, fg: p.base }, Some(Action::Run("dusk".into()))),
             "volume" => {
                 let (v, muted) = st.vol?;
-                let l = if muted { pill(icons::VOL_MUTE, p.overlay1, "mute".into()) } else { pill(icons::volume(v), p.sky, format!("{v}%")) };
+                let l = if muted { pill(icons::VOL_MUTE, p.overlay1, "mute".into()) } else { pill(icons::volume(v), if v > dusk_core::volume::SAFE { p.peach } else { p.sky }, format!("{v}%")) };
                 (l, Some(Action::Volume))
             }
             "brightness" => (pill(icons::MOON, p.mauve, format!("{}%", st.light?)), Some(Action::Brightness)),
@@ -922,8 +922,9 @@ impl Bar {
             (Action::Media(c), 1) => sys::spawn(&format!("playerctl {c}")),
             (Action::Volume, 1) => self.picker("audio", hit),
             (Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
-            (Action::Volume, 4) => sys::spawn("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"),
-            (Action::Volume, 5) => sys::spawn("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),
+            // through dusk-osd: the same stop at 100 %, beep and popup as the keys
+            (Action::Volume, 4) => sys::spawn("dusk-osd volume up"),
+            (Action::Volume, 5) => sys::spawn("dusk-osd volume down"),
             (Action::Brightness, 4) | (Action::Brightness, 1) => {
                 sys::spawn("brightnessctl -q set 5%+");
                 let _ = poke.send(());

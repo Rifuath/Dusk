@@ -1,0 +1,229 @@
+//! Speaker volume, shared by everything that changes it (the media keys through dusk-osd,
+//! scrolling on the bar, quick settings, the audio picker), so they all behave the same:
+//!
+//! - It goes up to 200 %, but stops once at 100 %: the first press there only warns (a lower
+//!   double beep), and pressing again within a few seconds goes above. Who's waiting on that
+//!   second press is remembered in a file, as each media key press is its own process.
+//! - Every change plays a short beep at the new volume, so you hear how loud it is (like
+//!   GNOME / Debian). Off with `panels.volume_sound = false`.
+
+use crate::sys;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+/// The loudest it goes. Above `SAFE` PipeWire amplifies the signal, which can distort.
+pub const MAX: u8 = 200;
+pub const SAFE: u8 = 100;
+pub const STEP: u8 = 5;
+/// How long a press at 100 % waits for the press that goes above.
+const CONFIRM_FOR: Duration = Duration::from_secs(4);
+/// Beeps closer together than this (a held key) are skipped.
+const TICK_GAP: Duration = Duration::from_millis(70);
+const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// The new (percent, muted).
+    Level(u8, bool),
+    /// Stopped at 100 %: press up again to go above.
+    Held(u8, bool),
+}
+
+/// Default sink volume: (percent, muted).
+pub fn get() -> Option<(u8, bool)> {
+    sys::volume()
+}
+
+/// Where the next volume goes from `cur` (None = stop at 100 % and warn first).
+pub fn next(cur: u8, up: bool, by: u8, confirmed: bool) -> Option<u8> {
+    if !up {
+        return Some(cur.saturating_sub(by));
+    }
+    if cur < SAFE {
+        Some(cur.saturating_add(by).min(SAFE))
+    } else if cur == SAFE && !confirmed {
+        None
+    } else {
+        // set higher elsewhere (pavucontrol)? don't pull it down on "up"
+        Some(cur.saturating_add(by).min(MAX).max(cur))
+    }
+}
+
+/// One step up or down (`by` percent), with the stop at 100 % and the beep.
+pub fn step(up: bool, by: u8) -> Option<Step> {
+    let (cur, muted) = get()?;
+    if up && muted {
+        sys::run_ok("wpctl", &["set-mute", SINK, "0"]);
+    }
+    let muted = muted && !up;
+    match next(cur, up, by, armed()) {
+        None => {
+            let _ = std::fs::write(arm_file(), "");
+            play(Sound::Warn);
+            Some(Step::Held(cur, muted))
+        }
+        Some(v) => {
+            if v <= SAFE {
+                let _ = std::fs::remove_file(arm_file());
+            }
+            if v != cur {
+                set_raw(v);
+            }
+            play(Sound::Tick);
+            Some(Step::Level(v, muted))
+        }
+    }
+}
+
+/// Set an exact volume (sliders); never above `MAX`. Beeps.
+pub fn set(v: u8) {
+    set_raw(v.min(MAX));
+    play(Sound::Tick);
+}
+
+fn set_raw(v: u8) {
+    sys::run_ok("wpctl", &["set-volume", SINK, &format!("{v}%")]);
+}
+
+/// A press at 100 % is waiting for the one that goes above.
+pub fn armed() -> bool {
+    std::fs::metadata(arm_file()).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or(Duration::MAX) < CONFIRM_FOR)
+}
+
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+fn arm_file() -> PathBuf {
+    runtime_dir().join("dusk-volume-boost")
+}
+
+#[derive(Clone, Copy)]
+enum Sound {
+    Tick,
+    Warn,
+}
+
+/// Play the beep in the background (on the default sink, so at the new volume).
+fn play(s: Sound) {
+    if !crate::Config::load().panels.volume_sound {
+        return;
+    }
+    // a held key: one beep per ~70 ms is plenty
+    let stamp = runtime_dir().join("dusk-volume-tick");
+    let recent = std::fs::metadata(&stamp).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or(Duration::MAX) < TICK_GAP);
+    if recent && matches!(s, Sound::Tick) {
+        return;
+    }
+    let _ = std::fs::write(&stamp, "");
+    let Some(file) = sound_file(s) else { return };
+    let child = Command::new("paplay").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut c) = child {
+        // reap it; a short-lived caller (dusk-osd) just leaves it to init
+        std::thread::spawn(move || c.wait());
+    }
+}
+
+/// The sound as a WAV in the cache, written the first time.
+fn sound_file(s: Sound) -> Option<PathBuf> {
+    let name = match s {
+        Sound::Tick => "volume-tick-1.wav",
+        Sound::Warn => "volume-warn-1.wav",
+    };
+    let path = sys::cache_dir().join(name);
+    if !path.exists() {
+        std::fs::create_dir_all(sys::cache_dir()).ok()?;
+        let samples = match s {
+            Sound::Tick => tick(),
+            Sound::Warn => warn(),
+        };
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, wav(&samples)).ok()?;
+        std::fs::rename(&tmp, &path).ok()?;
+    }
+    Some(path)
+}
+
+const RATE: u32 = 48_000;
+
+/// A tone of `ms` milliseconds gliding from `f0` to `f1` Hz, with a soft attack and an
+/// exponential decay (`decay` seconds), at `amp` (0–1).
+fn tone(ms: u32, f0: f64, f1: f64, decay: f64, amp: f64) -> Vec<f64> {
+    let n = (RATE * ms / 1000) as usize;
+    let mut phase = 0.0;
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / RATE as f64;
+            let k = i as f64 / n as f64;
+            phase += std::f64::consts::TAU * (f0 + (f1 - f0) * k) / RATE as f64;
+            let env = (1.0 - (-t / 0.002).exp()) * (-t / decay).exp() * (1.0 - k).min(1.0);
+            phase.sin() * env * amp
+        })
+        .collect()
+}
+
+/// A short, soft "pop", like the desktop volume-change sound.
+fn tick() -> Vec<i16> {
+    pcm(&tone(80, 1100.0, 820.0, 0.022, 0.45))
+}
+
+/// Two low beeps: "this is the limit".
+fn warn() -> Vec<i16> {
+    let mut v = tone(90, 560.0, 540.0, 0.05, 0.4);
+    v.extend(std::iter::repeat(0.0).take((RATE / 1000 * 50) as usize));
+    v.extend(tone(90, 440.0, 420.0, 0.05, 0.4));
+    pcm(&v)
+}
+
+fn pcm(v: &[f64]) -> Vec<i16> {
+    v.iter().map(|x| (x.clamp(-1.0, 1.0) * i16::MAX as f64) as i16).collect()
+}
+
+/// 16-bit mono PCM WAV.
+fn wav(samples: &[i16]) -> Vec<u8> {
+    let data = (samples.len() * 2) as u32;
+    let mut b = Vec::with_capacity(44 + data as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    b.extend_from_slice(&1u16.to_le_bytes()); // mono
+    b.extend_from_slice(&RATE.to_le_bytes());
+    b.extend_from_slice(&(RATE * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        b.extend_from_slice(&s.to_le_bytes());
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_once_at_100() {
+        assert_eq!(next(95, true, 5, false), Some(100));
+        assert_eq!(next(98, true, 5, false), Some(100)); // never skips past 100
+        assert_eq!(next(100, true, 5, false), None); // warn first
+        assert_eq!(next(100, true, 5, true), Some(105)); // then go on
+        assert_eq!(next(120, true, 5, false), Some(125)); // already above: no more stops
+        assert_eq!(next(198, true, 5, false), Some(200));
+        assert_eq!(next(230, true, 5, false), Some(230)); // set higher elsewhere: left alone
+        assert_eq!(next(105, false, 5, false), Some(100));
+        assert_eq!(next(3, false, 5, false), Some(0));
+    }
+
+    #[test]
+    fn wav_header() {
+        let w = wav(&tick());
+        assert_eq!(&w[..4], b"RIFF");
+        assert_eq!(&w[8..16], b"WAVEfmt ");
+        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
+    }
+}

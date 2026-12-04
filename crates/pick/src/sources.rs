@@ -229,13 +229,9 @@ fn result(ok: bool, good: &str, bad: &str) -> Outcome {
 }
 
 /// Audio volume step for the default sink (left/right keys, scroll).
+/// Up to 200 %, stopping once at 100 % (see `dusk_core::volume`).
 pub fn volume_step(up: bool) {
-    let arg = if up { "5%+" } else { "5%-" };
-    if up {
-        run_ok("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", arg]);
-    } else {
-        run_ok("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", arg]);
-    }
+    dusk_core::volume::step(up, dusk_core::volume::STEP);
 }
 
 // ---------------------------------------------------------------- wifi

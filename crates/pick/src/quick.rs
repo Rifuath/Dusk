@@ -144,7 +144,7 @@ impl State {
             night: dusk_core::gamma::night_wanted(&Config::load().night),
             saver: dusk_core::gamma::saver_on(),
             mic: sys::mic(),
-            vol: sys::volume().map(|(v, m)| (v.min(100), m)),
+            vol: dusk_core::volume::get(),
             light: sys::brightness(),
             media: media(),
             nets: vec![],
@@ -686,7 +686,7 @@ fn toggle_mute(st: &mut State, it: Item) -> bool {
     match it {
         Item::Vol => {
             sys::run_ok("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
-            st.vol = sys::volume().map(|(v, m)| (v.min(100), m));
+            st.vol = dusk_core::volume::get();
             true
         }
         Item::Mic => {
@@ -704,6 +704,13 @@ fn nudge(st: &mut State, it: Item, by: i32) -> bool {
         Item::Light => st.light,
         _ => None,
     };
+    if it == Item::Vol {
+        // up to 200 %, stopping once at 100 % (the hint below the slider says why)
+        let Some(r) = dusk_core::volume::step(by > 0, by.unsigned_abs() as u8) else { return false };
+        let (dusk_core::volume::Step::Level(v, m) | dusk_core::volume::Step::Held(v, m)) = r;
+        st.vol = Some((v, m));
+        return true;
+    }
     match cur {
         Some(c) => set_level(st, it, (c as i32 + by).clamp(0, 100) as u8),
         None => false,
@@ -722,7 +729,7 @@ fn set_level(st: &mut State, it: Item, v: u8) -> bool {
             if st.vol.map(|c| c.0) == Some(v) {
                 return false;
             }
-            sys::run_ok("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v}%")]);
+            dusk_core::volume::set(v);
             if let Some(c) = &mut st.vol {
                 c.0 = v;
             }
@@ -1413,7 +1420,12 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
         // the keys for whatever has focus
         if let Some((it, _)) = rows.get(focus.0).and_then(|r| r.get(focus.1)) {
             let sy = fh - PAD - HINT_H / 2.0 + 2.0;
-            ui.small.draw_clipped(&cr, main_hint(*it), PAD + 2.0, sy, fw - PAD * 2.0, p.overlay0);
+            let (hint, c) = match (*it, st.vol) {
+                (Item::Vol, Some((v, _))) if v > dusk_core::volume::SAFE => ("Above 100% may distort your speakers · h quieter", p.peach),
+                (Item::Vol, Some((v, _))) if v == dusk_core::volume::SAFE && dusk_core::volume::armed() => ("l again to go above 100% (may distort)", p.peach),
+                _ => (main_hint(*it), p.overlay0),
+            };
+            ui.small.draw_clipped(&cr, hint, PAD + 2.0, sy, fw - PAD * 2.0, c);
         }
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -1511,7 +1523,7 @@ fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h):
                 34..=66 => "\u{f0580}",
                 _ => "\u{f057e}",
             };
-            (g, v, m, p.accent)
+            (g, v, m, if v > dusk_core::volume::SAFE { p.peach } else { p.accent })
         }
         _ => (G_SUN, st.light.unwrap_or(0), false, p.yellow),
     };
@@ -1522,7 +1534,7 @@ fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h):
     let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
     let cy = y + h / 2.0;
     fill_rounded(cr, t0, cy - 3.0, t1 - t0, 6.0, 3.0, p.surface1);
-    let fx = t0 + (t1 - t0) * val as f64 / 100.0;
+    let fx = t0 + (t1 - t0) * val.min(100) as f64 / 100.0;
     let c = if muted { p.overlay0 } else { colour };
     if fx > t0 + 1.0 {
         fill_rounded(cr, t0, cy - 3.0, fx - t0, 6.0, 3.0, c);

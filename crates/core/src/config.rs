@@ -136,6 +136,8 @@ pub struct PanelsConfig {
     pub media_card: bool,
     /// Show a volume / brightness popup when the media keys are pressed.
     pub osd: bool,
+    /// A short beep at the new level whenever the volume changes.
+    pub volume_sound: bool,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
     pub clipboard: bool,
     /// Keep notifications for the history picker (mod+n).
@@ -144,7 +146,7 @@ pub struct PanelsConfig {
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, clipboard: true, notify_history: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, clipboard: true, notify_history: true }
     }
 }
 

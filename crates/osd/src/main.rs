@@ -5,13 +5,14 @@
 //!   dusk-osd brightness up|down
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
-//! Each call changes the value (wpctl / brightnessctl), then shows it: a rounded pill at the
+//! Volume goes up to 200 %, stopping once at 100 % with a warning, and beeps at the new level
+//! (`dusk_core::volume`). Each call changes the value (wpctl / brightnessctl), then shows it: a rounded pill at the
 //! bottom centre with an icon, a bar and the percent. Holding a key doesn't stack popups —
 //! later calls hand their value to the one already on screen over a unix socket, and it hides
 //! itself 1.5 s after the last press. Nothing runs between key presses.
 
 use dusk_core::x::{self, Font, Res, Xc};
-use dusk_core::{sys, Config, Palette, Rgb};
+use dusk_core::{sys, volume, Config, Palette, Rgb};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ struct State {
     kind: Kind,
     pct: u8,
     muted: bool,
+    /// Volume stopped at 100 %: press again to go above.
+    held: bool,
 }
 
 impl State {
@@ -46,7 +49,7 @@ impl State {
             Kind::Mic => "mic",
             Kind::Brightness => "brightness",
         };
-        format!("{k} {} {}", self.pct, self.muted as u8)
+        format!("{k} {} {} {}", self.pct, self.muted as u8, self.held as u8)
     }
 
     fn decode(s: &str) -> Option<State> {
@@ -59,7 +62,8 @@ impl State {
         };
         let pct = it.next()?.parse().ok()?;
         let muted = it.next()? == "1";
-        Some(State { kind, pct, muted })
+        let held = it.next() == Some("1");
+        Some(State { kind, pct, muted, held })
     }
 }
 
@@ -126,12 +130,11 @@ fn change(what: &str, how: &str) -> Option<State> {
     const SINK: &str = "@DEFAULT_AUDIO_SINK@";
     const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
     match (what, how) {
-        ("volume", "up") => {
-            sys::run_ok("wpctl", &["set-mute", SINK, "0"]);
-            sys::run_ok("wpctl", &["set-volume", "-l", "1.0", SINK, "5%+"]);
-        }
-        ("volume", "down") => {
-            sys::run_ok("wpctl", &["set-volume", SINK, "5%-"]);
+        ("volume", "up" | "down") => {
+            return volume::step(how == "up", volume::STEP).map(|s| match s {
+                volume::Step::Level(pct, muted) => State { kind: Kind::Volume, pct, muted, held: false },
+                volume::Step::Held(pct, muted) => State { kind: Kind::Volume, pct, muted, held: true },
+            });
         }
         ("volume", "mute") => {
             sys::run_ok("wpctl", &["set-mute", SINK, "toggle"]);
@@ -149,16 +152,16 @@ fn change(what: &str, how: &str) -> Option<State> {
         _ => return None,
     }
     match what {
-        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted }),
-        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted }),
-        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false }),
+        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted, held: false }),
+        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted, held: false }),
+        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false, held: false }),
     }
 }
 
 /// "Volume: 0.45" / "Volume: 0.45 [MUTED]" → (45, muted)
 fn parse_wpctl(s: &str) -> Option<(u8, bool)> {
     let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.0).round().clamp(0.0, 100.0) as u8, s.contains("[MUTED]")))
+    Some(((v * 100.0).round().clamp(0.0, 255.0) as u8, s.contains("[MUTED]")))
 }
 
 /// "intel_backlight,backlight,1200,50%,2400" → 50
@@ -297,6 +300,7 @@ fn colour(p: &Palette, st: State) -> Rgb {
     match st.kind {
         Kind::Mic if st.muted => p.red,
         _ if st.muted => p.overlay1,
+        Kind::Volume if st.held || st.pct > volume::SAFE => p.peach,
         Kind::Volume => p.accent,
         Kind::Mic => p.mauve,
         Kind::Brightness => p.yellow,
@@ -318,21 +322,36 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: State) -> Res<()> {
         x::fill_rounded(&cr, ix, iy, cell, cell, 9.0, p.surface0);
         ui.icon.draw_centered(&cr, glyph(st), ix + cell / 2.0, iy + cell / 2.0, c);
 
-        // bar
-        let label = if st.muted { "mute".to_string() } else { format!("{}%", st.pct) };
-        let label_w = 46.0;
-        let (bx, bh) = (ix + cell + 14.0, 8.0);
-        let bw = w - bx - label_w - 10.0;
-        let by = (h - bh) / 2.0;
-        x::fill_rounded(&cr, bx, by, bw, bh, bh / 2.0, p.surface0);
-        let fill = bw * st.pct as f64 / 100.0;
-        if fill >= 1.0 {
-            x::fill_rounded(&cr, bx, by, fill.max(bh), bh, bh / 2.0, if st.muted { p.overlay0 } else { c });
-        }
+        let bx = ix + cell + 14.0;
+        if st.held {
+            // stopped at 100 %: say so instead of the bar
+            ui.num.draw(&cr, "Over 100% · press again", bx, h / 2.0, c);
+        } else {
+            // bar; above 100 % it shows 0–200 %, with a notch at 100 and the boost in peach
+            let label = if st.muted { "mute".to_string() } else { format!("{}%", st.pct) };
+            let label_w = 46.0;
+            let bh = 8.0;
+            let bw = w - bx - label_w - 10.0;
+            let by = (h - bh) / 2.0;
+            let boost = st.kind == Kind::Volume && st.pct > volume::SAFE;
+            let full = if boost { volume::MAX } else { 100 } as f64;
+            x::fill_rounded(&cr, bx, by, bw, bh, bh / 2.0, p.surface0);
+            let fill = bw * (st.pct as f64 / full).min(1.0);
+            if fill >= 1.0 {
+                x::fill_rounded(&cr, bx, by, fill.max(bh), bh, bh / 2.0, if st.muted { p.overlay0 } else { c });
+            }
+            if boost {
+                let safe = bw * volume::SAFE as f64 / full;
+                if !st.muted {
+                    x::fill_rounded(&cr, bx, by, safe, bh, bh / 2.0, p.accent);
+                }
+                x::fill_rounded(&cr, bx + safe - 1.0, by - 3.0, 2.0, bh + 6.0, 1.0, p.text);
+            }
 
-        // percent, right-aligned
-        let (tw, _) = ui.num.measure(&cr, &label);
-        ui.num.draw(&cr, &label, w - 14.0 - tw, h / 2.0, if st.muted { p.overlay1 } else { p.text });
+            // percent, right-aligned
+            let (tw, _) = ui.num.measure(&cr, &label);
+            ui.num.draw(&cr, &label, w - 14.0 - tw, h / 2.0, if st.muted { p.overlay1 } else if boost { p.peach } else { p.text });
+        }
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
@@ -347,7 +366,7 @@ mod tests {
     fn wpctl() {
         assert_eq!(parse_wpctl("Volume: 0.45\n"), Some((45, false)));
         assert_eq!(parse_wpctl("Volume: 0.30 [MUTED]\n"), Some((30, true)));
-        assert_eq!(parse_wpctl("Volume: 1.20"), Some((100, false)));
+        assert_eq!(parse_wpctl("Volume: 1.20"), Some((120, false)));
         assert_eq!(parse_wpctl(""), None);
     }
 
@@ -359,7 +378,9 @@ mod tests {
 
     #[test]
     fn message_roundtrip() {
-        let s = State { kind: Kind::Mic, pct: 7, muted: true };
+        let s = State { kind: Kind::Mic, pct: 7, muted: true, held: false };
+        assert_eq!(State::decode(&s.encode()), Some(s));
+        let s = State { kind: Kind::Volume, pct: 100, muted: false, held: true };
         assert_eq!(State::decode(&s.encode()), Some(s));
         assert_eq!(State::decode("nonsense"), None);
     }
