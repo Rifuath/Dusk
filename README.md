@@ -463,6 +463,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.22.3 | Media buttons on the bar and in the now-playing card, notification actions and the close strip light up under the pointer; the close strip is quiet until hovered |
 | 0.22.2 | Bar (calm): keep awake on is an accent cup on a soft tile instead of green; launcher icons are muted and light up one by one under the pointer, like the buttons beside them |
 | 0.22.1 | Settings: pages no longer run under the Apply bar; tall pages scroll (wheel, or `j` / `k` follows the focus) with a thin scrollbar |
 | 0.22.0 | New power menu: your name, uptime and battery on top, five big tiles (Lock, Suspend, Log out, Restart, Shut down) with `1`–`5` shortcuts, and a clearer "Restart?" confirm on the tile itself |
