@@ -59,6 +59,7 @@ dusk install --darken 0.4                 # even darker backgrounds
 dusk install --no-greeter                 # keep LightDM/SDDM
 dusk configs                              # only rewrite the user configs
 dusk doctor                               # what's detected / missing
+dusk gpu off                              # NVIDIA card off for good (Intel only); `dusk gpu on` undoes it
 dusk palette                              # print the colours
 ```
 
@@ -120,7 +121,9 @@ Everything works from the keyboard too:
 `mod+o`, or the sliders button on the bar, opens a panel on the right edge of the screen:
 
 - **Tiles:** Wi-Fi, Bluetooth, Hotspot, Microphone, Do not disturb, Keep awake, Night light,
-  Power saver.
+  Power saver, and **NVIDIA card** on laptops that have one. That tile opens a page where you
+  turn the card off or on (see [Turning the NVIDIA card off](#turning-the-nvidia-card-off)). The
+  first time, it asks for your password once.
 - **Sliders:** volume and brightness (brightness only when there's a backlight).
 - **Now playing** with ⏮ ⏯ ⏭, when something is playing.
 - **Screenshot, Settings, Lock, Power** buttons.
@@ -382,6 +385,24 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   Now playing comes from one `playerctl --follow` process (no polling) that stops on unlock.
 - **The login screen is text-mode.** No X server or GPU is started just to log in.
 - **Laptops:** TLP, plus NVIDIA RTD3 so the dGPU is fully off unless you `prime-run` something.
+
+### Turning the NVIDIA card off
+
+The Intel GPU always drives the screen. While the NVIDIA card is on, apps use it only when you
+`prime-run` them, and it sleeps when idle. To switch it off completely, so nothing can wake it,
+use the **NVIDIA card** tile in quick settings, run `dusk gpu off`, or use **Turn off** under
+Settings → System. All three use one small root helper (`/usr/local/lib/dusk/gpu`) with a
+sudoers rule for just that helper, so you type your password only the first time.
+`dusk gpu on` (or **Turn on**) brings it back, and `dusk gpu` shows its state.
+
+- **Off** blocks the driver, removes the card from the PCI bus at every boot (a udev rule in
+  `/etc/udev/rules.d/00-dusk-nvidia-off.rules`) and lets its PCIe slot power down. Your
+  session's X server holds the driver, so the card turns off when you **log out**. A small
+  root job (`dusk-gpu-off`) waits for that. It stays off across reboots.
+- **On** removes the rule and brings the card back immediately. **Log out and back in** so
+  `prime-run` can use it.
+- Both rebuild the boot image (`mkinitcpio -P`), because it carries the driver settings.
+- It refuses to turn the card off if it's the only GPU, as on desktops.
 
 ## In a VirtualBox VM
 

@@ -95,7 +95,7 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    fn sudo(&self, args: &[&str]) -> Res {
+    pub(crate) fn sudo(&self, args: &[&str]) -> Res {
         // Started from the Settings app: answer sudo through SUDO_ASKPASS.
         if std::env::var_os("SUDO_ASKPASS").is_some() && std::env::var_os("DUSK_ASKPASS").is_some() {
             let mut a = vec!["-A"];
@@ -106,7 +106,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Write a file owned by root via `sudo install`.
-    fn write_root(&self, path: &str, content: &str, mode: &str) -> Res {
+    pub(crate) fn write_root(&self, path: &str, content: &str, mode: &str) -> Res {
         info(&format!("write {path}"));
         if self.o.dry_run {
             return Ok(());

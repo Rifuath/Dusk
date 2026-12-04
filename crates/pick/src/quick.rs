@@ -1,8 +1,9 @@
 //! Quick settings: a panel on the right edge with toggle tiles (Wi-Fi, Bluetooth, Hotspot, Do
-//! not disturb, keep awake, night light, power saver, microphone), volume and brightness
+//! not disturb, keep awake, night light, power saver, microphone, and the NVIDIA card on hybrid
+//! laptops), volume and brightness
 //! sliders, what's playing with ⏮ ⏯ ⏭, and Screenshot / Settings / Lock / Power.
 //!
-//! Wi-Fi, Bluetooth and Hotspot also have a details page inside the panel (the › on the
+//! Wi-Fi, Bluetooth, Hotspot and GPU also have a details page inside the panel (the › on the
 //! tile): networks or devices to connect to, the connected network as a QR code to share,
 //! the hotspot's name, password and QR code.
 //!
@@ -29,7 +30,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{sys, Config, Palette, Rgb};
+use dusk_core::{gpu, sys, Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +81,8 @@ const G_QR: &str = "\u{f0432}";
 const G_PENCIL: &str = "\u{f03eb}";
 const G_KEY: &str = "\u{f0306}";
 const G_WARN: &str = "\u{f0026}";
+const G_GPU: &str = "\u{f08ae}";
+const G_INFO: &str = "\u{f02fc}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
@@ -91,6 +94,8 @@ enum Item {
     Mic,
     Night,
     Saver,
+    /// The NVIDIA card (only shown when there is one, or we turned it off).
+    Gpu,
     Vol,
     Light,
     Prev,
@@ -132,6 +137,9 @@ struct State {
     hs_busy: bool,
     /// Name and password, read when the hotspot page opens.
     hs: Option<hotspot::Hotspot>,
+    gpu: gpu::State,
+    /// Turning the card on or off (~30 s: the boot image is rebuilt).
+    gpu_busy: bool,
 }
 
 impl State {
@@ -154,6 +162,8 @@ impl State {
             hs_on: hotspot::is_on(),
             hs_busy: false,
             hs: None,
+            gpu: gpu::state(),
+            gpu_busy: false,
         }
     }
 }
@@ -174,6 +184,8 @@ enum Press {
     Stay,
     /// Close the panel, then run this (things that open their own window or grab the screen).
     Run(String),
+    /// Open this details page.
+    Open(Page),
 }
 
 /// Results from background work (scans, connecting, the hotspot).
@@ -188,8 +200,10 @@ enum Msg {
     /// An action finished: Ok(message) or Err(message) for the status line.
     Done(Result<String, String>),
     NeedNetPassword(sources::Item),
-    /// sudo wants the user's password to create the hotspot interface.
-    NeedSudo,
+    /// sudo wants the user's password (the first time) for what this page does.
+    NeedSudo(Page),
+    /// The NVIDIA card's state after turning it on or off.
+    Gpu(gpu::State),
 }
 
 /// Focusable things, row by row (rows drive j / k; columns drive h / l).
@@ -201,6 +215,10 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     let mut y = PAD + HEAD + GAP;
     for pair in [[Item::Wifi, Item::Bt], [Item::Hotspot, Item::Mic], [Item::Dnd, Item::Awake], [Item::Night, Item::Saver]] {
         rows.push(vec![(pair[0], r(PAD, y, half, TILE_H)), (pair[1], r(PAD + half + GAP, y, half, TILE_H))]);
+        y += TILE_H + GAP;
+    }
+    if st.gpu != gpu::State::None {
+        rows.push(vec![(Item::Gpu, r(PAD, y, inner, TILE_H))]);
         y += TILE_H + GAP;
     }
     y += 2.0;
@@ -337,6 +355,10 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
                                 after = Some(cmd);
                                 break;
                             }
+                            Press::Open(pg) => {
+                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                redraw = true;
+                            }
                             Press::Stay => redraw = true,
                         },
                         _ => {}
@@ -375,6 +397,10 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
                             Press::Run(cmd) => {
                                 after = Some(cmd);
                                 break;
+                            }
+                            Press::Open(pg) => {
+                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                redraw = true;
                             }
                             Press::Stay => redraw = true,
                         },
@@ -415,11 +441,12 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
                 }
             }
             Msg::X(_) => {}
-            Msg::NeedSudo => {
+            Msg::NeedSudo(pg) => {
                 st.hs_busy = false;
-                let d = detail.get_or_insert_with(|| open_page(Page::Hotspot, &mut st, &tx, &ui.p));
-                if d.page != Page::Hotspot {
-                    *d = open_page(Page::Hotspot, &mut st, &tx, &ui.p);
+                st.gpu_busy = false;
+                let d = detail.get_or_insert_with(|| open_page(pg, &mut st, &tx, &ui.p));
+                if d.page != pg {
+                    *d = open_page(pg, &mut st, &tx, &ui.p);
                 }
                 d.busy = false;
                 d.status.clear();
@@ -478,8 +505,13 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             st.hs = Some(h);
             st.hs_busy = false;
         }
+        Msg::Gpu(g) => {
+            st.gpu = g;
+            st.gpu_busy = false;
+        }
         Msg::Done(r) => {
             st.hs_busy = false;
+            st.gpu_busy = false;
             if let Some(d) = d {
                 d.busy = false;
                 (d.status, d.status_err) = match r {
@@ -500,7 +532,7 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             }
             return;
         }
-        Msg::X(_) | Msg::NeedSudo => return,
+        Msg::X(_) | Msg::NeedSudo(_) => return,
     }
     // keep the cursor on the same network / device when the list changes under it
     if let (Some(d), Some(k)) = (d, keep) {
@@ -542,6 +574,7 @@ fn page_for(it: Item) -> Option<Page> {
         Item::Wifi => Some(Page::Wifi),
         Item::Bt => Some(Page::Bt),
         Item::Hotspot => Some(Page::Hotspot),
+        Item::Gpu => Some(Page::Gpu),
         _ => None,
     }
 }
@@ -604,13 +637,34 @@ fn toggle_hotspot(st: &mut State, tx: &Sender<Msg>, password: Option<String>) {
             match hotspot::start(password.as_deref()) {
                 Ok(()) => Ok("Hotspot on".to_string()),
                 Err(StartErr::NeedPassword) => {
-                    let _ = tx.send(Msg::NeedSudo);
+                    let _ = tx.send(Msg::NeedSudo(Page::Hotspot));
                     return;
                 }
                 Err(StartErr::Msg(m)) => Err(m),
             }
         };
         let _ = tx.send(Msg::Hs(hotspot::read()));
+        let _ = tx.send(Msg::Done(r));
+    });
+}
+
+/// Turn the NVIDIA card on or off in the background. `password` is for sudo, when it asked.
+fn toggle_gpu(st: &mut State, tx: &Sender<Msg>, password: Option<String>) {
+    if st.gpu_busy || st.gpu == gpu::State::None {
+        return;
+    }
+    st.gpu_busy = true;
+    let on = st.gpu.is_off();
+    bg(tx, move |tx| {
+        let r = match gpu::set(on, password.as_deref()) {
+            Ok(m) => Ok(m),
+            Err(StartErr::NeedPassword) => {
+                let _ = tx.send(Msg::NeedSudo(Page::Gpu));
+                return;
+            }
+            Err(StartErr::Msg(m)) => Err(m),
+        };
+        let _ = tx.send(Msg::Gpu(gpu::state()));
         let _ = tx.send(Msg::Done(r));
     });
 }
@@ -627,6 +681,8 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
             set_bt(st, on, tx, None);
         }
         Item::Hotspot => toggle_hotspot(st, tx, None),
+        // takes a logout and ~30 s: the page says so before anything happens
+        Item::Gpu => return Press::Open(Page::Gpu),
         Item::Dnd => {
             let f = sys::dnd_file();
             if st.dnd {
@@ -762,13 +818,14 @@ enum Page {
     Wifi,
     Bt,
     Hotspot,
+    Gpu,
 }
 
 enum Input {
     NetPassword(sources::Item),
     HsName,
     HsPassword,
-    /// The user's own password, for `sudo iw` (creating the hotspot interface).
+    /// The user's own password for sudo, the first time (installs the page's root helper).
     Sudo,
 }
 
@@ -970,6 +1027,30 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
                 v.push(Row::note("", p.overlay1, "Stays on your Wi-Fi and shares it, on the same channel"));
             }
         }
+        Page::Gpu => {
+            let off = st.gpu.is_off();
+            let sub = if st.gpu_busy {
+                if off { "Turning on…".to_string() } else { "Turning off… (about half a minute)".into() }
+            } else {
+                st.gpu.label().to_string()
+            };
+            v.push(Row { active: !off, ..Row::item(G_GPU, p.green, "NVIDIA card", sub, Act::Toggle) });
+            v.push(Row::note(G_INFO, p.overlay1, "Intel always drives the screen"));
+            match st.gpu {
+                gpu::State::On { .. } => {
+                    v.push(Row::note("", p.overlay1, "Apps use the card only with prime-run"));
+                    v.push(Row::note("", p.overlay1, "Off: removed until you turn it on again,"));
+                    v.push(Row::note("", p.overlay1, "  so nothing can wake it — saves battery"));
+                }
+                gpu::State::OffPending => {
+                    v.push(Row::note(G_WARN, p.peach, "Log out to finish turning it off"));
+                }
+                _ => {
+                    v.push(Row::note("", p.overlay1, "Off for good, even after a reboot"));
+                    v.push(Row::note("", p.overlay1, "On: log out and in, then use prime-run"));
+                }
+            }
+        }
     }
     v
 }
@@ -1101,7 +1182,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
         Key::Char('s') => match d.page {
             Page::Wifi => press_row(d, st, Act::Share, tx, p),
             Page::Hotspot => press_row(d, st, Act::HsShare, tx, p),
-            Page::Bt => {}
+            Page::Bt | Page::Gpu => {}
         },
         Key::Char('r') => match d.page {
             Page::Wifi if st.wifi.enabled => scan_wifi(st, tx, p, false),
@@ -1177,6 +1258,7 @@ fn press_row(d: &mut Detail, st: &mut State, act: Act, tx: &Sender<Msg>, p: &Pal
                 set_bt(st, on, tx, Some(p));
             }
             Page::Hotspot => toggle_hotspot(st, tx, None),
+            Page::Gpu => toggle_gpu(st, tx, None),
         },
         Act::Share => match hotspot::current_network() {
             Ok((ssid, password)) => d.share = Some(Share { title: "Share Wi-Fi", ssid, password }),
@@ -1246,9 +1328,14 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
             if buf.is_empty() {
                 return;
             }
-            st.hs_on = false;
-            toggle_hotspot(st, tx, Some(buf));
-            (d.status, d.status_err) = ("Starting the hotspot…".into(), false);
+            if d.page == Page::Gpu {
+                toggle_gpu(st, tx, Some(buf));
+                (d.status, d.status_err) = ("Working… (about half a minute)".into(), false);
+            } else {
+                st.hs_on = false;
+                toggle_hotspot(st, tx, Some(buf));
+                (d.status, d.status_err) = ("Starting the hotspot…".into(), false);
+            }
             d.busy = true;
         }
         Input::HsName | Input::HsPassword => {
@@ -1439,6 +1526,7 @@ fn main_hint(it: Item) -> &'static str {
         Item::Vol => "h/l volume · H/L fine · m mute · o devices",
         Item::Light => "h/l brightness · H/L fine · jk move · q close",
         Item::Mic => "hjkl move · ⏎ mute · o devices · q close",
+        Item::Gpu => "hjkl move · ⏎ on/off page · q close",
         _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
         _ => "hjkl move · ⏎ select · q close",
     }
@@ -1482,6 +1570,14 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         Item::Awake => (st.awake, if st.awake { G_AWAKE } else { G_AWAKE_OFF }, "Keep awake", if st.awake { "Screen stays on".into() } else { "Off".into() }),
         Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
         Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
+        Item::Gpu => {
+            let sub = match (st.gpu_busy, st.gpu.is_off()) {
+                (true, true) => "Turning on…".into(),
+                (true, false) => "Turning off…".into(),
+                _ => st.gpu.short().into(),
+            };
+            (!st.gpu.is_off(), G_GPU, "NVIDIA card", sub)
+        }
         Item::Mic => match st.mic {
             None => (false, G_MIC_OFF, "Microphone", "None found".into()),
             Some((_, muted)) => (!muted, if muted { G_MIC_OFF } else { G_MIC }, "Microphone", if muted { "Muted".into() } else { "On".into() }),
@@ -1578,6 +1674,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
             (None, Page::Wifi) => "Wi-Fi",
             (None, Page::Bt) => "Bluetooth",
             (None, Page::Hotspot) => "Hotspot",
+            (None, Page::Gpu) => "Graphics",
         };
         fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.surface0);
         ui.icon.draw_centered(&cr, G_BACK, PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.text);
@@ -1661,7 +1758,10 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                 Input::NetPassword(it) => (format!("Password for {}", it.label), true),
                 Input::HsName => ("Hotspot name".to_string(), false),
                 Input::HsPassword => ("Hotspot password (8–63 characters)".to_string(), false),
-                Input::Sudo => ("Your password (asked only once) — sudo sets up the hotspot".to_string(), true),
+                Input::Sudo => (
+                    if d.page == Page::Gpu { "Your password (asked only once) — sudo switches the card" } else { "Your password (asked only once) — sudo sets up the hotspot" }.to_string(),
+                    true,
+                ),
             };
             ui.small.draw_clipped(&cr, &label, PAD + 2.0, y0 + 7.0, fw - PAD * 2.0, p.subtext0);
             let (bx, by, bw, bh) = (PAD, y0 + 18.0, fw - PAD * 2.0, 32.0);
@@ -1700,6 +1800,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                     Page::Wifi => "⏎ connect · s share · r scan · dd forget · h back",
                     Page::Bt => "⏎ connect · t on/off · r scan · dd forget · h back",
                     Page::Hotspot => "⏎ edit / switch · s QR code · h back",
+                    Page::Gpu => "⏎ turn on / off · h back",
                 }
             };
             ui.small.draw_clipped(&cr, hint, PAD + 2.0, sy, fw - PAD * 2.0, p.overlay0);
@@ -1749,6 +1850,8 @@ mod tests {
             hs_on: false,
             hs_busy: false,
             hs: None,
+            gpu: gpu::State::None,
+            gpu_busy: false,
         }
     }
 

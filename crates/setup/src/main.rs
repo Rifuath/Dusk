@@ -6,9 +6,11 @@
 //!   dusk greeter        only set up the login screen (greetd + dusk-greet)
 //!   dusk input         apply the touchpad/mouse settings now (i3 runs this at login)
 //!   dusk doctor         show what was detected and what's missing
+//!   dusk gpu [on|off]   turn the NVIDIA card of a hybrid laptop off or on (or show its state)
 //!   dusk palette        print the colours in use
 
 mod detect;
+mod gpu;
 mod gui;
 mod render;
 mod steps;
@@ -36,6 +38,13 @@ enum Cmd {
     Input,
     /// Show detected hardware and missing pieces
     Doctor,
+    /// Turn the NVIDIA card off completely or back on (hybrid laptops), or show its state
+    Gpu {
+        #[arg(value_parser = ["on", "off", "status"])]
+        action: Option<String>,
+        #[command(flatten)]
+        o: Opts,
+    },
     /// Print the palette (with the darkening applied)
     Palette {
         #[arg(long, default_value = "manhattan")]
@@ -86,7 +95,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "doctor", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -121,6 +130,16 @@ fn main() {
             }
             Ok(())
         }
+        Cmd::Gpu { action, o } => match action.as_deref().unwrap_or("status") {
+            "status" => {
+                println!("NVIDIA GPU: {}", dusk_core::gpu::state().label());
+                Ok(())
+            }
+            a => {
+                let hw = detect::detect();
+                steps::Ctx::new(&o, &hw).and_then(|c| gpu::set(&c, a == "on"))
+            }
+        },
         Cmd::Doctor => {
             detect::detect().report();
             Ok(())

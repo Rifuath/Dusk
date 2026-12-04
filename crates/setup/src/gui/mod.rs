@@ -1740,10 +1740,11 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut y = title(ui, area, "System", "Things that need your password (sudo)");
+    let gpu = dusk_core::gpu::state();
     let hw = app.hw();
     let facts = [
         ("Machine", if hw.is_vm() { format!("virtual machine ({})", hw.virt) } else { "real hardware".into() }),
-        ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} — needs nvidia-580xx-dkms (AUR)") } else { n }).unwrap_or_else(|| "none".into())),
+        ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} — needs nvidia-580xx-dkms (AUR)") } else { n }).unwrap_or_else(|| if gpu.is_off() { "turned off".into() } else { "none".into() })),
         ("Laptop battery", if hw.battery { "yes — TLP power saving".into() } else { "no".into() }),
         ("Login manager", hw.display_manager.clone().unwrap_or_else(|| "none".into())),
         ("Missing tools", if hw.missing_tools.is_empty() { "none".into() } else { hw.missing_tools.join(", ") }),
@@ -1776,6 +1777,21 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         x0 += w + 8.0;
     }
     y += 60.0;
+    // the NVIDIA card of a hybrid laptop: off for good, or on (with the same password)
+    if gpu != dusk_core::gpu::State::None && !app.hw().nvidia_legacy {
+        let label = format!("NVIDIA card: {} · Intel always drives the screen", gpu.label());
+        let (blabel, args): (&str, &[&str]) = if gpu.is_off() { ("Turn on", &["gpu", "on", "--yes"]) } else { ("Turn off", &["gpu", "off", "--yes"]) };
+        let w = ui.measure(&ui.f.bold, blabel) + 24.0;
+        if ui.button("job-gpu", R::new(area.x, y, w, 30.0), blabel, false) && !app.job_running {
+            if app.password.is_empty() {
+                app.status = ("Type your password first".into(), true);
+            } else {
+                start_job(app, args, tx.clone());
+            }
+        }
+        ui.f.body.draw_clipped(ui.cr, &label, area.x + w + 12.0, y + 15.0, area.w - w - 12.0, ui.p.subtext0);
+        y += 42.0;
+    }
     // log
     let lr = R::new(area.x, y, area.w, (area.y + area.h) - y);
     ui.rect(lr, 8.0, ui.p.crust);
