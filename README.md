@@ -463,6 +463,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.21.0 | Calm bar style (the new default): one icon colour with colour only for state, a status pill for Wi-Fi / Bluetooth / volume / battery, plain utility icons with a hover highlight, date + time clock, CPU / RAM / disk only when busy; the old look is `style = "colourful"` |
 | 0.20.2 | Esc closes the Wi-Fi or Bluetooth page opened from the bar (`h` still goes back to quick settings) |
 | 0.20.1 | The bar's Wi-Fi and Bluetooth icons (and `mod+Shift+n` / `mod+Shift+b`) open quick settings on its Wi-Fi or Bluetooth page instead of the old popup |
 | 0.20.0 | The launcher has vim keys (`/` searches, `j k` move) and a new look without the search icon: two-line rows, highlighted matches and a NORMAL / SEARCH mode line; `n`, Ctrl+Enter or right-click opens an app on the NVIDIA card |
