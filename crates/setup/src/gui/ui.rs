@@ -147,6 +147,8 @@ pub struct Ui<'a> {
     /// The current row's label and description, drawn once its control has been placed so
     /// the text can stop short of it (see `row_text` / `flush_row`).
     pending: Option<RowText>,
+    /// Lowest point drawn so far (how tall the page is, for scrolling).
+    pub bottom: std::cell::Cell<f64>,
 }
 
 struct RowText {
@@ -164,7 +166,7 @@ struct RowText {
 
 impl<'a> Ui<'a> {
     pub fn new(cr: &'a cairo::Context, p: &'a Palette, f: &'a Fonts, inp: &'a mut Input, st: &'a mut Persist) -> Ui<'a> {
-        Ui { cr, p, f, inp, st, changed: false, hovered: None, order: vec![], row_r: None, kbd_r: None, index: None, again: false, pending: None }
+        Ui { cr, p, f, inp, st, changed: false, hovered: None, order: vec![], row_r: None, kbd_r: None, index: None, again: false, pending: None, bottom: std::cell::Cell::new(0.0) }
     }
 
     /// Register a keyboard-focusable control drawn at `r`. Draws the focus highlight (the whole
@@ -240,7 +242,13 @@ impl<'a> Ui<'a> {
         (hov, clicked)
     }
 
+    fn reach(&self, y: f64) {
+        if y > self.bottom.get() {
+            self.bottom.set(y);
+        }
+    }
     pub fn text(&self, f: &Font, s: &str, x: f64, cy: f64, c: Rgb) -> f64 {
+        self.reach(cy + 10.0);
         f.draw(self.cr, s, x, cy, c)
     }
     pub fn text_right(&mut self, f: &Font, s: &str, right: f64, cy: f64, c: Rgb) -> f64 {
@@ -296,6 +304,7 @@ impl<'a> Ui<'a> {
         f.measure(self.cr, s).0
     }
     pub fn rect(&self, r: R, rad: f64, c: Rgb) {
+        self.reach(r.y + r.h);
         fill_rounded(self.cr, r.x, r.y, r.w, r.h, rad, c);
     }
     pub fn stroke(&self, r: R, rad: f64, c: Rgb, wdt: f64) {

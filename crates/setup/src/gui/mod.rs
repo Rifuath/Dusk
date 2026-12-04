@@ -126,6 +126,8 @@ pub(super) struct App {
     log: Vec<String>,
     browser: Option<Vec<PathBuf>>,
     browser_scroll: usize,
+    /// The page scrolled down this far (when it's taller than the window), and for which page.
+    page_scroll: (Page, f64),
     /// The pictures list is being (re)scanned.
     browser_loading: bool,
     /// Last scan of the picture folders, shown at once next time while it's re-checked.
@@ -286,6 +288,7 @@ pub fn run() -> Res<()> {
         log: vec![],
         browser: None,
         browser_scroll: 0,
+        page_scroll: (Page::Appearance, 0.0),
         browser_loading: false,
         pics: None,
         wall: None,
@@ -779,8 +782,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
         if app.browser.is_some() {
             browser(&mut ui, app, fw, fh);
         } else {
-            let area = R::new(app.side + 28.0, 22.0, fw - app.side - 56.0, fh - FOOTER - 22.0);
-            render_page(&mut ui, app, area, tx);
+            page_scrolled(&mut ui, app, fw, fh, tx);
             footer(&mut ui, app, fw, fh);
         }
         if let Some((click, mouse, wheel)) = hidden {
@@ -809,6 +811,67 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
         app.status = (String::new(), false);
     }
     Ok(changed || (had_click && inp.click.is_none()) || again)
+}
+
+/// The page, clipped above the footer and scrolled when it's taller than the window: the wheel
+/// (where nothing inside takes it) scrolls, and the keyboard focus is kept in view.
+fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>) {
+    let view = R::new(app.side, 0.0, fw - app.side, fh - FOOTER);
+    if app.page_scroll.0 != app.page {
+        app.page_scroll = (app.page, 0.0);
+    }
+    let scroll = app.page_scroll.1;
+    // the page sees the pointer in its own (scrolled) coordinates; a click on the footer isn't its
+    let mouse = ui.inp.mouse;
+    let click = ui.inp.click;
+    ui.inp.mouse = if view.contains(mouse) { (mouse.0, mouse.1 + scroll) } else { (-1e4, -1e4) };
+    ui.inp.click = click.filter(|&c| view.contains(c)).map(|c| (c.0, c.1 + scroll));
+    let offered = ui.inp.click.is_some();
+    let _ = ui.cr.save();
+    ui.cr.rectangle(view.x, view.y, view.w, view.h);
+    ui.cr.clip();
+    ui.cr.translate(0.0, -scroll);
+    ui.bottom.set(0.0);
+    let area = R::new(app.side + 28.0, 22.0, fw - app.side - 56.0, fh - FOOTER - 22.0);
+    render_page(ui, app, area, tx);
+    let _ = ui.cr.restore();
+    // put back what the page didn't use
+    ui.inp.mouse = mouse;
+    if !(offered && ui.inp.click.is_none()) {
+        ui.inp.click = click;
+    }
+
+    let content = ui.bottom.get() + 18.0;
+    let max = (content - view.h).max(0.0);
+    let mut s = scroll;
+    if ui.inp.wheel != 0 && view.contains(mouse) {
+        s += ui.inp.wheel as f64 * 48.0;
+        ui.inp.wheel = 0;
+    }
+    if ui.st.reveal {
+        if let Some(k) = ui.kbd_r {
+            if k.y - 12.0 < s {
+                s = k.y - 12.0;
+            } else if k.y + k.h + 12.0 > s + view.h {
+                s = k.y + k.h + 12.0 - view.h;
+            }
+        }
+    }
+    s = s.clamp(0.0, max);
+    if s != scroll {
+        app.page_scroll.1 = s;
+        ui.again = true;
+    }
+    // a thin scrollbar when there's more
+    if max > 0.0 {
+        let track = view.h - 16.0;
+        let bh = (track * view.h / content).max(24.0);
+        let by = 8.0 + (track - bh) * (scroll / max);
+        let (r, g, b) = ui.p.overlay0.f();
+        ui.cr.set_source_rgba(r, g, b, 0.5);
+        x::rounded(ui.cr, fw - 7.0, by, 3.0, bh, 1.5);
+        let _ = ui.cr.fill();
+    }
 }
 
 // ---------------------------------------------------------------- chrome
