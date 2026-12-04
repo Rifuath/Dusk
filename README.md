@@ -405,6 +405,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.17.2 | Hotspot works while you stay on Wi-Fi and shares that connection: it now runs with hostapd (Intel cards refused it through NetworkManager); the one-time password installs a small root helper; turning Wi-Fi off stops the hotspot |
 | 0.17.1 | Hotspot asks for your sudo password only once (it then installs a sudoers rule for just that command), and says when too many wrong tries have locked sudo; the number pad types digits in password and text fields; quick settings shows the keys for the focused tile along the bottom |
 | 0.17.0 | Quick settings details pages for Wi-Fi, Bluetooth and the new Hotspot tile: join networks, share the connected Wi-Fi as a QR code, pair devices, and a portable hotspot that shares your Wi-Fi (editable name and password, QR code to join); all with vim keys; Screenshot moves to the bottom row |
 | 0.16.2 | See-through bar: a Background opacity slider on the Bar page lets the wallpaper show through (needs the compositor; the bar goes solid while it is off); Dusk Settings opens only one window, and opening it again focuses the open one |
