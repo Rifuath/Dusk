@@ -482,6 +482,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.25.4 | Lock screen: more room between the profile picture and name and the password field |
 | 0.25.3 | Lock screen: the clock, profile picture, name and password field sit together as one centred group |
 | 0.25.2 | Lock screen redesigned: centred big clock in your 12/24-hour format, large round profile picture, password pill with a ⏎ button, now-playing card at the bottom. Login screen: smaller console font (about 190 columns on 1080p, set by the greeter itself), centred layout like the lock screen |
 | 0.25.1 | Redesigned screenshot popup (labelled tiles); new login screen layout that fills the console, with a Terminus console font sized for the screen |
