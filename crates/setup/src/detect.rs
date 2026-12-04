@@ -54,12 +54,45 @@ fn has(cmd: &str) -> bool {
     !output("sh", &["-c", &format!("command -v {cmd}")]).is_empty()
 }
 
+/// First NVIDIA display controller, named like lspci would ("NVIDIA Corporation GA107M [...]").
+/// Reads sysfs + pci.ids instead of running lspci: lspci reads every device's config space,
+/// which wakes a runtime-suspended dGPU (≈2 s stall and wasted power on hybrid laptops).
+fn nvidia_gpu() -> Option<String> {
+    let read = |p: &Path| std::fs::read_to_string(p).ok().map(|s| s.trim().trim_start_matches("0x").to_lowercase());
+    let dev = std::fs::read_dir("/sys/bus/pci/devices").ok()?.flatten().find_map(|d| {
+        let p = d.path();
+        // class 0x0300xx = VGA, 0x0302xx = 3D controller
+        let class = read(&p.join("class"))?;
+        (read(&p.join("vendor"))? == "10de" && (class.starts_with("0300") || class.starts_with("0302")))
+            .then(|| read(&p.join("device")))
+            .flatten()
+    })?;
+    let name = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"]
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .and_then(|ids| {
+            let mut in_nvidia = false;
+            for l in ids.lines() {
+                if !l.starts_with('\t') && !l.starts_with('#') && !l.is_empty() {
+                    if in_nvidia {
+                        break;
+                    }
+                    in_nvidia = l.starts_with("10de ");
+                } else if in_nvidia {
+                    if let Some(rest) = l.strip_prefix('\t').and_then(|r| r.strip_prefix(&dev)) {
+                        if rest.starts_with(' ') {
+                            return Some(rest.trim().to_string());
+                        }
+                    }
+                }
+            }
+            None
+        });
+    Some(format!("NVIDIA Corporation {}", name.unwrap_or_else(|| format!("device {dev}"))))
+}
+
 pub fn detect() -> Hw {
-    let lspci = output("lspci", &[]);
-    let nvidia = lspci
-        .lines()
-        .find(|l| l.contains("NVIDIA") && (l.contains("VGA") || l.contains("3D")))
-        .map(|l| l.split(": ").nth(1).unwrap_or(l).to_string());
+    let nvidia = nvidia_gpu();
     // Pascal and older (GTX 10xx/9xx/7xx, MX1xx/2xx/3xx) are not supported by the 590+ driver.
     let nvidia_legacy = nvidia.as_ref().map(|n| {
         let n = n.to_uppercase();
