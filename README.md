@@ -131,10 +131,12 @@ Wi-Fi, Bluetooth and Hotspot have a **details page** inside the panel (the › o
   connected network as a QR code that a phone camera can join.
 - **Bluetooth:** devices to connect, disconnect or pair (it searches while the page is open).
 - **Hotspot:** shares your Wi-Fi connection with other devices. Change its name and password,
-  or show a QR code to join. It runs beside your Wi-Fi on a second, virtual interface, so it
-  stays on the same channel as your network. Creating that interface needs root once per boot:
-  the panel asks for your password and passes it to `sudo`. It needs `dnsmasq` (installed by
-  Dusk; on older installs run `sudo pacman -S dnsmasq`).
+  or show a QR code to join. You stay connected to your Wi-Fi: the hotspot runs beside it on
+  a second, virtual interface (with `hostapd`, `dnsmasq` and an nftables NAT rule), on the same
+  channel as your network. That needs root: the first time, the panel asks for your password,
+  passes it to `sudo`, and installs a small helper (`/usr/local/lib/dusk/hotspot`) with a
+  sudoers rule for just it, so it never asks again. It needs `hostapd` and `dnsmasq`
+  (installed by Dusk; on older installs run `sudo pacman -S hostapd dnsmasq`).
 
 It's driven with vim keys: `h` `j` `k` `l` move (arrows work too), and on a slider `h` / `l`
 change it by 5 and `H` / `L` by 1. `Enter` or `Space` toggles or presses, `o` opens a tile's

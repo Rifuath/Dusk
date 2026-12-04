@@ -560,6 +560,9 @@ fn set_wifi(st: &mut State, on: bool) {
         st.wifi.ssid = None;
         st.nets.clear();
         // the radio going off takes the hotspot with it
+        if st.hs_on {
+            std::thread::spawn(|| hotspot::stop());
+        }
         st.hs_on = false;
     }
     sys::poke_bar();
@@ -950,12 +953,14 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
                 }
                 None => v.push(Row::note("", p.overlay1, "Loading…")),
             }
-            if !hotspot::have_dnsmasq() {
+            if !hotspot::have_hostapd() {
+                v.push(Row::note(G_WARN, p.red, "Needs hostapd: sudo pacman -S hostapd"));
+            } else if !hotspot::have_dnsmasq() {
                 v.push(Row::note(G_WARN, p.red, "Needs dnsmasq: sudo pacman -S dnsmasq"));
             } else if st.wifi.ssid.is_none() && !st.wifi.wired {
                 v.push(Row::note(G_WARN, p.peach, "Not online — devices will get no internet"));
             } else {
-                v.push(Row::note("", p.overlay1, "Uses your Wi-Fi's channel; asks for your password once per boot"));
+                v.push(Row::note("", p.overlay1, "Stays on your Wi-Fi and shares it, on the same channel"));
             }
         }
     }
@@ -1255,7 +1260,7 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
             }
             bg(tx, move |tx| {
                 let r = if name { hotspot::set_ssid(&buf) } else { hotspot::set_password(&buf) };
-                // a running hotspot picks the change up on restart (no root needed: the interface stays)
+                // a running hotspot picks the change up on restart (the helper needs no password by now)
                 let r = r.and_then(|_| {
                     if restart {
                         hotspot::stop()?;
@@ -1644,7 +1649,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                 Input::NetPassword(it) => (format!("Password for {}", it.label), true),
                 Input::HsName => ("Hotspot name".to_string(), false),
                 Input::HsPassword => ("Hotspot password (8–63 characters)".to_string(), false),
-                Input::Sudo => ("Your password (asked only once) — sudo creates the hotspot".to_string(), true),
+                Input::Sudo => ("Your password (asked only once) — sudo sets up the hotspot".to_string(), true),
             };
             ui.small.draw_clipped(&cr, &label, PAD + 2.0, y0 + 7.0, fw - PAD * 2.0, p.subtext0);
             let (bx, by, bw, bh) = (PAD, y0 + 18.0, fw - PAD * 2.0, 32.0);

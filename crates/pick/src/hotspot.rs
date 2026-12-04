@@ -2,15 +2,17 @@
 //! password to share it as a QR code.
 //!
 //! The laptop stays on its Wi-Fi network: a second, virtual interface (`dusk-ap`) on the same
-//! card runs the access point, and NetworkManager's "shared" mode hands out addresses (with
-//! dnsmasq) and NATs to the uplink. The card can run only one channel, so the hotspot follows
-//! the channel of the network it's on.
+//! card runs the access point with hostapd, dnsmasq hands out addresses and nftables NATs the
+//! clients to the uplink. The card can run only one channel, so the hotspot follows the
+//! channel of the network it's on. NetworkManager can't run it: its wpa_supplicant puts the
+//! interface in station mode first, and cards allowing one station interface (Intel) refuse.
 //!
-//! Creating the interface needs root, once per boot: `sudo iw`. The first time, sudo wants the
-//! password typed in the quick settings panel (no polkit agent needed); with it we also install
-//! a sudoers rule allowing just that `iw` command, so it never asks again. Stopping the hotspot
-//! doesn't remove the interface, only tells NetworkManager to leave it alone.
-
+//! All that needs root, so a small helper script (`hotspot-helper.sh`, built into this
+//! binary) is installed as root with a sudoers rule allowing just it. The first time, sudo
+//! wants the password typed in the quick settings panel (no polkit agent needed); after that
+//! it never asks again, unless a newer Dusk ships a changed helper.
+//!
+//! The name and password live in the NetworkManager profile `dusk-hotspot` (never activated).
 use dusk_core::sys::{nmcli_fields, output};
 use std::io::Write;
 use std::path::Path;
@@ -19,6 +21,10 @@ use std::process::{Command, Stdio};
 pub const IFACE: &str = "dusk-ap";
 pub const CON: &str = "dusk-hotspot";
 pub const SUDOERS: &str = "/etc/sudoers.d/dusk-hotspot";
+pub const HELPER: &str = "/usr/local/lib/dusk/hotspot";
+const HELPER_SRC: &str = include_str!("hotspot-helper.sh");
+/// Where the helper keeps hostapd's pid while the hotspot runs.
+const HOSTAPD_PID: &str = "/run/dusk-hotspot/hostapd.pid";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hotspot {
@@ -53,22 +59,29 @@ pub fn wifi_dev() -> Option<String> {
     })
 }
 
-pub fn have_dnsmasq() -> bool {
+fn have(prog: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
-    let found = path.split(':').chain(["/usr/bin", "/usr/sbin", "/sbin"]).any(|d| Path::new(d).join("dnsmasq").exists());
+    let found = path.split(':').chain(["/usr/bin", "/usr/sbin", "/sbin"]).any(|d| Path::new(d).join(prog).exists());
     found
 }
 
-fn iface_exists() -> bool {
-    Path::new("/sys/class/net").join(IFACE).exists()
+pub fn have_dnsmasq() -> bool {
+    have("dnsmasq")
+}
+
+pub fn have_hostapd() -> bool {
+    have("hostapd")
 }
 
 fn profile_exists() -> bool {
     output("nmcli", &["-t", "-f", "NAME", "connection", "show"]).lines().any(|l| nmcli_fields(l).first().map(String::as_str) == Some(CON))
 }
 
+/// hostapd (started by the helper) is running.
 pub fn is_on() -> bool {
-    output("nmcli", &["-t", "-f", "NAME", "connection", "show", "--active"]).lines().any(|l| nmcli_fields(l).first().map(String::as_str) == Some(CON))
+    let pid = std::fs::read_to_string(HOSTAPD_PID).unwrap_or_default();
+    let pid = pid.trim();
+    !pid.is_empty() && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "hostapd")
 }
 
 /// Current settings and state; creates the profile (with a fresh password) the first time.
@@ -158,9 +171,9 @@ fn ap_mac(card: &str) -> Option<String> {
     Some(b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":"))
 }
 
-/// Run `sudo ARGS`; `password` None = don't ask (`-n`), else feed it on stdin.
-/// Ok(()) or Err(lower-cased stderr).
-fn sudo(args: &[&str], password: Option<&str>) -> Result<(), String> {
+/// Run `sudo ARGS`. `password` Some = sudo may ask for it (fed on stdin); None = it mustn't
+/// ask (`-n`), and `input` goes to the command's stdin. Ok(()) or Err(lower-cased stderr).
+fn sudo(args: &[&str], password: Option<&str>, input: &str) -> Result<(), String> {
     let mut a = vec![];
     match password {
         Some(_) => a.extend(["-S", "-p", ""]),
@@ -175,73 +188,91 @@ fn sudo(args: &[&str], password: Option<&str>) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("sudo: {e}"))?;
     if let Some(mut i) = child.stdin.take() {
-        if let Some(pw) = password {
-            let _ = writeln!(i, "{pw}");
+        match password {
+            Some(pw) => {
+                let _ = writeln!(i, "{pw}");
+            }
+            None => {
+                let _ = i.write_all(input.as_bytes());
+            }
         }
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).to_lowercase())
+        Err(String::from_utf8_lossy(&out.stderr).to_string())
     }
 }
 
-/// The sudoers rule letting `user` create the hotspot interface without a password.
+/// The sudoers rule letting `user` run the hotspot helper without a password.
 pub fn sudoers_rule(user: &str) -> Option<String> {
     let ok = !user.is_empty() && user.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) && !user.starts_with('-');
     ok.then(|| {
         format!(
-            "# Written by Dusk: lets the quick settings hotspot create its interface without a password.\n\
-             {user} ALL=(root) NOPASSWD: /usr/bin/iw dev * interface add {IFACE} type __ap addr *\n"
+            "# Written by Dusk: lets the quick settings hotspot start and stop without a password.\n\
+             {user} ALL=(root) NOPASSWD: {HELPER}\n"
         )
     })
 }
 
-/// Install the sudoers rule (checked by visudo first, so a bad file can't break sudo).
-fn install_rule(password: &str) {
+/// The installed helper is the one this binary carries.
+fn helper_current() -> bool {
+    std::fs::read_to_string(HELPER).is_ok_and(|s| s == HELPER_SRC)
+}
+
+/// Install the helper and its sudoers rule as root (the rule checked by visudo first, so a
+/// bad file can't break sudo).
+fn install(password: &str) -> Result<(), StartErr> {
     let user = std::env::var("USER").unwrap_or_default();
-    let Some(rule) = sudoers_rule(&user) else { return };
-    let tmp = std::env::temp_dir().join(format!("dusk-sudoers-{}", std::process::id()));
-    if std::fs::write(&tmp, rule).is_err() {
-        return;
+    let rule = sudoers_rule(&user).ok_or_else(|| StartErr::Msg(format!("Unusual user name {user:?}")))?;
+    let dir = std::env::temp_dir().join(format!("dusk-hotspot-{}", std::process::id()));
+    let _ = std::fs::create_dir(&dir);
+    let (helper, sudoers) = (dir.join("helper"), dir.join("sudoers"));
+    if std::fs::write(&helper, HELPER_SRC).is_err() || std::fs::write(&sudoers, rule).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(StartErr::Msg("Can't write temporary files".into()));
     }
     // sudo skips dotted names in sudoers.d, so the file only counts once visudo approves it
     let script = format!(
-        "t=/etc/sudoers.d/.dusk-hotspot.tmp; install -m 0440 -o root -g root \"$1\" $t && visudo -cqf $t && mv $t {SUDOERS} || {{ rm -f $t; exit 1; }}"
+        "install -d -m 755 /usr/local/lib/dusk && install -m 0755 -o root -g root \"$1\" {HELPER} || exit 1; \
+         t=/etc/sudoers.d/.dusk-hotspot.tmp; install -m 0440 -o root -g root \"$2\" $t && visudo -cqf $t && mv $t {SUDOERS} || {{ rm -f $t; exit 1; }}"
     );
-    let _ = sudo(&["sh", "-c", &script, "sh", tmp.to_str().unwrap_or_default()], Some(password));
-    let _ = std::fs::remove_file(&tmp);
+    let r = sudo(&["sh", "-c", &script, "sh", path_str(&helper), path_str(&sudoers)], Some(password), "");
+    let _ = std::fs::remove_dir_all(&dir);
+    r.map_err(|e| sudo_err(&e, true))
 }
 
-/// Create the virtual interface as root. `password` None = try without asking (the sudoers
-/// rule, or sudo still remembering the password).
-fn add_iface(card: &str, mac: &str, password: Option<&str>) -> Result<(), StartErr> {
-    let r = sudo(&["/usr/bin/iw", "dev", card, "interface", "add", IFACE, "type", "__ap", "addr", mac], password);
-    let err = match r {
-        Ok(()) => {
-            if let Some(pw) = password {
-                install_rule(pw);
-            }
-            return Ok(());
-        }
-        Err(e) => e,
-    };
-    if err.contains("locked") || err.contains("failed login") {
-        Err(StartErr::Msg("Too many wrong tries: sudo is locked for ~10 minutes".into()))
-    } else if password.is_none() && err.contains("password") {
-        Err(StartErr::NeedPassword)
-    } else if err.contains("incorrect password") || err.contains("sorry, try again") {
-        Err(StartErr::Msg("Wrong password (3 wrong tries lock sudo for 10 min)".into()))
-    } else if err.contains("not in the sudoers") || err.contains("not allowed") {
-        Err(StartErr::Msg("Your account can't use sudo".into()))
+fn path_str(p: &Path) -> &str {
+    p.to_str().unwrap_or_default()
+}
+
+/// What a failed sudo means for the user.
+fn sudo_err(err: &str, asked: bool) -> StartErr {
+    let e = err.to_lowercase();
+    if e.contains("locked") || e.contains("failed login") {
+        StartErr::Msg("Too many wrong tries: sudo is locked for ~10 minutes".into())
+    } else if !asked && e.contains("password is required") {
+        StartErr::NeedPassword
+    } else if e.contains("incorrect password") || e.contains("sorry, try again") {
+        StartErr::Msg("Wrong password (3 wrong tries lock sudo for 10 min)".into())
+    } else if e.contains("not in the sudoers") || e.contains("not allowed") {
+        StartErr::Msg("Your account can't use sudo".into())
     } else {
-        Err(StartErr::Msg(format!("Couldn't create the hotspot interface: {}", err.lines().next().unwrap_or("").trim())))
+        StartErr::Msg(err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("The hotspot helper failed").to_string())
     }
 }
 
-/// Turn the hotspot on. Blocks for a few seconds.
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Turn the hotspot on. `password` is the user's, for sudo, when it asked (installs the
+/// helper). Blocks for a few seconds.
 pub fn start(password: Option<&str>) -> Result<(), StartErr> {
+    if !have_hostapd() {
+        return Err(StartErr::Msg("Needs hostapd: sudo pacman -S hostapd".into()));
+    }
     if !have_dnsmasq() {
         return Err(StartErr::Msg("Needs dnsmasq: sudo pacman -S dnsmasq".into()));
     }
@@ -251,40 +282,33 @@ pub fn start(password: Option<&str>) -> Result<(), StartErr> {
     }
     let addr = std::fs::read_to_string(format!("/sys/class/net/{card}/address")).unwrap_or_default();
     let mac = ap_mac(&addr).ok_or_else(|| StartErr::Msg("Can't read the Wi-Fi card's address".into()))?;
-    if !profile_exists() {
-        create().map_err(StartErr::Msg)?;
+    let hs = read();
+    if hs.ssid.is_empty() || hs.password.len() < 8 {
+        return Err(StartErr::Msg("Set the hotspot's name and password first".into()));
     }
-    if !iface_exists() {
-        add_iface(&card, &mac, password)?;
-        // NetworkManager needs a moment to notice the new interface
-        for _ in 0..30 {
-            if output("nmcli", &["-t", "-f", "DEVICE", "device"]).lines().any(|l| l == IFACE) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+    match password {
+        Some(pw) => install(pw)?,
+        None if !helper_current() => return Err(StartErr::NeedPassword),
+        None => {}
     }
     // one radio, one channel: the hotspot has to sit on the uplink's
     let info = output("iw", &["dev", &card, "info"]);
     let (ch, freq) = channel_of(&info).unwrap_or((6, 2437));
-    let band = if freq < 3000 { "bg" } else { "a" };
-    let ch = ch.to_string();
-    run("nmcli", &["device", "set", IFACE, "managed", "yes"]).map_err(StartErr::Msg)?;
-    run("nmcli", &["connection", "modify", CON, "802-11-wireless.band", band, "802-11-wireless.channel", &ch, "802-11-wireless.cloned-mac-address", &mac])
-        .map_err(StartErr::Msg)?;
-    run("nmcli", &["--wait", "25", "connection", "up", CON, "ifname", IFACE]).map(|_| ()).map_err(|e| {
-        let _ = run("nmcli", &["device", "set", IFACE, "managed", "no"]);
-        StartErr::Msg(if freq >= 5000 { format!("{e} (5 GHz channel {ch} may not allow a hotspot)") } else { e })
+    let input = format!("{}\n{}\n", hex(&hs.ssid), hs.password);
+    sudo(&[HELPER, "start", &card, &ch.to_string(), &mac], None, &input).map_err(|e| match sudo_err(&e, false) {
+        StartErr::Msg(m) if freq >= 5000 => StartErr::Msg(format!("{m} (5 GHz channel {ch} may not allow a hotspot)")),
+        e => e,
     })
 }
 
 pub fn stop() -> Result<(), String> {
-    let r = run("nmcli", &["connection", "down", CON]).map(|_| ());
-    // keep NetworkManager from joining networks on the leftover interface
-    if iface_exists() {
-        let _ = run("nmcli", &["device", "set", IFACE, "managed", "no"]);
+    if !Path::new(HELPER).exists() {
+        return Ok(());
     }
-    r
+    sudo(&[HELPER, "stop"], None, "").map_err(|e| match sudo_err(&e, false) {
+        StartErr::NeedPassword => "Turn the hotspot on once to set it up".into(),
+        StartErr::Msg(m) => m,
+    })
 }
 
 /// The network the Wi-Fi card is connected to: (ssid, password; None = open network).
