@@ -261,7 +261,9 @@ struct Ui {
     icon: Font,
 }
 
-pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
+/// `page`: open straight on that details page ("wifi", "bluetooth", "hotspot", "gpu");
+/// back (h / Esc) still goes to the main panel.
+pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     let ui = Ui {
         p: cfg.palette(),
         font: Font::new(&cfg.font),
@@ -289,7 +291,14 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
     }
     let (mut row, mut col) = (0usize, 0usize);
     let mut dragging: Option<Item> = None;
-    let mut detail: Option<Detail> = None;
+    let page = match page {
+        Some("wifi") => Some(Page::Wifi),
+        Some("bluetooth") if st.bt.is_some() => Some(Page::Bt),
+        Some("hotspot") => Some(Page::Hotspot),
+        Some("gpu") if st.gpu != gpu::State::None => Some(Page::Gpu),
+        _ => None,
+    };
+    let mut detail: Option<Detail> = page.map(|pg| open_page(pg, &mut st, &tx, &ui.p));
     let mut after: Option<String> = None;
     let paint = |st: &State, rows: &[Vec<(Item, x::Rect)>], d: Option<&Detail>, focus: (usize, usize)| match d {
         Some(d) => draw_detail(&xc, win, gc, &ui, st, d, rect.h),

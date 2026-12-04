@@ -240,8 +240,8 @@ user pill and a password pill.
 |---|---|
 | `mod+Enter` | kitty |
 | `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches) |
-| `mod+Shift+n` | Wi-Fi picker |
-| `mod+Shift+b` | Bluetooth picker |
+| `mod+Shift+n` | quick settings, on the Wi-Fi page |
+| `mod+Shift+b` | quick settings, on the Bluetooth page |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
@@ -280,8 +280,9 @@ shows a magnifier with the colour under the pointer. Click, Enter or Space copie
 `#rrggbb` and shows a notification with a swatch; `h j k l` (or arrows) nudge the pointer one
 pixel, ten with Shift; Esc, `q` or right click cancels.
 
-Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi, Bluetooth,
-volume and power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
+Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi and Bluetooth
+open quick settings on their page (Esc or `h` goes back to the rest of the panel), volume and
+power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
 screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
