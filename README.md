@@ -447,6 +447,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.20.1 | The bar's Wi-Fi and Bluetooth icons (and `mod+Shift+n` / `mod+Shift+b`) open quick settings on its Wi-Fi or Bluetooth page instead of the old popup |
 | 0.20.0 | The launcher has vim keys (`/` searches, `j k` move) and a new look without the search icon: two-line rows, highlighted matches and a NORMAL / SEARCH mode line; `n`, Ctrl+Enter or right-click opens an app on the NVIDIA card |
 | 0.19.0 | Turn the NVIDIA card of a hybrid laptop off for good (Intel only) or back on: an NVIDIA card tile in quick settings, `dusk gpu on\|off`, and Settings → System; off finishes when you log out, and the password is asked only once |
 | 0.18.0 | Volume goes up to 200 %: it stops once at 100 % with a warning (press again to go louder), and shows the boost in peach; every volume change plays a short beep at the new level (`panels.volume_sound`) |
