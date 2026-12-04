@@ -1,4 +1,8 @@
 //! Generic list popup used by apps / wifi / bluetooth / audio / power.
+//!
+//! The app launcher has its own look and vim-style keys (`key_launcher`, `draw_launcher`):
+//! it opens in normal mode (j k move, ⏎ open, n open on the NVIDIA card, / search, q quit);
+//! in search mode typing filters, ⏎ opens, Ctrl+⏎ opens on NVIDIA, Esc goes back.
 
 use crate::sources::{self, ic, Item, Kind, Outcome};
 use crate::{place, Args};
@@ -6,7 +10,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Palette};
+use dusk_core::{Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,8 +26,11 @@ struct Lay {
     status: f64,
 }
 
-fn lay(spec: &sources::Spec) -> Lay {
-    if spec.compact {
+fn lay(kind: Kind, spec: &sources::Spec) -> Lay {
+    if kind == Kind::Apps {
+        // search line on top, mode line at the bottom
+        Lay { pad: 14.0, head: 0.0, input: 40.0, gap: 10.0, status: 38.0 }
+    } else if spec.compact {
         Lay { pad: 14.0, head: 0.0, input: 38.0, gap: 10.0, status: 0.0 }
     } else {
         Lay { pad: 8.0, head: 24.0, input: 28.0, gap: 6.0, status: 20.0 }
@@ -63,6 +70,10 @@ struct Ui {
     /// App icons by name, loaded the first time a row shows them.
     images: HashMap<String, Option<cairo::ImageSurface>>,
     icon_theme: String,
+    /// Launcher: typing goes to the search (else keys are vim-style commands).
+    search: bool,
+    /// The NVIDIA card: None = there isn't one, Some(false) = turned off.
+    nvidia: Option<bool>,
     w: u16,
     h: u16,
 }
@@ -71,7 +82,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let spec = sources::spec(kind);
     let pal = cfg.palette();
     let font = Font::new(&cfg.font);
-    let l = lay(&spec);
+    let l = lay(kind, &spec);
     let input_h = if spec.filterable { l.input + l.gap } else { 0.0 };
     let h = (l.pad * 2.0 + l.head + input_h + spec.row * spec.rows as f64 + l.status) as u16;
     let w = spec.width;
@@ -97,6 +108,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         lay: l,
         images: HashMap::new(),
         icon_theme: if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() },
+        search: false,
+        nvidia: match dusk_core::gpu::state() {
+            dusk_core::gpu::State::None => None,
+            g => Some(!g.is_off()),
+        },
         w,
         h,
         spec,
@@ -306,6 +322,9 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
         }
         return true;
     }
+    if ui.kind == Kind::Apps {
+        return key_launcher(ui, k, ctrl, tx, term);
+    }
     match k {
         Key::Escape => return false,
         Key::Up => move_sel(ui, -1),
@@ -318,7 +337,7 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
         Key::PageDown => move_sel(ui, ui.spec.rows as i32),
         Key::Left if ui.kind == Kind::Audio => step_volume(ui, false, tx),
         Key::Right if ui.kind == Kind::Audio => step_volume(ui, true, tx),
-        Key::Enter => return choose(ui, tx, term),
+        Key::Enter => return choose(ui, tx, term, false),
         Key::Backspace if ui.spec.filterable => {
             ui.query.pop();
             refilter(ui);
@@ -338,6 +357,93 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
         _ => {}
     }
     true
+}
+
+/// The launcher's keys: normal mode (vim-style commands) or search mode (typing filters).
+fn key_launcher(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
+    let half = (ui.spec.rows / 2) as i32;
+    // both modes
+    match k {
+        Key::Up => return step(ui, -1),
+        Key::Down => return step(ui, 1),
+        Key::Char('p') | Key::Char('k') if ctrl => return step(ui, -1),
+        Key::Char('n') | Key::Char('j') if ctrl => return step(ui, 1),
+        Key::Char('d') if ctrl => return step(ui, half),
+        Key::Char('u') if ctrl && !ui.search => return step(ui, -half),
+        Key::PageUp => return step(ui, -(ui.spec.rows as i32)),
+        Key::PageDown => return step(ui, ui.spec.rows as i32),
+        Key::Enter => return choose(ui, tx, term, ctrl),
+        Key::Char('c') | Key::Char('[') if ctrl && !ui.search => return false,
+        _ => {}
+    }
+    if ui.search {
+        match k {
+            Key::Escape => ui.search = false,
+            Key::Char('c') | Key::Char('[') if ctrl => ui.search = false,
+            Key::Tab => move_sel(ui, 1),
+            Key::Backspace if ui.query.is_empty() => ui.search = false,
+            Key::Backspace => set_query(ui, |q| {
+                q.pop();
+            }),
+            Key::Char('u') if ctrl => set_query(ui, String::clear),
+            Key::Char('w') if ctrl => set_query(ui, |q| {
+                let keep = q.trim_end().rfind(' ').map(|i| i + 1).unwrap_or(0);
+                q.truncate(keep);
+            }),
+            Key::Char(c) if !ctrl => set_query(ui, |q| q.push(c)),
+            _ => {}
+        }
+        return true;
+    }
+    match k {
+        Key::Escape if !ui.query.is_empty() => set_query(ui, String::clear),
+        Key::Escape | Key::Char('q') => return false,
+        Key::Char('j') | Key::Tab => move_sel(ui, 1),
+        Key::Char('k') => move_sel(ui, -1),
+        Key::Char('g') | Key::Home => {
+            ui.sel = 0;
+            skip_headers(ui, 1);
+            clamp_scroll(ui);
+        }
+        Key::Char('G') | Key::End => {
+            ui.sel = ui.shown.len().saturating_sub(1);
+            skip_headers(ui, -1);
+            clamp_scroll(ui);
+        }
+        Key::Char('l') | Key::Char('o') | Key::Right => return choose(ui, tx, term, false),
+        Key::Char('n') => return choose(ui, tx, term, true),
+        // a new search
+        Key::Char('/') => {
+            set_query(ui, String::clear);
+            ui.search = true;
+        }
+        // back into the current one
+        Key::Char('i') | Key::Char('a') => ui.search = true,
+        _ => {}
+    }
+    true
+}
+
+/// Move by `d` rows (clamped at the ends, not wrapping, like vim).
+fn step(ui: &mut Ui, d: i32) -> bool {
+    let n = ui.shown.len() as i32;
+    if n > 0 {
+        let to = (ui.sel as i32 + d).clamp(0, n - 1);
+        ui.sel = to as usize;
+        skip_headers(ui, if d < 0 { -1 } else { 1 });
+        clamp_scroll(ui);
+    }
+    ui.status.clear();
+    true
+}
+
+fn set_query(ui: &mut Ui, f: impl FnOnce(&mut String)) {
+    f(&mut ui.query);
+    ui.sel = 0;
+    ui.scroll = 0;
+    ui.status.clear();
+    refilter(ui);
+    clamp_scroll(ui);
 }
 
 fn step_volume(ui: &mut Ui, up: bool, tx: &Sender<Msg>) {
@@ -366,16 +472,31 @@ fn flip_toggle(ui: &mut Ui, tx: &Sender<Msg>) {
     });
 }
 
-fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str) -> bool {
+/// Choose the selected row. `nvidia`: start the app on the NVIDIA card (launcher only).
+fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str, nvidia: bool) -> bool {
     if ui.busy {
         return true;
+    }
+    if nvidia && ui.kind == Kind::Apps {
+        match ui.nvidia {
+            None => {
+                ui.status = "There's no NVIDIA card".into();
+                return true;
+            }
+            Some(false) => {
+                ui.status = "The NVIDIA card is off: turn it on in quick settings".into();
+                return true;
+            }
+            Some(true) => {}
+        }
     }
     let item = match ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) {
         Some(i) if !i.header => i,
         _ => {
             // Launcher: run whatever was typed.
             if ui.kind == Kind::Apps && !ui.query.trim().is_empty() {
-                dusk_core::sys::spawn(ui.query.trim());
+                let cmd = ui.query.trim();
+                dusk_core::sys::spawn(&if nvidia { format!("prime-run {cmd}") } else { cmd.to_string() });
                 return false;
             }
             return true;
@@ -395,7 +516,7 @@ fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str) -> bool {
     }
     ui.pending = Some(item.clone());
     std::thread::spawn(move || {
-        let out = sources::activate(kind, &item, &term);
+        let out = if nvidia && kind == Kind::Apps && item.extra != "calc" { sources::launch(&item, &term, true) } else { sources::activate(kind, &item, &term) };
         let _ = tx2.send(Msg::Outcome(out));
     });
     true
@@ -449,7 +570,19 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
             return true;
         }
         1 => {}
+        3 if ui.kind == Kind::Apps => {
+            if let Some(r) = row_at(ui, x, y) {
+                ui.sel = r;
+                return choose(ui, tx, term, true);
+            }
+            return true;
+        }
         _ => return true,
+    }
+    // launcher: clicking the search line starts searching
+    if ui.kind == Kind::Apps && y < rows_top(ui) {
+        ui.search = true;
+        return true;
     }
     // header toggle chip
     if y < ui.lay.pad + ui.lay.head && x > ui.w as f64 - 60.0 && ui.toggle.is_some() {
@@ -461,12 +594,15 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
             return true;
         }
         ui.sel = r;
-        return choose(ui, tx, term);
+        return choose(ui, tx, term, false);
     }
     true
 }
 
 fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
+    if ui.kind == Kind::Apps {
+        return draw_launcher(xc, win, gc, ui);
+    }
     let surf = x::new_surface(ui.w, ui.h);
     let p = &ui.pal;
     let row = ui.spec.row;
@@ -636,6 +772,208 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             };
             if !hint.is_empty() {
                 ui.small.draw(&cr, hint, ui.lay.pad + 4.0, h - ui.lay.pad - ui.lay.status / 2.0, p.overlay0);
+            }
+        }
+    }
+    xc.put_surface(win, gc, &surf, 0, 0)?;
+    xc.conn.flush()?;
+    Ok(())
+}
+
+/// Draw `text` with the characters in `marks` (char indices) in `hc`; plain and clipped if
+/// it doesn't fit. Returns the width.
+fn draw_marked(cr: &cairo::Context, font: &Font, text: &str, marks: &[usize], (x, cy, max_w): (f64, f64, f64), c: Rgb, hc: Rgb) -> f64 {
+    if marks.is_empty() || font.measure(cr, text).0 > max_w {
+        return font.draw_clipped(cr, text, x, cy, max_w, c);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut cx = x;
+    let mut i = 0;
+    while i < chars.len() {
+        let on = marks.contains(&i);
+        let mut j = i;
+        while j < chars.len() && marks.contains(&j) == on {
+            j += 1;
+        }
+        let run: String = chars[i..j].iter().collect();
+        cx += font.draw(cr, &run, cx, cy, if on { hc } else { c });
+        i = j;
+    }
+    cx - x
+}
+
+/// A key and what it does ("⏎ open"), for the hint lines. Returns the width used.
+fn key_hint(cr: &cairo::Context, ui: &Ui, key: &str, what: &str, x: f64, cy: f64, bg: Rgb) -> f64 {
+    let p = &ui.pal;
+    let (kw, _) = ui.small.measure(cr, key);
+    let bw = kw + 10.0;
+    fill_rounded(cr, x, cy - 9.0, bw, 18.0, 5.0, bg);
+    ui.small.draw(cr, key, x + 5.0, cy, p.subtext1);
+    let tw = ui.small.draw(cr, what, x + bw + 5.0, cy, p.overlay1);
+    bw + 5.0 + tw
+}
+
+/// The app launcher: a vim-style search line, two-line rows, a mode line at the bottom.
+fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
+    let surf = x::new_surface(ui.w, ui.h);
+    let p = ui.pal.clone();
+    let (w, h) = (ui.w as f64, ui.h as f64);
+    let (pad, row) = (ui.lay.pad, ui.spec.row);
+    {
+        let cr = cairo::Context::new(&surf)?;
+        x::panel_bg(&cr, w, h, p.base, p.surface1);
+        x::set(&cr, p.lavender.mix(p.base, 0.35));
+        cr.set_line_width(1.5);
+        x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
+        cr.stroke()?;
+
+        // search line: "/" prompt, the query, a caret while searching
+        let (iy, ih, iw) = (pad, ui.lay.input, w - pad * 2.0);
+        let cy = iy + ih / 2.0;
+        if ui.search {
+            fill_rounded(&cr, pad, iy, iw, ih, 10.0, p.crust);
+            x::set(&cr, p.accent.mix(p.crust, 0.25));
+            cr.set_line_width(1.5);
+            x::rounded(&cr, pad + 0.75, iy + 0.75, iw - 1.5, ih - 1.5, 10.0);
+            cr.stroke()?;
+        } else {
+            fill_rounded(&cr, pad, iy, iw, ih, 10.0, p.mantle);
+        }
+        let bold = ui.big.bold();
+        let tx = pad + 16.0;
+        if !ui.search && ui.query.is_empty() {
+            // nothing searched: just a title
+            bold.draw(&cr, "Apps", tx, cy, p.text);
+        } else {
+            // vim's search line: "/" then the query, with a caret while typing
+            let slash = bold.draw(&cr, "/", tx, cy, if ui.search { p.accent } else { p.overlay1 });
+            let qx = tx + slash + 6.0;
+            let max_q = iw - (qx - pad) - 110.0;
+            let typed = if ui.query.is_empty() {
+                ui.big.draw_clipped(&cr, ui.spec.placeholder, qx + 4.0, cy, max_q, p.overlay0);
+                0.0
+            } else {
+                ui.big.draw_clipped(&cr, &ui.query, qx, cy, max_q, if ui.search { p.text } else { p.subtext0 })
+            };
+            if ui.search {
+                fill_rounded(&cr, qx + typed + 1.0, cy - 9.0, 2.0, 18.0, 1.0, p.rosewater);
+            }
+        }
+        // right end: the keys that matter here
+        let keys: &[(&str, &str)] = match (ui.search, ui.query.is_empty()) {
+            (true, _) => &[("Esc", "done")],
+            (false, false) => &[("/", "new"), ("Esc", "clear")],
+            (false, true) => &[("/", "search"), ("q", "quit")],
+        };
+        let mut rx = w - pad - 12.0;
+        for (k, what) in keys.iter().rev() {
+            rx -= ui.small.measure(&cr, k).0 + 15.0 + ui.small.measure(&cr, what).0;
+            key_hint(&cr, ui, k, what, rx, cy, p.surface0);
+            rx -= 10.0;
+        }
+
+        // rows
+        let top = rows_top(ui);
+        if ui.shown.is_empty() {
+            let msg = if ui.query.trim().is_empty() { "Loading apps…".to_string() } else { format!("No app matches — ⏎ runs “{}” as a command", ui.query.trim()) };
+            ui.small.draw_clipped(&cr, &msg, pad + 16.0, top + row / 2.0, w - pad * 2.0 - 32.0, p.overlay1);
+        }
+        let isz = 30.0;
+        let q = if ui.query.trim().is_empty() { String::new() } else { ui.query.trim().to_string() };
+        for r in 0..ui.spec.rows {
+            let idx = ui.scroll + r;
+            let Some(&i) = ui.shown.get(idx) else { break };
+            let it = ui.items[i].clone();
+            let ry = top + r as f64 * row;
+            let cy = ry + row / 2.0;
+            let selected = idx == ui.sel;
+            if selected {
+                fill_rounded(&cr, pad, ry + 2.0, w - pad * 2.0, row - 4.0, 10.0, p.surface0);
+                fill_rounded(&cr, pad + 5.0, ry + 14.0, 3.0, row - 28.0, 1.5, p.accent);
+            }
+            // icon: the app's own when the theme has it, else a glyph in a soft square
+            let ix = pad + 18.0;
+            let theme = ui.icon_theme.clone();
+            let img = if it.image.is_empty() {
+                None
+            } else {
+                ui.images
+                    .entry(it.image.clone())
+                    .or_insert_with(|| dusk_core::icons::lookup(&it.image, isz as u32, &theme).and_then(|f| dusk_core::icons::load(&f, isz as u32)))
+                    .as_ref()
+            };
+            if let Some(s) = img {
+                cr.set_source_surface(s, ix, (cy - isz / 2.0).round())?;
+                cr.paint()?;
+            } else {
+                fill_rounded(&cr, ix, cy - isz / 2.0, isz, isz, 8.0, if selected { p.surface1 } else { p.surface0 });
+                ui.font.draw_centered(&cr, it.icon, ix + isz / 2.0, cy, it.icon_color);
+            }
+            let text_x = ix + isz + 14.0;
+            // what the keys do, on the selected row
+            let mut right = w - pad - 12.0;
+            if selected {
+                let hints: Vec<(&str, &str)> = if it.extra == "calc" {
+                    vec![("⏎", "copy")]
+                } else if ui.nvidia == Some(true) {
+                    vec![("⏎", "open"), (if ui.search { "C-⏎" } else { "n" }, "NVIDIA")]
+                } else {
+                    vec![("⏎", "open")]
+                };
+                for (k, what) in hints.iter().rev() {
+                    let hw = ui.small.measure(&cr, k).0 + 15.0 + ui.small.measure(&cr, what).0;
+                    right -= hw;
+                    key_hint(&cr, ui, k, what, right, cy, p.surface1);
+                    right -= 10.0;
+                }
+            }
+            let max = right - text_x - 6.0;
+            let marks = if q.is_empty() { vec![] } else { sources::match_positions(&it.label, &q) };
+            let lc = if selected { p.text } else { p.subtext1 };
+            if it.detail.is_empty() {
+                draw_marked(&cr, &ui.big, &it.label, &marks, (text_x, cy, max), lc, p.accent);
+            } else {
+                draw_marked(&cr, &ui.big, &it.label, &marks, (text_x, cy - 8.0, max), lc, p.accent);
+                ui.small.draw_clipped(&cr, &it.detail, text_x, cy + 11.0, max, if selected { p.subtext0 } else { p.overlay1 });
+            }
+        }
+
+        // scrollbar
+        if ui.shown.len() > ui.spec.rows {
+            let track = row * ui.spec.rows as f64 - 8.0;
+            let th = (track * ui.spec.rows as f64 / ui.shown.len() as f64).max(16.0);
+            let ty = top + 4.0 + (track - th) * ui.scroll as f64 / (ui.shown.len() - ui.spec.rows) as f64;
+            fill_rounded(&cr, w - 7.0, ty, 3.0, th, 1.5, p.surface2);
+        }
+
+        // mode line: NORMAL / SEARCH, the keys, how many apps
+        let fy = h - pad - ui.lay.status / 2.0 + 6.0;
+        x::set(&cr, p.surface0);
+        cr.rectangle(pad, h - pad - ui.lay.status + 2.0, w - pad * 2.0, 1.0);
+        cr.fill()?;
+        let sb = ui.small.bold();
+        let (mode, mc) = if ui.search { ("SEARCH", p.green) } else { ("NORMAL", p.accent) };
+        let mw = sb.measure(&cr, mode).0 + 16.0;
+        fill_rounded(&cr, pad, fy - 10.0, mw, 20.0, 6.0, mc);
+        sb.draw(&cr, mode, pad + 8.0, fy, p.crust);
+        let mut hx = pad + mw + 12.0;
+        let count = format!("{}/{}", ui.shown.len().min(ui.sel + 1), ui.shown.len());
+        let cw = ui.small.measure(&cr, &count).0;
+        ui.small.draw(&cr, &count, w - pad - cw - 2.0, fy, p.overlay0);
+        if !ui.status.is_empty() {
+            ui.small.draw_clipped(&cr, &ui.status, hx, fy, w - hx - pad - cw - 12.0, p.peach);
+        } else {
+            let hints: &[(&str, &str)] = if ui.search {
+                &[("C-n/p", "move"), ("⏎", "open"), ("C-u", "clear")]
+            } else {
+                &[("j/k", "move"), ("g/G", "top/end"), ("C-d/u", "page")]
+            };
+            for (k, what) in hints {
+                let need = ui.small.measure(&cr, k).0 + 15.0 + ui.small.measure(&cr, what).0;
+                if hx + need > w - pad - cw - 12.0 {
+                    break;
+                }
+                hx += key_hint(&cr, ui, k, what, hx, fy, p.surface0) + 12.0;
             }
         }
     }

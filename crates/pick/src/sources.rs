@@ -71,7 +71,7 @@ pub struct Spec {
 
 pub fn spec(k: Kind) -> Spec {
     match k {
-        Kind::Apps => Spec { title: "Apps", row: 38.0, compact: true, filterable: true, rows: 9, width: 440, placeholder: "Search apps or type a command…" },
+        Kind::Apps => Spec { title: "Apps", row: 48.0, compact: true, filterable: true, rows: 8, width: 520, placeholder: "type to filter, or a command" },
         Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, compact: false, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
         Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, compact: false, filterable: false, rows: 7, width: 300, placeholder: "" },
         Kind::Audio => Spec { title: "Audio", row: 26.0, compact: false, filterable: false, rows: 8, width: 330, placeholder: "" },
@@ -151,12 +151,7 @@ pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
             let _ = run_ok("notify-send", &["-t", "2000", "Copied", &it.id]);
             Outcome::Close
         }
-        Kind::Apps => {
-            bump_usage(&it.id);
-            let cmd = if it.extra == "terminal" { format!("{cfg_terminal} -e {}", it.id) } else { it.id.clone() };
-            sys::spawn(&cmd);
-            Outcome::Close
-        }
+        Kind::Apps => launch(it, cfg_terminal, false),
         Kind::Wifi => {
             if it.active {
                 return result(run_ok("nmcli", &["connection", "down", "id", &it.id]), "Disconnected", "Could not disconnect");
@@ -513,6 +508,42 @@ fn apps(p: &Palette) -> Vec<Item> {
     items
 }
 
+/// Start an app; `nvidia` = on the NVIDIA card (`prime-run`, PRIME render offload).
+pub fn launch(it: &Item, cfg_terminal: &str, nvidia: bool) -> Outcome {
+    bump_usage(&it.id);
+    let cmd = if it.extra == "terminal" { format!("{cfg_terminal} -e {}", it.id) } else { it.id.clone() };
+    sys::spawn(&if nvidia { format!("prime-run {cmd}") } else { cmd });
+    Outcome::Close
+}
+
+/// Which characters of `label` (char indices) the query matched, the same way `score` does,
+/// to highlight them.
+pub fn match_positions(label: &str, q: &str) -> Vec<usize> {
+    let (l, q): (Vec<char>, Vec<char>) = (label.to_lowercase().chars().collect(), q.trim().to_lowercase().chars().collect());
+    if q.is_empty() || l.len() != label.chars().count() {
+        return vec![];
+    }
+    // a run of the whole query (prefix or word start first), else a subsequence
+    let starts: Vec<usize> = (0..l.len().saturating_sub(q.len() - 1)).filter(|&i| l[i..i + q.len()] == q[..]).collect();
+    let word = |i: usize| i == 0 || !l[i - 1].is_alphanumeric();
+    if let Some(&i) = starts.iter().find(|&&i| word(i)).or(starts.first()) {
+        return (i..i + q.len()).collect();
+    }
+    let mut out = vec![];
+    let mut qi = 0;
+    for (i, c) in l.iter().enumerate() {
+        if qi < q.len() && *c == q[qi] {
+            out.push(i);
+            qi += 1;
+        }
+    }
+    if qi == q.len() {
+        out
+    } else {
+        vec![]
+    }
+}
+
 /// Fuzzy score: higher is better, None = no match.
 pub fn score(label: &str, q: &str) -> Option<i32> {
     if q.is_empty() {
@@ -548,6 +579,15 @@ pub fn score(label: &str, q: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn highlights() {
+        assert_eq!(match_positions("Firefox", "fire"), vec![0, 1, 2, 3]);
+        assert_eq!(match_positions("Visual Studio Code", "code"), vec![14, 15, 16, 17]);
+        assert_eq!(match_positions("Firefox", "ffx"), vec![0, 4, 6]);
+        assert!(match_positions("Firefox", "zz").is_empty());
+        assert!(match_positions("Firefox", "").is_empty());
+    }
+
     #[test]
     fn fuzzy() {
         assert!(score("Firefox", "fire").unwrap() > score("Firefox", "fox").unwrap());

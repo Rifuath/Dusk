@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -167,6 +167,18 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
 
 ## Launcher extras, clipboard, emoji, windows
 
+- **The launcher uses vim keys.** It opens in **normal** mode:
+  - `j` / `k` move, `g` / `G` jump to the first or last app, and `Ctrl+d` / `Ctrl+u` move half a page.
+  - Enter (or `l` / `o`) opens the app.
+  - `n` opens it **on the NVIDIA card** (through `prime-run`; right-click works too). When the card
+    is turned off, the launcher says so instead.
+  - `/` starts a new search, and `i` goes back into the current one.
+  - `q` or Esc closes it. With a search still active, Esc clears the search instead.
+
+  In **search** mode, typing filters the list and highlights the letters that matched.
+  `Ctrl+n` / `Ctrl+p` (or the arrows) move, Enter opens, and `Ctrl+Enter` opens on the NVIDIA
+  card. If nothing matches, Enter runs what you typed as a command. Esc goes back to normal
+  mode and keeps the results. The mode line at the bottom shows which mode you're in.
 - **Calculator in the launcher:** type `12*7`, `(3+4)^2/7`, `sqrt(2)`, `15% of 80`, or a
   conversion like `5 km to mi`, `100f in c`, `2 gib to mb`, `90 min to h`. The answer is the
   first row; Enter copies it.
@@ -227,7 +239,7 @@ user pill and a password pill.
 | Key | Action |
 |---|---|
 | `mod+Enter` | kitty |
-| `mod+d` / `mod+space` | app launcher (type to search; Enter runs it, or runs what you typed) |
+| `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches) |
 | `mod+Shift+n` | Wi-Fi picker |
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
