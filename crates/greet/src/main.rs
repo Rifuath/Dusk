@@ -1,5 +1,5 @@
-//! dusk-greet — a small login screen for greetd, drawn on the text console: one rounded
-//! panel with a welcome, a big clock, and user / password pills (the lock screen's layout).
+//! dusk-greet — a small login screen for greetd, drawn on the text console: the date, a block
+//! clock, a greeting with your name and a password field, centred like the lock screen.
 //!
 //! No X server or GPU is started just to log in, so it costs next to nothing.
 //! On a real VT it reprograms the 16 console colours to the darker Mocha palette.
@@ -18,10 +18,6 @@ use std::io::{stdout, Write};
 use std::time::Duration;
 
 const CACHE: &str = "/var/cache/dusk-greet/last";
-/// The login card, in cells (fits an 80x25 console).
-const CARD_W: u16 = 52;
-const CARD_H: u16 = 10;
-const PAD: u16 = 4;
 /// Boot messages (`[ OK ] Finished …`) can still land on the console after we start;
 /// redraw every couple of seconds for this long, then only on the minute and on keys.
 const SETTLE: Duration = Duration::from_secs(90);
@@ -49,13 +45,13 @@ struct St {
     msg_err: bool,
     confirm: Option<&'static str>,
     host: String,
+    clock_fmt: String,
 }
 
 /// Colour roles. On the Linux VT we remap the 8 base colours, so we can only use those.
 #[derive(Clone, Copy)]
 enum C {
     Bg,
-    Panel,
     Field,
     Text,
     Dim,
@@ -78,7 +74,6 @@ impl Paint {
                 C::Green => Color::DarkGreen,
                 C::Field => Color::DarkYellow,
                 C::Accent => Color::DarkBlue,
-                C::Panel => Color::DarkMagenta,
                 C::Dim => Color::DarkCyan,
                 C::Text => Color::Grey,
             };
@@ -86,7 +81,6 @@ impl Paint {
         let p = &self.pal;
         let r = match c {
             C::Bg => p.crust,
-            C::Panel => p.base,
             C::Field => p.surface0,
             C::Text => p.text,
             C::Dim => p.overlay1,
@@ -142,6 +136,7 @@ fn main() {
         msg: String::new(),
         msg_err: false,
         confirm: None,
+        clock_fmt: cfg.bar.clock_format.clone(),
         host: std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "arch".into()),
     };
     if !st.user.is_empty() {
@@ -153,6 +148,11 @@ fn main() {
         }
     }
 
+    if paint.vt && !preview {
+        // a font sized for the screen (the boot one is usually huge or tiny)
+        let font = dusk_core::sys::console_font(dusk_core::sys::screen_width());
+        let _ = std::process::Command::new("setfont").arg(font).stderr(std::process::Stdio::null()).status();
+    }
     paint.setup_vt();
     let _ = terminal::enable_raw_mode();
     let _ = execute!(stdout(), terminal::EnterAlternateScreen, cursor::Hide);
@@ -393,37 +393,48 @@ const DIGITS: [[&str; 5]; 11] = [
     [" ", "█", " ", "█", " "],
 ];
 
-/// The time in block digits; `scale` 2 makes every block twice as big (when there's room).
-fn big_clock(t: &str, scale: usize) -> Vec<String> {
-    let mut rows = vec![String::new(); 5 * scale];
+/// The time in block digits, 5 rows tall, each block 2 cells wide (cells are twice as tall
+/// as wide, so the blocks come out square).
+fn big_clock(t: &str) -> Vec<String> {
+    let mut rows = vec![String::new(); 5];
     for (i, ch) in t.chars().enumerate() {
         let g = match ch {
             '0'..='9' => &DIGITS[ch as usize - '0' as usize],
             ':' => &DIGITS[10],
             _ => continue,
         };
-        for r in 0..5 * scale {
+        for (r, row) in rows.iter_mut().enumerate() {
             if i > 0 {
-                rows[r].push_str(&" ".repeat(scale));
+                row.push_str("  ");
             }
-            // each block 2 cells wide (cells are twice as tall as wide), times the scale
-            rows[r].push_str(&g[r / scale].chars().flat_map(|c| std::iter::repeat_n(c, 2 * scale)).collect::<String>());
+            row.push_str(&g[r].chars().flat_map(|c| [c, c]).collect::<String>());
         }
     }
     rows
 }
 
-/// "Good morning" / "Good afternoon" / "Good evening".
+/// The clock text in your bar's style: ("1:28", Some("AM")) for a 12-hour format.
+fn clock_text(fmt: &str, now: chrono::DateTime<Local>) -> (String, Option<String>) {
+    if ["%I", "%l", "%-I", "%p", "%r"].iter().any(|c| fmt.contains(c)) {
+        (now.format("%-I:%M").to_string(), Some(now.format("%p").to_string()))
+    } else {
+        (now.format("%H:%M").to_string(), None)
+    }
+}
+
+/// "Good morning" / "Good afternoon" / "Good evening" / "Welcome back" (at night).
 fn greeting(hour: u32) -> &'static str {
     match hour {
         5..=11 => "Good morning",
         12..=17 => "Good afternoon",
-        _ => "Good evening",
+        18..=23 => "Good evening",
+        _ => "Welcome back",
     }
 }
 
-/// The screen: a big clock and the date, the login card under them, and a bar along the
-/// bottom with the keys. Everything is centred and scales with the console.
+/// The screen, everything centred like the lock screen: the date and a block clock, a
+/// greeting and your name, the password (and user) field, then a quiet line of keys at the
+/// bottom with the session on the left and the machine's name on the right.
 fn draw(st: &St, p: &Paint) -> std::io::Result<()> {
     let mut o = stdout();
     let (cols, rows) = terminal::size()?;
@@ -433,81 +444,81 @@ fn draw(st: &St, p: &Paint) -> std::io::Result<()> {
     let at = |o: &mut std::io::Stdout, x: u16, y: u16, fg: C, bg: C, s: &str| -> std::io::Result<()> {
         queue!(o, cursor::MoveTo(x, y), SetForegroundColor(p.c(fg)), SetBackgroundColor(p.c(bg)), Print(s))
     };
-    let cx = |w: usize| cols.saturating_sub(w as u16) / 2;
+    let w = |s: &str| s.chars().count();
+    let cx = |n: usize| cols.saturating_sub(n as u16) / 2;
 
-    // ---- how big: the clock doubles when the console has room for it
-    let scale = if rows >= 56 && cols >= 100 { 2 } else { 1 };
-    let clock = big_clock(&now.format("%H:%M").to_string(), scale);
-    let clock_h = clock.len() as u16;
-    // clock, a gap, the date, a gap, the card, the message line
-    let stack = clock_h + 1 + 1 + 2 + CARD_H + 2;
-    let mut y = rows.saturating_sub(stack + 1) / 2;
+    let (time, ampm) = clock_text(&st.clock_fmt, now);
+    let clock = big_clock(&time);
+    let editing_user = st.field == Field::User || st.user.is_empty();
+    // date, gap, clock (5), gap 3, greeting, name, gap, field(s), gap, message
+    let fields = if editing_user { 4 } else { 2 };
+    let stack = 1 + 1 + 5 + 3 + 1 + 1 + 1 + fields + 1 + 1;
+    let mut y = rows.saturating_sub(stack + 2) / 2;
 
-    for line in &clock {
-        at(&mut o, cx(line.chars().count()), y, C::Accent, C::Bg, line)?;
-        y += 1;
+    let date = now.format("%A, %B %-d").to_string();
+    at(&mut o, cx(w(&date)), y, C::Dim, C::Bg, &date)?;
+    y += 2;
+    let cw = w(&clock[0]);
+    let x = cx(cw + ampm.as_ref().map(|a| a.len() + 2).unwrap_or(0));
+    for (i, line) in clock.iter().enumerate() {
+        at(&mut o, x, y + i as u16, C::Text, C::Bg, line)?;
     }
-    y += 1;
-    let date = now.format("%A, %-d %B").to_string();
-    at(&mut o, cx(date.chars().count()), y, C::Dim, C::Bg, &date)?;
-    y += 3;
-
-    // ---- the card: a filled panel whose top/bottom rows are half blocks inset by one cell,
-    // which reads as rounded corners on a text console (CP437 glyphs, so it works on a VT)
-    let cw = CARD_W.min(cols.saturating_sub(2));
-    let x0 = cx(cw as usize);
-    let y0 = y;
-    let edge = "▄".repeat(cw.saturating_sub(2) as usize);
-    at(&mut o, x0 + 1, y0, C::Panel, C::Bg, &edge)?;
-    for r in 1..CARD_H - 1 {
-        at(&mut o, x0, y0 + r, C::Text, C::Panel, &" ".repeat(cw as usize))?;
+    if let Some(a) = &ampm {
+        at(&mut o, x + cw as u16 + 2, y + 4, C::Dim, C::Bg, a)?;
     }
-    at(&mut o, x0 + 1, y0 + CARD_H - 1, C::Panel, C::Bg, &edge.replace('▄', "▀"))?;
+    y += 5 + 3;
 
-    let pad = PAD.min(cw / 8);
-    let lx = x0 + pad;
-    let iw = cw.saturating_sub(2 * pad) as usize; // content width
-    // greeting on the left, the machine's name on the right
-    queue!(o, SetAttribute(Attribute::Bold))?;
     let hello = greeting(now.hour());
-    at(&mut o, lx, y0 + 2, C::Text, C::Panel, hello)?;
+    at(&mut o, cx(w(hello)), y, C::Dim, C::Bg, hello)?;
+    y += 1;
+    let who = if st.user.is_empty() { "who's there?" } else { st.user.as_str() };
+    queue!(o, SetAttribute(Attribute::Bold))?;
+    at(&mut o, cx(w(who)), y, if st.user.is_empty() { C::Dim } else { C::Text }, C::Bg, who)?;
     queue!(o, SetAttribute(Attribute::NormalIntensity))?;
-    let host: String = st.host.chars().take(iw.saturating_sub(hello.len() + 2)).collect();
-    at(&mut o, lx + (iw - host.chars().count()) as u16, y0 + 2, C::Dim, C::Panel, &host)?;
+    y += 2;
 
+    let fw = 40.min(cols.saturating_sub(4) as usize);
+    let fx = cx(fw);
+    if editing_user {
+        field(&mut o, p, fx, y, fw, "user", &st.user, "username", st.field == Field::User)?;
+        y += 2;
+    }
     let dots = "•".repeat(st.pass.chars().count());
-    pill(&mut o, p, lx, y0 + 4, iw, "user", &st.user, "username", st.field == Field::User)?;
-    pill(&mut o, p, lx, y0 + 6, iw, "pass", &dots, "password", st.field == Field::Pass)?;
+    field(&mut o, p, fx, y, fw, "pass", &dots, "password", st.field == Field::Pass)?;
+    y += 2;
 
-    // ---- under the card: what happened (wrong password, shutting down…)
+    // what happened (wrong password, shutting down…)
     if !st.msg.is_empty() {
         let c = if st.msg_err { C::Red } else { C::Green };
         let m: String = st.msg.chars().take(cols as usize).collect();
-        at(&mut o, cx(m.chars().count()), y0 + CARD_H + 1, c, C::Bg, &m)?;
+        at(&mut o, cx(w(&m)), y, c, C::Bg, &m)?;
     }
 
-    // ---- the bottom bar: session on the left, keys on the right
-    let by = rows.saturating_sub(1);
-    at(&mut o, 0, by, C::Text, C::Panel, &" ".repeat(cols as usize))?;
+    // ---- bottom line: session (left), keys (middle), host (right)
+    let by = rows.saturating_sub(2);
     let sess = st.sessions.get(st.sess).map(|s| s.name.as_str()).unwrap_or("i3");
     let (l, r) = if p.vt { ("<", ">") } else { ("‹", "›") };
-    let left = format!(" {l} {sess} {r}");
-    at(&mut o, 0, by, C::Accent, C::Panel, &left)?;
-    let keys = [" Tab switch · ←/→ session · F2 user · F11 shut down · F12 restart ", " F11 shut down · F12 restart "];
-    if let Some(k) = keys.iter().find(|k| k.chars().count() + left.chars().count() + 2 <= cols as usize) {
-        at(&mut o, cols - k.chars().count() as u16, by, C::Dim, C::Panel, k)?;
+    let left = format!("  {l} {sess} {r}");
+    at(&mut o, 0, by, C::Accent, C::Bg, &left)?;
+    let host = format!("{}  ", st.host);
+    at(&mut o, cols.saturating_sub(w(&host) as u16), by, C::Dim, C::Bg, &host)?;
+    let room = (cols as usize).saturating_sub(2 * (w(&left).max(w(&host)) + 2));
+    let keys = ["Tab user · ←/→ session · F11 shut down · F12 restart", "F11 shut down · F12 restart"];
+    if let Some(k) = keys.iter().find(|k| w(k) <= room) {
+        at(&mut o, cx(w(k)), by, C::Dim, C::Bg, k)?;
     }
     o.flush()
 }
 
-/// One rounded input row:  ▐ user  value▌            ▌
-/// The left cap turns accent when the field is active.
+/// One input field, rounded with half blocks:  ▐ pass  value▌             ▌
+/// The left cap and label turn accent when it has the focus.
 #[allow(clippy::too_many_arguments)]
-fn pill(o: &mut std::io::Stdout, p: &Paint, x: u16, y: u16, w: usize, label: &str, value: &str, placeholder: &str, active: bool) -> std::io::Result<()> {
+fn field(o: &mut std::io::Stdout, p: &Paint, x: u16, y: u16, w: usize, label: &str, value: &str, placeholder: &str, active: bool) -> std::io::Result<()> {
     let at = |o: &mut std::io::Stdout, x: u16, fg: C, bg: C, s: &str| -> std::io::Result<()> {
         queue!(o, cursor::MoveTo(x, y), SetForegroundColor(p.c(fg)), SetBackgroundColor(p.c(bg)), Print(s))
     };
-    at(o, x, if active { C::Accent } else { C::Field }, C::Panel, "▐")?;
+    let cap = if active { C::Accent } else { C::Field };
+    at(o, x, cap, C::Bg, "▐")?;
     let label = format!(" {label}  ");
     if active {
         queue!(o, SetAttribute(Attribute::Bold))?;
@@ -523,7 +534,7 @@ fn pill(o: &mut std::io::Stdout, p: &Paint, x: u16, y: u16, w: usize, label: &st
     let mut used = shown.chars().count();
     at(o, vx, C::Text, C::Field, &shown)?;
     if active {
-        at(o, vx + used as u16, C::Accent, C::Field, "▌")?;
+        at(o, vx + used as u16, C::Accent, C::Field, "▏")?;
         used += 1;
     }
     if value.is_empty() {
@@ -532,7 +543,7 @@ fn pill(o: &mut std::io::Stdout, p: &Paint, x: u16, y: u16, w: usize, label: &st
         used += ph.chars().count();
     }
     at(o, vx + used as u16, C::Text, C::Field, &" ".repeat(vw.saturating_sub(used) + 1))?;
-    at(o, x + w as u16 - 1, C::Field, C::Panel, "▌")
+    at(o, x + w as u16 - 1, C::Field, C::Bg, "▌")
 }
 
 #[cfg(test)]
@@ -540,11 +551,9 @@ mod tests {
     use super::*;
     #[test]
     fn clock_width() {
-        for scale in [1, 2] {
-            let r = big_clock("12:34", scale);
-            assert_eq!(r.len(), 5 * scale);
-            assert!(r.iter().all(|l| l.chars().count() == r[0].chars().count()));
-        }
+        let r = big_clock("12:34");
+        assert_eq!(r.len(), 5);
+        assert!(r.iter().all(|l| l.chars().count() == r[0].chars().count()));
     }
     #[test]
     fn x_session_uses_startx() {

@@ -27,8 +27,8 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
-| `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: rounded panel, welcome, big clock, user/password pills |
-| `dusk-lock` | Lock screen: blurred wallpaper with a frosted centre panel — welcome, clock, user and password pills, now playing; checks your password through PAM |
+| `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: date, block clock, greeting, password field |
+| `dusk-lock` | Lock screen: blurred wallpaper, big clock, round profile picture, password pill, now playing; checks your password through PAM |
 
 ## Install (fresh Arch)
 
@@ -225,21 +225,22 @@ already cover every monitor.
 
 ## Lock and login screens
 
-Both use the same layout: one panel in the middle with **Welcome!**, a big clock, the date, a
-user pill and a password pill.
+Both use the same calm, centred layout: the date and a big clock (12- or 24-hour, like your bar)
+near the top, then a greeting or your picture, your name and a password field.
 
-- **dusk-lock** blurs the whole wallpaper and floats a frosted panel over it. Your profile
-  picture (Settings → Lock screen → Choose…: cropped to a square, made round, saved as
-  `~/.face`) sits in the user pill, the password pill shows calm dots (blue while typing, yellow
-  while checking, red when wrong), and a **now playing** card shows the cover, player, song and
-  artist from Spotify, browsers, mpv… Starts on idle, before suspend, and with `mod+Shift+x`.
-  `dusk-lock --preview` shows it with any password unlocking.
-- **dusk-greet** is drawn on the text console in the dusk palette: a big block clock and the
-  date, a card with a greeting, the machine's name and the user / password pills, and a bar
-  along the bottom with the session and the keys. It scales with the console (the clock doubles
-  on a tall one), and `dusk install` sets a sharp Terminus console font sized for your screen.
-  Tab switches field, ←/→ picks the session, F2 changes user, F11/F12 shut down / restart
-  (press twice). Boot messages that land on the screen are cleaned up.
+- **dusk-lock** blurs the whole wallpaper. Your profile picture (Settings → Lock screen →
+  Choose…: cropped to a square, made round, saved as `~/.face`) sits in a ring in the middle,
+  or your initial when there's none. The password pill shows calm dots and a round ⏎ button
+  (accent while typing, yellow while checking, red when wrong), and a **now playing** card near
+  the bottom shows the cover, player, song and artist from Spotify, browsers, mpv… Starts on
+  idle, before suspend, and with `mod+Shift+x`. `dusk-lock --preview` shows it with any
+  password unlocking.
+- **dusk-greet** is drawn on the text console in the dusk palette: the date, a block clock, a
+  greeting and your name, the password field (and the user field when changing user), and one
+  quiet line at the bottom with the session, the keys and the machine's name. It switches the
+  console to a sharp Terminus font sized for your screen (about 190 columns on 1080p), so it
+  looks like text, not a poster. Tab changes user, ←/→ picks the session, F11/F12 shut down /
+  restart (press twice). Boot messages that land on the screen are cleaned up.
 
 ## Keys
 

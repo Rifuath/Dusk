@@ -313,3 +313,31 @@ mod tests {
     }
 }
 
+
+/// Width of the console framebuffer in pixels.
+pub fn screen_width() -> Option<u32> {
+    let s = fs::read_to_string("/sys/class/graphics/fb0/virtual_size").ok()?;
+    s.trim().split(',').next()?.parse().ok()
+}
+
+/// A Terminus console font (terminus-font) for a screen this wide: about 190 columns on
+/// 1080p, so the login screen and boot messages look like text, not a poster.
+pub fn console_font(width: Option<u32>) -> &'static str {
+    match width {
+        Some(w) if w >= 3600 => "ter-v32b",
+        Some(w) if w >= 2400 => "ter-v24b",
+        Some(w) if w >= 1800 => "ter-v18b",
+        Some(w) if w >= 1300 => "ter-v14b",
+        _ => "ter-v16b",
+    }
+}
+
+#[cfg(test)]
+mod console_font_tests {
+    #[test]
+    fn fonts_by_width() {
+        assert_eq!(super::console_font(Some(1920)), "ter-v18b");
+        assert_eq!(super::console_font(Some(2560)), "ter-v24b");
+        assert_eq!(super::console_font(None), "ter-v16b");
+    }
+}
