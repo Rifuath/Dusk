@@ -44,7 +44,7 @@ pub fn battery(p: u8, charging: bool) -> &'static str {
 
 pub const CLOCK: &str = "\u{f0954}";
 pub const DISK: &str = "\u{f02ca}";
-pub const MOON: &str = "\u{f0594}";
+pub const SUN: &str = "\u{f00e0}";
 pub const PALETTE: &str = "\u{f03d8}";
 pub const COFFEE: &str = "\u{f0176}";
 pub const COFFEE_OFF: &str = "\u{f06ca}";

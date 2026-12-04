@@ -64,7 +64,7 @@ const PAGES: [(Page, &str, &str); 11] = [
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 21] = [
+const MODULES: [(&str, &str); 22] = [
     ("logo", "Logo (app launcher)"),
     ("launchers", "Launcher icons"),
     ("caffeine", "Keep awake button"),
@@ -85,6 +85,7 @@ const MODULES: [(&str, &str); 21] = [
     ("screenshot", "Screenshot button"),
     ("eyedropper", "Eyedropper (colour picker)"),
     ("quick", "Quick settings"),
+    ("status", "Status (Wi-Fi, Bluetooth, volume, battery)"),
     ("power", "Power button"),
 ];
 
@@ -1100,6 +1101,8 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Top bar", "Event-driven — nothing polls faster than every few seconds");
     let cy = row(ui, area, &mut y, "Position", "");
     ui.segmented("pos", right(area), cy, &mut app.cfg.bar.position, &[("top", "Top"), ("bottom", "Bottom")]);
+    let cy = row(ui, area, &mut y, "Style", "Calm: one icon colour and a status pill · Colourful: a pill per module");
+    ui.segmented("barstyle", right(area), cy, &mut app.cfg.bar.style, &[("calm", "Calm"), ("colourful", "Colourful")]);
     let cy = row(ui, area, &mut y, "Height", "");
     let mut hh = app.cfg.bar.height as f64;
     if ui.stepper("height", right(area), cy, &mut hh, 22.0, 48.0, 1.0, &|v| format!("{v} px")) {

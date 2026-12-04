@@ -217,6 +217,11 @@ pub struct BarConfig {
     /// Background opacity, 0.3–1.0. Below 1 the wallpaper shows through — needs the
     /// compositor; without one the bar stays solid. Modules keep their own colours.
     pub opacity: f64,
+    /// "calm": one quiet icon colour (colour only for state), volume / brightness / battery /
+    /// Bluetooth / Wi-Fi / quick settings folded into one status pill, plain utility icons,
+    /// CPU / RAM / disk only when busy or nearly full. "colourful": every module its own pill
+    /// and colour.
+    pub style: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -281,6 +286,7 @@ impl Default for BarConfig {
             clock_format: "%I:%M %p".into(),
             logo: "\u{f303}".into(),
             opacity: 1.0,
+            style: "calm".into(),
         }
     }
 }

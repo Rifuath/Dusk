@@ -21,7 +21,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
+| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
 | `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
@@ -285,6 +285,22 @@ open quick settings on their page (Esc closes it; `h` goes back to the rest of t
 power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
 screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
+
+The bar has two styles. Switch between them in Settings → Top bar, or with `style` under `[bar]`:
+
+- **Calm** (the default) draws the same modules more quietly:
+  - Icons share one colour. Colour only means something: red for low battery, yellow when it's
+    getting low, green while charging, grey when muted or disconnected, orange above 100 % volume.
+  - Volume, brightness, battery, Bluetooth, Wi-Fi and quick settings fold into one **status
+    pill**: Wi-Fi, Bluetooth (while it's on), volume and battery %. Clicking an icon opens its
+    page, the battery or the rest of the pill opens quick settings, scrolling changes the
+    volume, and right-click mutes. Brightness is in quick settings.
+  - The screenshot, eyedropper and settings buttons are plain icons that light up under the
+    pointer. Power is the one coloured button.
+  - The clock shows the date and the time, with no icon.
+  - CPU and RAM appear only when busy (above 70 % / 80 %), and disk only when nearly full (90 %),
+    in orange or red.
+- **Colourful** gives every module its own two-tone pill and colour.
 
 ## Config
 

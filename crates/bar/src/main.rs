@@ -2,9 +2,16 @@
 //!
 //!   ▌logo▐ >_ ◉ ▢ ▤ [👁] [⏮ ⏯ ⏭] Artist - Title      [1 2 3] [▤ 2%] [◔ 2.9G] [▣ 9.2G]      [🎨] [🔊 70%] [☾ 20%] … [⏻]
 //!
-//! Modules are two-tone pills: a darker cell for the coloured icon, a lighter one for the
-//! value. Which modules show, and where, is `[bar] left/center/right` in config.toml
-//! (or the Top bar page in Dusk Settings).
+//! Two styles (`[bar] style`):
+//! - "calm" (default): one quiet icon colour, with colour only for state (low battery,
+//!   charging, muted, above 100 %). Volume, brightness, battery, Bluetooth, Wi-Fi and quick
+//!   settings fold into one status pill (each icon opens its own page, the rest of the pill
+//!   quick settings); utility buttons are plain icons that light up under the pointer; CPU /
+//!   RAM / disk only show when busy or nearly full.
+//! - "colourful": every module its own two-tone pill: a darker cell for the coloured icon, a
+//!   lighter one for the value.
+//! Which modules show, and where, is `[bar] left/center/right` in config.toml (or the Top bar
+//! page in Dusk Settings); the calm style draws the same list its own way.
 //!
 //! Power: event-driven. i3 (workspaces), PipeWire (volume) and MPRIS (media) push changes;
 //! the clock wakes once a minute; cpu/mem/disk every `sys_interval` s, the rest every
@@ -31,7 +38,8 @@ enum Msg {
     Workspaces(Vec<Workspace>, Vec<WinInfo>),
     Mode(String),
     Clock(String),
-    Sys(u8, String, String),
+    /// cpu %, memory used, disk free, memory used %, disk used %
+    Sys(u8, String, String, u8, u8),
     Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>)>, Option<u8>),
     Volume(Option<(u8, bool)>),
     Media(Option<Media>),
@@ -55,6 +63,8 @@ enum Action {
     Volume,
     Brightness,
     Caffeine,
+    /// The calm style's status pill: quick settings; scroll changes the volume.
+    Status,
     Media(&'static str),
 }
 
@@ -73,6 +83,8 @@ struct State {
     cpu: u8,
     mem: String,
     disk: String,
+    mem_pct: u8,
+    disk_pct: u8,
     wifi: Option<WifiStatus>,
     bat: Option<Battery>,
     bt: Option<(bool, Option<String>)>,
@@ -127,7 +139,7 @@ fn run() -> Res<()> {
     let opacity = cfg.bar.opacity.clamp(0.3, 1.0);
     let argb = if opacity < 1.0 { xc.argb_visual() } else { None };
     let depth = if argb.is_some() { 32 } else { xc.depth };
-    let mut aux = CreateWindowAux::new().background_pixel(0).event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY);
+    let mut aux = CreateWindowAux::new().background_pixel(0).event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY | EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW);
     if let Some(v) = argb {
         // a window of another depth than its parent needs its own colormap and border pixel
         let cmap = xc.conn.generate_id()?;
@@ -184,7 +196,7 @@ fn run() -> Res<()> {
         spawn_power(cfg.clone(), power_rx);
     }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2));
-    if uses("volume") {
+    if uses("volume") || uses("status") {
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
     }
     if uses("media") {
@@ -215,6 +227,8 @@ fn run() -> Res<()> {
         depth,
         opacity,
         composited: argb.is_some() && xc.compositor_running(),
+        spans: vec![],
+        hover: None,
     };
     bar.draw(&st)?;
     loop {
@@ -244,6 +258,9 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
             }
         }
         Msg::X(Event::ButtonPress(e)) => bar.click(e.event_x as f64, e.detail, st, poke),
+        // hover highlight: only repaint when the pointer moves onto another module
+        Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(e.event_x as f64)),
+        Msg::X(Event::LeaveNotify(_)) => bar.set_hover(None),
         Msg::X(_) => false,
         Msg::XGone => std::process::exit(0),
         Msg::Workspaces(mut w, wins) => {
@@ -254,12 +271,14 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         }
         Msg::Mode(m) => replace(&mut st.mode, m),
         Msg::Clock(c) => replace(&mut st.clock, c),
-        Msg::Sys(c, m, d) => {
-            let changed = st.cpu.abs_diff(c) >= 2 || st.mem != m || st.disk != d || (c == 0) != (st.cpu == 0);
+        Msg::Sys(c, m, d, mp, dp) => {
+            let changed = st.cpu.abs_diff(c) >= 2 || st.mem != m || st.disk != d || (c == 0) != (st.cpu == 0) || st.mem_pct != mp || st.disk_pct != dp;
             if changed {
                 st.cpu = c;
                 st.mem = m;
                 st.disk = d;
+                st.mem_pct = mp;
+                st.disk_pct = dp;
             }
             changed
         }
@@ -465,8 +484,10 @@ fn spawn_sys(tx: Sender<Msg>, every: u64) {
     std::thread::spawn(move || {
         let sample = |cpu: u8| {
             let (used, _) = sys::mem_gib();
-            let disk = sys::disk_space("/").map(|(free, _)| sys::human(free as f64)).unwrap_or_default();
-            Msg::Sys(cpu, format!("{used:.1}G"), disk)
+            let space = sys::disk_space("/");
+            let disk = space.map(|(free, _)| sys::human(free as f64)).unwrap_or_default();
+            let disk_pct = space.map(|(free, total)| if total == 0 { 0 } else { (100 - free * 100 / total) as u8 }).unwrap_or(0);
+            Msg::Sys(cpu, format!("{used:.1}G"), disk, sys::mem_percent(), disk_pct)
         };
         let mut prev = sys::cpu_sample();
         let _ = tx.send(sample(0));
@@ -589,6 +610,10 @@ struct Bar {
     opacity: f64,
     /// A compositor is running, so the alpha actually shows.
     composited: bool,
+    /// Where each module was drawn (x0, x1), for the hover highlight.
+    spans: Vec<(f64, f64)>,
+    /// The module under the pointer.
+    hover: Option<(f64, f64)>,
 }
 
 /// What a module looks like.
@@ -599,14 +624,40 @@ enum Look {
     Button { icon: String, bg: Rgb, fg: Rgb },
     /// Glyphs straight on the bar.
     Plain(Vec<(String, Rgb, Action)>),
-    /// Full-height block at the bar's edge.
+    /// Full-height block at the bar's edge (calm: a rounded pill).
     Logo,
+    /// A plain glyph (calm utility buttons); a soft background under the pointer.
+    Icon { icon: String, fg: Rgb },
+    /// Calm status pill: (glyph, colour, text after it, what clicking it does).
+    Status(Vec<(String, Rgb, String, Action)>),
+    /// Calm clock: a dim date, then the time in bold.
+    Clock { date: String, time: String },
     Workspaces,
     Windows,
     Media,
 }
 
 const GAP: f64 = 8.0;
+/// Space between the icons of the status pill.
+const STATUS_GAP: f64 = 12.0;
+/// Calm style: these fold into the status pill.
+const STATUS_PARTS: [&str; 6] = ["volume", "brightness", "battery", "bluetooth", "wifi", "quick"];
+
+/// Battery icon colour: red when low, yellow when getting low, green while charging; else
+/// quiet (calm) or teal.
+fn battery_colour(p: &Palette, b: &Battery, calm: bool) -> Rgb {
+    if b.charging {
+        p.green
+    } else if b.percent <= 15 {
+        p.red
+    } else if b.percent <= 30 {
+        p.yellow
+    } else if calm {
+        p.subtext0
+    } else {
+        p.teal
+    }
+}
 
 impl Bar {
     fn geom(&self) -> (f64, f64, f64) {
@@ -623,9 +674,39 @@ impl Bar {
         format!("{} -e {tool}", self.cfg.terminal)
     }
 
+    fn calm(&self) -> bool {
+        self.cfg.bar.style != "colourful"
+    }
+
+    /// The modules of one section as the style draws them: calm folds volume, brightness,
+    /// battery, Bluetooth, Wi-Fi and quick settings into one `status` pill, at the first of
+    /// them (`placed`: it's already in an earlier section).
+    fn modules(&self, names: &[String], placed: &mut bool) -> Vec<String> {
+        if !self.calm() {
+            return names.to_vec();
+        }
+        let mut out = vec![];
+        for n in names {
+            if STATUS_PARTS.contains(&n.as_str()) || n == "status" {
+                if !*placed {
+                    out.push("status".to_string());
+                    *placed = true;
+                }
+            } else {
+                out.push(n.clone());
+            }
+        }
+        out
+    }
+
     fn look(&self, name: &str, st: &State) -> Option<(Look, Option<Action>)> {
         let p = &self.pal;
+        let calm = self.calm();
         let pill = |icon: &str, color: Rgb, text: String| Look::Pill { icon: icon.to_string(), color, text };
+        // calm: every icon the same quiet colour unless its state says otherwise
+        let tint = |rainbow: Rgb, state: Option<Rgb>| state.unwrap_or(if calm { p.subtext0 } else { rainbow });
+        // calm utility buttons: a plain glyph
+        let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: p.overlay2 } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
         Some(match name {
             "logo" => (Look::Logo, Some(Action::Picker("apps"))),
             "launchers" => {
@@ -635,7 +716,7 @@ impl Bar {
                     .launchers
                     .iter()
                     .enumerate()
-                    .map(|(i, [ic, cmd])| (ic.clone(), if i == 0 { p.pink } else { p.text }, Action::Run(cmd.clone())))
+                    .map(|(i, [ic, cmd])| (ic.clone(), if calm { p.subtext1 } else if i == 0 { p.pink } else { p.text }, Action::Run(cmd.clone())))
                     .collect::<Vec<_>>();
                 if items.is_empty() {
                     return None;
@@ -644,8 +725,12 @@ impl Bar {
             }
             "caffeine" => {
                 // off is the normal state: keep it quiet; on is a clear green cup
-                let (ic, bg, fg) = if st.caffeine { (icons::COFFEE, p.green, p.base) } else { (icons::COFFEE_OFF, p.surface0, p.overlay2) };
-                (Look::Button { icon: ic.into(), bg, fg }, Some(Action::Caffeine))
+                let l = match (st.caffeine, calm) {
+                    (true, _) => Look::Button { icon: icons::COFFEE.into(), bg: p.green, fg: p.base },
+                    (false, true) => Look::Icon { icon: icons::COFFEE_OFF.into(), fg: p.overlay1 },
+                    (false, false) => Look::Button { icon: icons::COFFEE_OFF.into(), bg: p.surface0, fg: p.overlay2 },
+                };
+                (l, Some(Action::Caffeine))
             }
             "media" => {
                 st.media.as_ref()?;
@@ -669,66 +754,123 @@ impl Bar {
                 }
                 (pill(icons::RESIZE, p.peach, st.mode.clone()), None)
             }
-            "cpu" => (pill(icons::CPU, p.pink, format!("{}%", st.cpu)), Some(Action::Run(self.monitor_cmd()))),
-            "mem" => (pill(icons::MEM, p.green, st.mem.clone()), Some(Action::Run(self.monitor_cmd()))),
-            "disk" => (pill(icons::DISK, p.peach, st.disk.clone()), Some(Action::Run("thunar".into()))),
-            "theme" => (Look::Button { icon: icons::PALETTE.into(), bg: p.mauve, fg: p.base }, Some(Action::Run("dusk".into()))),
+            // calm: only when they need a look (busy, nearly full), in warning colours
+            "cpu" => {
+                if calm && st.cpu < 70 {
+                    return None;
+                }
+                let warn = calm.then(|| if st.cpu >= 90 { p.red } else { p.peach });
+                (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Run(self.monitor_cmd())))
+            }
+            "mem" => {
+                if calm && st.mem_pct < 80 {
+                    return None;
+                }
+                let warn = calm.then(|| if st.mem_pct >= 90 { p.red } else { p.peach });
+                (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Run(self.monitor_cmd())))
+            }
+            "disk" => {
+                if calm && st.disk_pct < 90 {
+                    return None;
+                }
+                let warn = calm.then(|| if st.disk_pct >= 95 { p.red } else { p.peach });
+                let text = if calm { format!("{} free", st.disk) } else { st.disk.clone() };
+                (pill(icons::DISK, tint(p.peach, warn), text), Some(Action::Run("thunar".into())))
+            }
+            "theme" => (button(icons::PALETTE, p.mauve), Some(Action::Run("dusk".into()))),
+            "status" => (Look::Status(self.status_items(st)), Some(Action::Status)),
             "volume" => {
                 let (v, muted) = st.vol?;
-                let l = if muted { pill(icons::VOL_MUTE, p.overlay1, "mute".into()) } else { pill(icons::volume(v), if v > dusk_core::volume::SAFE { p.peach } else { p.sky }, format!("{v}%")) };
+                let l = if muted { pill(icons::VOL_MUTE, p.overlay1, "mute".into()) } else { pill(icons::volume(v), tint(p.sky, (v > dusk_core::volume::SAFE).then_some(p.peach)), format!("{v}%")) };
                 (l, Some(Action::Volume))
             }
-            "brightness" => (pill(icons::MOON, p.mauve, format!("{}%", st.light?)), Some(Action::Brightness)),
+            "brightness" => (pill(icons::SUN, tint(p.yellow, None), format!("{}%", st.light?)), Some(Action::Brightness)),
             "battery" => {
                 let b = st.bat.as_ref()?;
-                let c = if b.charging {
-                    p.green
-                } else if b.percent <= 15 {
-                    p.red
-                } else if b.percent <= 30 {
-                    p.yellow
-                } else {
-                    p.teal
-                };
-                (pill(icons::battery(b.percent, b.charging), c, format!("{}%", b.percent)), None)
+                (pill(icons::battery(b.percent, b.charging), battery_colour(p, b, calm), format!("{}%", b.percent)), None)
             }
             "bluetooth" => {
                 let (on, dev) = st.bt.as_ref()?;
                 let l = match (on, dev) {
                     (false, _) => pill(icons::BT_OFF, p.overlay1, "off".into()),
-                    (true, Some(d)) if !d.is_empty() => pill(icons::BT_CONNECTED, p.green, truncate(d, 12)),
-                    _ => pill(icons::BT, p.green, "on".into()),
+                    (true, Some(d)) if !d.is_empty() => pill(icons::BT_CONNECTED, tint(p.green, None), truncate(d, 12)),
+                    _ => pill(icons::BT, tint(p.green, None), "on".into()),
                 };
                 (l, Some(Action::Picker("bluetooth")))
             }
             "wifi" => {
                 let w = st.wifi.as_ref()?;
                 let l = if w.wired && w.ssid.is_none() {
-                    pill(icons::ETHERNET, p.peach, "wired".into())
+                    pill(icons::ETHERNET, tint(p.peach, None), "wired".into())
                 } else if !w.enabled {
                     pill(icons::WIFI_OFF, p.overlay1, "off".into())
                 } else if let Some(s) = &w.ssid {
-                    pill(icons::wifi(w.signal), p.peach, truncate(s, 14))
+                    pill(icons::wifi(w.signal), tint(p.peach, None), truncate(s, 14))
                 } else {
                     pill(icons::WIFI_OFF, p.overlay1, "offline".into())
                 };
                 (l, Some(Action::Picker("wifi")))
             }
+            "clock" if calm => (Look::Clock { date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
-            "screenshot" => (Look::Button { icon: icons::SCREENSHOT.into(), bg: p.sky, fg: p.base }, Some(Action::Picker("screenshot"))),
-            "eyedropper" => (Look::Button { icon: icons::EYEDROPPER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("color"))),
-            "quick" => (Look::Button { icon: icons::QUICK.into(), bg: p.lavender, fg: p.base }, Some(Action::Picker("quick"))),
+            "screenshot" => (button(icons::SCREENSHOT, p.sky), Some(Action::Picker("screenshot"))),
+            "eyedropper" => (button(icons::EYEDROPPER, p.pink), Some(Action::Picker("color"))),
+            "quick" => (button(icons::QUICK, p.lavender), Some(Action::Picker("quick"))),
+            // the one coloured button left in the calm style
+            "power" if calm => (Look::Button { icon: icons::POWER.into(), bg: p.surface0, fg: p.pink }, Some(Action::Picker("power"))),
             "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("power"))),
             _ => return None,
         })
+    }
+
+    /// The calm status pill: Wi-Fi, Bluetooth (when on), volume, battery with its percent.
+    fn status_items(&self, st: &State) -> Vec<(String, Rgb, String, Action)> {
+        let p = &self.pal;
+        let q = p.subtext0;
+        let mut v = vec![];
+        if let Some(w) = &st.wifi {
+            let (g, c) = if w.wired && w.ssid.is_none() {
+                (icons::ETHERNET, q)
+            } else if !w.enabled || w.ssid.is_none() {
+                (icons::WIFI_OFF, p.overlay1)
+            } else {
+                (icons::wifi(w.signal), q)
+            };
+            v.push((g.to_string(), c, String::new(), Action::Picker("wifi")));
+        }
+        if let Some((true, dev)) = &st.bt {
+            let connected = dev.as_ref().is_some_and(|d| !d.is_empty());
+            v.push(((if connected { icons::BT_CONNECTED } else { icons::BT }).to_string(), if connected { p.text } else { q }, String::new(), Action::Picker("bluetooth")));
+        }
+        if let Some((vol, muted)) = st.vol {
+            let (g, c, t) = if muted {
+                (icons::VOL_MUTE, p.overlay1, String::new())
+            } else if vol > dusk_core::volume::SAFE {
+                (icons::volume(vol), p.peach, format!("{vol}%"))
+            } else {
+                (icons::volume(vol), q, String::new())
+            };
+            v.push((g.to_string(), c, t, Action::Volume));
+        }
+        if let Some(b) = &st.bat {
+            v.push((icons::battery(b.percent, b.charging).to_string(), battery_colour(p, b, true), format!("{}%", b.percent), Action::Picker("quick")));
+        }
+        v
     }
 
     /// Width of a module (no drawing).
     fn width(&self, cr: &cairo::Context, l: &Look, st: &State) -> f64 {
         let (_, ph, _) = self.geom();
         match l {
+            Look::Pill { icon, text, .. } if self.calm() => 10.0 + self.icon.measure(cr, icon).0 + 7.0 + self.font.measure(cr, text).0 + 11.0,
             Look::Pill { icon: _, text, .. } => ph + 4.0 + 10.0 + self.font.measure(cr, text).0 + 10.0,
-            Look::Button { .. } => ph + 4.0,
+            Look::Button { .. } | Look::Icon { .. } => ph + 4.0,
+            Look::Status(items) => {
+                let inner: f64 = items.iter().map(|(g, _, t, _)| self.icon.measure(cr, g).0 + if t.is_empty() { 0.0 } else { 5.0 + self.font.measure(cr, t).0 }).sum();
+                (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
+            }
+            Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
+            Look::Logo if self.calm() => ph + 14.0,
             Look::Plain(items) => items.iter().map(|(ic, _, _)| self.icon.measure(cr, ic).0).sum::<f64>() + 18.0 * (items.len() as f64 - 1.0) + 8.0,
             Look::Logo => self.h as f64 + 8.0,
             Look::Workspaces => {
@@ -754,7 +896,45 @@ impl Bar {
         let (pad, ph, r) = self.geom();
         let cy = self.h as f64 / 2.0;
         let w = self.width(cr, l, st);
+        // under the pointer (calm modules light up a little)
+        let hot = self.hover.is_some_and(|(a, _)| (a - x).abs() < 0.5);
+        let calm = self.calm();
+        let cell = if hot { p.surface1 } else { p.surface0 };
         match l {
+            Look::Pill { icon, color, text } if calm => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
+                self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
+            }
+            Look::Icon { icon, fg } => {
+                if hot {
+                    fill_rounded(cr, x, pad, w, ph, r, p.surface0);
+                }
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, if hot { p.text } else { *fg });
+            }
+            Look::Status(items) => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let mut cx = x + 12.0;
+                for (g, c, t, a) in items {
+                    let start = cx;
+                    cx += self.icon.draw(cr, g, cx, cy, *c);
+                    if !t.is_empty() {
+                        cx += 5.0 + self.font.draw(cr, t, cx + 5.0, cy, p.text);
+                    }
+                    hits.push(Hit { x0: start - STATUS_GAP / 2.0, x1: cx + STATUS_GAP / 2.0, action: a.clone() });
+                    cx += STATUS_GAP;
+                }
+            }
+            Look::Clock { date, time } => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let dw = self.font.draw(cr, date, x + 12.0, cy, p.overlay2);
+                self.bold.draw(cr, time, x + 12.0 + dw + 8.0, cy, p.text);
+            }
+            Look::Logo if calm => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let gw = self.logo.measure(cr, &self.cfg.bar.logo).0;
+                self.logo.draw(cr, &self.cfg.bar.logo, x + (w - gw) / 2.0, cy, p.accent);
+            }
             Look::Pill { icon, color, text } => {
                 let icw = ph + 4.0;
                 fill_rounded(cr, x, pad, w, ph, r, p.surface0);
@@ -766,7 +946,7 @@ impl Bar {
                 self.font.draw(cr, text, x + icw + 10.0, cy, p.text);
             }
             Look::Button { icon, bg, fg } => {
-                fill_rounded(cr, x, pad, w, ph, r, *bg);
+                fill_rounded(cr, x, pad, w, ph, r, if hot { bg.mix(p.text, 0.12) } else { *bg });
                 self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *fg);
             }
             Look::Plain(items) => {
@@ -864,37 +1044,64 @@ impl Bar {
             cr.paint()?;
             cr.set_operator(cairo::Operator::Over);
             let w = self.w as f64;
+            let calm = self.calm();
+            let mut placed = false;
+            let (left, center, right) = (self.modules(&self.cfg.bar.left, &mut placed), self.modules(&self.cfg.bar.center, &mut placed), self.modules(&self.cfg.bar.right, &mut placed));
             let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().filter_map(|n| self.look(n, st)).collect() };
+            // calm: plain icons side by side form one tight group; everything else gets GAP
+            let gap = |a: &Look, b: &Look| {
+                let plain = |l: &Look| matches!(l, Look::Icon { .. } | Look::Plain(_));
+                if calm && plain(a) && plain(b) {
+                    2.0
+                } else {
+                    GAP
+                }
+            };
+            // a section's modules with their widths and the gap before each
+            let lay = |mods: Vec<(Look, Option<Action>)>| -> (Vec<(Look, Option<Action>, f64, f64)>, f64) {
+                let mut out: Vec<(Look, Option<Action>, f64, f64)> = vec![];
+                let mut total = 0.0;
+                for (l, a) in mods {
+                    let mw = self.width(&cr, &l, st);
+                    let g = out.last().map(|prev| gap(&prev.0, &l)).unwrap_or(0.0);
+                    total += g + mw;
+                    out.push((l, a, mw, g));
+                }
+                (out, total)
+            };
+            let mut spans = vec![];
 
-            // left: flush to the edge if it starts with the logo block
-            let left = collect(&self.cfg.bar.left);
-            let mut x = if matches!(left.first(), Some((Look::Logo, _))) { 0.0 } else { GAP };
-            for (l, a) in &left {
-                let mw = self.width(&cr, l, st);
+            // left: flush to the edge if it starts with the (colourful) logo block
+            let (left, _) = lay(collect(&left));
+            let mut x = if !calm && matches!(left.first(), Some((Look::Logo, ..))) { 0.0 } else { GAP };
+            for (l, a, mw, g) in &left {
+                x += g;
                 self.paint(&cr, x, l, a.clone(), st, &mut hits);
-                x += mw + GAP;
+                spans.push((x, x + mw));
+                x += mw;
             }
-            let left_end = x;
+            let left_end = x + GAP;
 
-            // right: flush if it ends with nothing special
-            let right = collect(&self.cfg.bar.right);
-            let widths: Vec<f64> = right.iter().map(|(l, _)| self.width(&cr, l, st)).collect();
-            let mut rx = w - GAP - widths.iter().sum::<f64>() - GAP * (widths.len() as f64 - 1.0).max(0.0);
+            let (right, total_r) = lay(collect(&right));
+            let mut rx = w - GAP - total_r;
             let right_start = rx;
-            for ((l, a), mw) in right.iter().zip(&widths) {
+            for (l, a, mw, g) in &right {
+                rx += g;
                 self.paint(&cr, rx, l, a.clone(), st, &mut hits);
-                rx += mw + GAP;
+                spans.push((rx, rx + mw));
+                rx += mw;
             }
 
             // centre: centred, but never over the sides
-            let center = collect(&self.cfg.bar.center);
-            let cw: Vec<f64> = center.iter().map(|(l, _)| self.width(&cr, l, st)).collect();
-            let total = cw.iter().sum::<f64>() + GAP * (cw.len() as f64 - 1.0).max(0.0);
+            let (center, total) = lay(collect(&center));
             let mut cx = ((w - total) / 2.0).max(left_end).min((right_start - GAP - total).max(left_end));
-            for ((l, a), mw) in center.iter().zip(&cw) {
+            for (l, a, mw, g) in &center {
+                cx += g;
                 self.paint(&cr, cx, l, a.clone(), st, &mut hits);
-                cx += mw + GAP;
+                spans.push((cx, cx + mw));
+                cx += mw;
             }
+            self.spans = spans;
         }
         self.hits = hits;
         self.xc.put_surface_depth(self.win, self.gc, &surf, 0, 0, self.depth)?;
@@ -902,9 +1109,18 @@ impl Bar {
         Ok(())
     }
 
+    /// The pointer moved to `x` (None = left the bar). True if another module is now under it.
+    fn set_hover(&mut self, x: Option<f64>) -> bool {
+        let now = x.and_then(|x| self.spans.iter().copied().find(|(a, b)| x >= *a && x <= *b));
+        replace(&mut self.hover, now)
+    }
+
     /// Returns true if the bar needs a repaint right away.
     fn click(&self, x: f64, button: u8, st: &mut State, poke: &Sender<()>) -> bool {
-        let Some(hit) = self.hits.iter().find(|h| x >= h.x0 && x <= h.x1) else {
+        let under = |h: &&Hit| x >= h.x0 && x <= h.x1;
+        // scrolling anywhere on the status pill changes the volume, whichever icon is under it
+        let status = matches!(button, 4 | 5).then(|| self.hits.iter().filter(under).find(|h| matches!(h.action, Action::Status))).flatten();
+        let Some(hit) = status.or_else(|| self.hits.iter().find(under)) else {
             match button {
                 4 => i3_cmd("workspace prev_on_output"),
                 5 => i3_cmd("workspace next_on_output"),
@@ -920,8 +1136,11 @@ impl Bar {
             (Action::Window(id), 2) => i3_cmd(&format!("[con_id={id}] kill")),
             (Action::Run(c), 1) => sys::spawn(c),
             (Action::Media(c), 1) => sys::spawn(&format!("playerctl {c}")),
+            (Action::Status, 1) => self.picker("quick", hit),
+            (Action::Status | Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
+            (Action::Status, 4) => sys::spawn("dusk-osd volume up"),
+            (Action::Status, 5) => sys::spawn("dusk-osd volume down"),
             (Action::Volume, 1) => self.picker("audio", hit),
-            (Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             // through dusk-osd: the same stop at 100 %, beep and popup as the keys
             (Action::Volume, 4) => sys::spawn("dusk-osd volume up"),
             (Action::Volume, 5) => sys::spawn("dusk-osd volume down"),
