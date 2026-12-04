@@ -49,6 +49,10 @@ const MORE_W: f64 = 28.0;
 const ROW_H: f64 = 34.0;
 const HINT_H: f64 = 20.0;
 const INPUT_H: f64 = 58.0;
+/// Corner radius of every tile, slider and button; things inset in them use RAD − inset, and
+/// the focus ring (FOCUS_GAP outside) RAD + FOCUS_GAP, so all the corners run parallel.
+const RAD: f64 = 12.0;
+const FOCUS_GAP: f64 = 3.0;
 
 const G_QUICK: &str = "\u{f062e}";
 const G_WIFI: &str = "\u{f05a9}";
@@ -1458,13 +1462,13 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
         frame(&cr, p, fw, fh)?;
 
         // header: icon cell + title, time on the right
-        fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.accent);
+        fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 9.0, p.accent);
         ui.font.draw_centered(&cr, G_QUICK, PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
         ui.bold.draw(&cr, "Quick settings", PAD + HEAD + 12.0, PAD + HEAD / 2.0, p.text);
         let now = chrono::Local::now().format("%a %-d · %H:%M").to_string();
         let (tw, _) = ui.small.measure(&cr, &now);
         let cw = tw + 20.0;
-        fill_rounded(&cr, fw - PAD - cw, PAD, cw, HEAD, 6.0, p.surface0);
+        fill_rounded(&cr, fw - PAD - cw, PAD, cw, HEAD, 9.0, p.surface0);
         ui.small.draw(&cr, &now, fw - PAD - cw + 10.0, PAD + HEAD / 2.0, p.subtext1);
 
         // the media card sits behind its three buttons
@@ -1488,7 +1492,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
                             _ => G_PLAY,
                         };
                         let main = *it == Item::Play;
-                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, 8.0, if main { p.accent } else { p.surface1 });
+                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, rc.3 / 2.0, if main { p.accent } else { p.surface1 });
                         ui.icon.draw_centered(&cr, g, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0, if main { p.crust } else { p.text });
                     }
                     Item::Shot | Item::Settings | Item::Lock | Item::Power => {
@@ -1499,7 +1503,7 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
                             Item::Lock => (G_LOCK, "Lock", p.lavender),
                             _ => (G_POWER, "Power", p.red),
                         };
-                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, 8.0, p.surface0);
+                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, RAD, p.surface0);
                         let cx = rc.0 + rc.2 / 2.0;
                         ui.font.draw_centered(&cr, g, cx, rc.1 + 16.0, c);
                         let (lw, _) = ui.small.measure(&cr, label);
@@ -1509,10 +1513,12 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
                     _ => draw_tile(&cr, ui, st, *it, rc)?,
                 }
                 if (ri, ci) == focus {
+                    // a ring a little outside, its corners parallel to the item's
+                    let rad = if matches!(it, Item::Prev | Item::Play | Item::Next) { rc.3 / 2.0 } else { RAD };
+                    let g = FOCUS_GAP;
                     x::set(&cr, p.lavender);
-                    cr.set_line_width(2.0);
-                    let rad = if matches!(it, Item::Vol | Item::Light) { 10.0 } else { 9.0 };
-                    x::rounded(&cr, rc.0 - 2.0, rc.1 - 2.0, rc.2 + 4.0, rc.3 + 4.0, rad);
+                    cr.set_line_width(1.5);
+                    x::rounded(&cr, rc.0 - g, rc.1 - g, rc.2 + 2.0 * g, rc.3 + 2.0 * g, rad + g);
                     cr.stroke()?;
                 }
             }
@@ -1599,7 +1605,7 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         _ => (false, G_SHOT, "", String::new()),
     };
     let (bg, fg, dim): (Rgb, Rgb, Rgb) = if on { (p.accent, p.crust, p.crust.mix(p.accent, 0.3)) } else { (p.surface0, p.text, p.overlay1) };
-    fill_rounded(cr, x, y, w, h, 10.0, bg);
+    fill_rounded(cr, x, y, w, h, RAD, bg);
     // icon in a soft circle
     let (icx, icy) = (x + 25.0, y + h / 2.0);
     x::set(cr, if on { p.crust.mix(p.accent, 0.82) } else { p.surface1 });
@@ -1637,9 +1643,9 @@ fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h):
         }
         _ => (G_SUN, st.light.unwrap_or(0), false, p.yellow),
     };
-    fill_rounded(cr, x, y, w, h, 8.0, p.surface0);
-    // icon cell (click = mute)
-    fill_rounded(cr, x + 4.0, y + 4.0, h - 8.0, h - 8.0, 6.0, p.surface1);
+    fill_rounded(cr, x, y, w, h, RAD, p.surface0);
+    // icon cell (click = mute), inset 4: corners RAD − 4
+    fill_rounded(cr, x + 4.0, y + 4.0, h - 8.0, h - 8.0, RAD - 4.0, p.surface1);
     ui.icon.draw_centered(cr, glyph, x + h / 2.0, y + h / 2.0, if muted { p.overlay1 } else { colour });
     let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
     let cy = y + h / 2.0;
@@ -1661,7 +1667,7 @@ fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h):
 fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, y: f64) -> Res<()> {
     let p = &ui.p;
     let (x, w) = (PAD, W - PAD * 2.0);
-    fill_rounded(cr, x, y, w, MEDIA_H, 10.0, p.surface0);
+    fill_rounded(cr, x, y, w, MEDIA_H, RAD, p.surface0);
     let cell = 36.0;
     let spotify = m.player.to_lowercase().contains("spotify");
     fill_rounded(cr, x + 10.0, y + 10.0, cell, cell, 8.0, p.surface1);
@@ -1721,7 +1727,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                     Style::Item => {}
                 }
                 if r == d.sel && d.input.is_none() {
-                    fill_rounded(&cr, PAD, ry + 2.0, inner, ROW_H - 4.0, 7.0, p.surface0);
+                    fill_rounded(&cr, PAD, ry + 2.0, inner, ROW_H - 4.0, 9.0, p.surface0);
                     x::set(&cr, p.accent);
                     cr.rectangle(PAD, ry + 9.0, 2.0, ROW_H - 18.0);
                     cr.fill()?;

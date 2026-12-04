@@ -14,8 +14,13 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
-const PAD: f64 = 10.0;
-const GAP: f64 = 8.0;
+const PAD: f64 = 14.0;
+const GAP: f64 = 10.0;
+const W: f64 = 320.0;
+const HEAD_H: f64 = 64.0;
+const CAL_H: f64 = 262.0;
+const WX_H: f64 = 156.0;
+const RAD: f64 = 12.0;
 
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -82,11 +87,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         small: Font::new(&format!("{fam} 8.5")),
         bold: Font::new(&format!("{fam} Bold 10")),
         icon: Font::new(&format!("{fam} 13")),
-        big_icon: Font::new(&format!("{fam} 34")),
-        clock: Font::new(&format!("{fam} Bold 38")),
-        clock_small: Font::new(&format!("{fam} Bold 15")),
+        big_icon: Font::new(&format!("{fam} 28")),
+        clock: Font::new(&format!("{fam} Bold 26")),
+        clock_small: Font::new(&format!("{fam} 12")),
     };
-    let (w, h) = (300u16, 520u16);
+    let (w, h) = (W as u16, (PAD + HEAD_H + GAP + CAL_H + GAP + WX_H + PAD) as u16);
     let rect = place(&xc, args, w, h);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk clock")?;
@@ -123,9 +128,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             None => {}
             Some(Msg::X(Event::KeyPress(e))) => match keymap.lookup(e.detail, e.state).0 {
                 Key::Escape | Key::Char('q') => break,
-                Key::Left => st.cal = add_months(st.cal, -1),
-                Key::Right => st.cal = add_months(st.cal, 1),
-                Key::Home => st.cal = Local::now().date_naive(),
+                Key::Left | Key::Char('h') | Key::PageUp => st.cal = add_months(st.cal, -1),
+                Key::Right | Key::Char('l') | Key::PageDown => st.cal = add_months(st.cal, 1),
+                Key::Home | Key::Char('t') => st.cal = Local::now().date_naive(),
                 _ => continue,
             },
             Some(Msg::X(Event::ButtonPress(e))) => {
@@ -257,7 +262,7 @@ fn weather_icon(code: u32, p: &Palette) -> (&'static str, Rgb) {
 // ---------------------------------------------------------------- drawing
 
 fn card(cr: &cairo::Context, p: &Palette, r: R) {
-    fill_rounded(cr, r.x, r.y, r.w, r.h, 10.0, p.base.mix(p.surface0, 0.45));
+    fill_rounded(cr, r.x, r.y, r.w, r.h, RAD, p.mantle);
 }
 
 fn centered(cr: &cairo::Context, f: &Font, t: &str, cx: f64, cy: f64, c: Rgb) -> f64 {
@@ -272,7 +277,7 @@ fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol
     {
         let cr = cairo::Context::new(&surf)?;
         let p = st.pal.clone();
-        x::panel_bg(&cr, st.w as f64, st.h as f64, p.mantle, p.surface0);
+        x::panel_bg(&cr, st.w as f64, st.h as f64, p.base, p.surface1);
         draw_clock(&cr, st, &p);
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -283,46 +288,47 @@ fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol
 fn draw_clock(cr: &cairo::Context, st: &mut St, p: &Palette) {
     let w = st.w as f64;
     let inner = w - PAD * 2.0;
-    let mut y = PAD;
     let now = Local::now();
+    let today = now.date_naive();
 
-    // ---- big clock
-    let cr_r = R { x: PAD, y, w: inner, h: 96.0 };
-    card(cr, p, cr_r);
+    // ---- header: the time big, the date under it; the week number on the right
     let twelve = st.cfg.bar.clock_format.contains("%I") || st.cfg.bar.clock_format.contains("%p") || st.cfg.bar.clock_format.contains("%r");
-    let hm = if twelve { now.format("%I:%M").to_string() } else { now.format("%H:%M").to_string() };
-    let secs = now.format(":%S").to_string();
-    let ampm = if twelve { now.format(" %p").to_string() } else { String::new() };
-    let (w1, _) = st.f.clock.measure(cr, &hm);
-    let (w2, _) = st.f.clock_small.measure(cr, &format!("{secs}{ampm}"));
-    let x0 = cr_r.x + (cr_r.w - w1 - w2) / 2.0;
-    st.f.clock.draw(cr, &hm, x0, y + 42.0, p.accent);
-    st.f.clock_small.draw(cr, &format!("{secs}{ampm}"), x0 + w1 + 2.0, y + 50.0, p.green);
-    centered(cr, &st.f.body, &now.format("%A, %-d %B %Y").to_string(), w / 2.0, y + 78.0, p.subtext0);
-    y += 96.0 + GAP;
+    let hm = if twelve { now.format("%-I:%M").to_string() } else { now.format("%H:%M").to_string() };
+    let tail = if twelve { now.format(":%S %p").to_string() } else { now.format(":%S").to_string() };
+    let ty = PAD + 20.0;
+    let tw = st.f.clock.draw(cr, &hm, PAD + 2.0, ty, p.text);
+    st.f.clock_small.draw(cr, &tail, PAD + 2.0 + tw + 4.0, ty + 4.0, p.overlay1);
+    st.f.body.draw(cr, &now.format("%A, %-d %B %Y").to_string(), PAD + 2.0, PAD + 50.0, p.subtext0);
+    let wk = format!("Week {}", now.iso_week().week());
+    let (ww, _) = st.f.small.measure(cr, &wk);
+    let chip = R { x: w - PAD - ww - 18.0, y: PAD + 8.0, w: ww + 18.0, h: 22.0 };
+    fill_rounded(cr, chip.x, chip.y, chip.w, chip.h, 11.0, p.surface0);
+    st.f.small.draw(cr, &wk, chip.x + 9.0, chip.y + chip.h / 2.0, p.subtext1);
+    let mut y = PAD + HEAD_H + GAP;
 
     // ---- calendar
-    let cal_h = 232.0;
-    let cal = R { x: PAD, y, w: inner, h: cal_h };
+    let cal = R { x: PAD, y, w: inner, h: CAL_H };
     card(cr, p, cal);
     let sel = st.cal;
-    let today = now.date_naive();
-    let hy = y + 20.0;
-    // ‹ Month ›           ‹ Year ›
-    let left = R { x: cal.x + 8.0, y: y + 6.0, w: 22.0, h: 28.0 };
-    let right = R { x: cal.x + cal.w - 30.0, y: y + 6.0, w: 22.0, h: 28.0 };
-    let mid = R { x: cal.x + 34.0, y: y + 6.0, w: cal.w - 68.0, h: 28.0 };
-    st.f.body.draw(cr, "\u{f0141}", left.x + 4.0, hy, p.accent);
-    st.f.body.draw(cr, "\u{f0142}", right.x + 4.0, hy, p.accent);
-    centered(cr, &st.f.bold, &sel.format("%B %Y").to_string(), w / 2.0, hy, p.green);
-    st.hits.push((left, Act::Month(-1)));
-    st.hits.push((right, Act::Month(1)));
+    let hy = y + 22.0;
+    // month name (click = back to today) between two round arrow buttons
+    let left = R { x: cal.x + 10.0, y: hy - 13.0, w: 26.0, h: 26.0 };
+    let right = R { x: cal.x + cal.w - 36.0, y: hy - 13.0, w: 26.0, h: 26.0 };
+    let mid = R { x: cal.x + 40.0, y: hy - 13.0, w: cal.w - 80.0, h: 26.0 };
+    for (r, g, act) in [(left, "\u{f0141}", Act::Month(-1)), (right, "\u{f0142}", Act::Month(1))] {
+        let hot = st.hover == Some(st.hits.len());
+        fill_rounded(cr, r.x, r.y, r.w, r.h, 13.0, if hot { p.surface1 } else { p.surface0 });
+        centered(cr, &st.f.body, g, r.x + r.w / 2.0, r.y + r.h / 2.0, if hot { p.text } else { p.subtext0 });
+        st.hits.push((r, act));
+    }
+    let month_hot = st.hover == Some(st.hits.len());
+    centered(cr, &st.f.bold, &sel.format("%B %Y").to_string(), w / 2.0, hy, if month_hot { p.accent } else { p.text });
     st.hits.push((mid, Act::Today));
     let cw = (cal.w - 16.0) / 7.0;
-    let ch = 26.0;
-    let dy = y + 46.0;
+    let ch = 30.0;
+    let dy = y + 52.0;
     for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-        centered(cr, &st.f.bold, d, cal.x + 8.0 + cw * (i as f64 + 0.5), dy, p.text);
+        centered(cr, &st.f.small, d, cal.x + 8.0 + cw * (i as f64 + 0.5), dy, if i >= 5 { p.overlay0 } else { p.overlay1 });
     }
     let start = grid_start(sel);
     for r in 0..6 {
@@ -331,48 +337,62 @@ fn draw_clock(cr: &cairo::Context, st: &mut St, p: &Palette) {
             let cell = R { x: cal.x + 8.0 + cw * c as f64, y: dy + 12.0 + ch * r as f64, w: cw, h: ch };
             let in_month = d.month() == sel.month();
             let hovered = st.hover == Some(st.hits.len());
-            let mut fg = if in_month { p.text } else { p.surface2 };
+            let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
+            let mut fg = if !in_month { p.surface2 } else if c >= 5 { p.subtext0 } else { p.text };
             if d == today {
-                fill_rounded(cr, cell.x + 3.0, cell.y + 2.0, cell.w - 6.0, cell.h - 4.0, 6.0, p.accent);
+                x::set(cr, p.accent);
+                cr.arc(cx, cy, 13.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
                 fg = p.crust;
             } else if hovered {
-                fill_rounded(cr, cell.x + 3.0, cell.y + 2.0, cell.w - 6.0, cell.h - 4.0, 6.0, p.surface0);
+                x::set(cr, p.surface1);
+                cr.arc(cx, cy, 13.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
             }
-            if d == sel && d != today {
-                fill_rounded(cr, cell.x + 8.0, cell.y + cell.h - 4.0, cell.w - 16.0, 2.0, 1.0, p.accent);
-            }
-            let f = if in_month { &st.f.bold } else { &st.f.body };
-            centered(cr, f, &d.day().to_string(), cell.x + cell.w / 2.0, cell.y + cell.h / 2.0, fg);
+            let f = if d == today { &st.f.bold } else { &st.f.body };
+            centered(cr, f, &d.day().to_string(), cx, cy, fg);
             st.hits.push((cell, Act::Day(d)));
         }
     }
-    y += cal_h + GAP;
+    y += CAL_H + GAP;
 
     // ---- weather
-    let wr = R { x: PAD, y, w: inner, h: st.h as f64 - y - PAD };
+    let wr = R { x: PAD, y, w: inner, h: WX_H };
     card(cr, p, wr);
     match &st.weather {
         None => {
-            centered(cr, &st.f.body, "loading weather…", w / 2.0, wr.y + wr.h / 2.0, p.overlay1);
+            centered(cr, &st.f.body, "Loading the weather…", w / 2.0, wr.y + wr.h / 2.0, p.overlay1);
         }
         Some(None) => {
-            centered(cr, &st.f.body, "\u{f0599}  weather unavailable (offline?)", w / 2.0, wr.y + wr.h / 2.0, p.overlay1);
+            centered(cr, &st.f.body, "Weather unavailable (offline?)", w / 2.0, wr.y + wr.h / 2.0, p.overlay1);
         }
         Some(Some(wx)) => {
+            // now: icon in a soft circle, temperature, what it's like, wind and humidity
             let (ic, c) = weather_icon(wx.code, p);
-            st.f.big_icon.draw(cr, ic, wr.x + 18.0, y + 40.0, c);
-            st.f.clock_small.draw(cr, &wx.temp, wr.x + 86.0, y + 24.0, p.text);
-            st.f.bold.draw_clipped(cr, &wx.desc, wr.x + 86.0, y + 45.0, wr.w - 98.0, p.green);
-            let extra = format!("\u{f059d} {}    \u{f058e} {}", wx.wind, wx.humidity);
-            st.f.small.draw(cr, &extra, wr.x + 86.0, y + 64.0, p.subtext0);
+            let (icx, icy) = (wr.x + 38.0, y + 40.0);
+            x::set(cr, c.mix(p.mantle, 0.82));
+            cr.arc(icx, icy, 24.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            centered(cr, &st.f.big_icon, ic, icx, icy, c);
+            let tx = wr.x + 74.0;
+            let tw = st.f.clock.draw(cr, &wx.temp, tx, y + 30.0, p.text);
+            let _ = tw;
+            st.f.body.draw_clipped(cr, &wx.desc, tx, y + 54.0, wr.w - 84.0, p.subtext0);
+            let extra = format!("\u{f059d} {}   \u{f058e} {}", wx.wind, wx.humidity);
+            let (ew, _) = st.f.small.measure(cr, &extra);
+            st.f.small.draw(cr, &extra, wr.x + wr.w - 12.0 - ew, y + 22.0, p.overlay1);
+            // the next hours, each in its own little cell
             let n = wx.hourly.len().max(1) as f64;
-            let sw = (wr.w - 20.0) / n;
+            let (hx, hy, hgap) = (wr.x + 10.0, y + 76.0, 6.0);
+            let hw = (wr.w - 20.0 - hgap * (n - 1.0)) / n;
             for (i, (t, code, tmp)) in wx.hourly.iter().enumerate() {
-                let cx = wr.x + 10.0 + sw * (i as f64 + 0.5);
+                let cx0 = hx + (hw + hgap) * i as f64;
+                fill_rounded(cr, cx0, hy, hw, 68.0, RAD - 4.0, p.base);
+                let cx = cx0 + hw / 2.0;
                 let (ic, c) = weather_icon(*code, p);
-                centered(cr, &st.f.small, t, cx, y + 84.0, p.subtext0);
-                centered(cr, &st.f.icon, ic, cx, y + 106.0, c);
-                centered(cr, &st.f.small, tmp, cx, y + 128.0, p.text);
+                centered(cr, &st.f.small, t, cx, hy + 14.0, p.overlay1);
+                centered(cr, &st.f.icon, ic, cx, hy + 35.0, c);
+                centered(cr, &st.f.bold, tmp, cx, hy + 55.0, p.text);
             }
         }
     }

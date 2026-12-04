@@ -28,9 +28,7 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use zbus::zvariant::OwnedValue;
 
-const W: u16 = 360;
-const ICON_COL: f64 = 58.0;
-const STRIP: f64 = 26.0;
+const W: u16 = 380;
 const PATH: &str = "/org/freedesktop/Notifications";
 const IFACE: &str = "org.freedesktop.Notifications";
 const MEDIA_ID: u32 = u32::MAX;
@@ -645,21 +643,54 @@ fn layout_on(cr: &cairo::Context, f: &Font, markup: &str, width: f64, max_lines:
     l
 }
 
+// Layout: a card with the app's icon in a rounded tile, then "app · time", the title and the
+// body; action buttons under it; a small close button in the corner; a thin countdown line.
+const PAD: f64 = 14.0;
+const TILE: f64 = 40.0;
+const CLOSE: f64 = 22.0;
+const COVER: f64 = 80.0;
+const ACTION_H: f64 = 28.0;
+
+fn text_x() -> f64 {
+    PAD + TILE + 12.0
+}
+
 fn text_w() -> f64 {
-    W as f64 - ICON_COL - STRIP - 24.0
+    W as f64 - text_x() - PAD
 }
 
 fn height(f: &Fonts, k: &Kind) -> u16 {
     match k {
-        Kind::Media(_) => 104,
+        Kind::Media(_) => (PAD * 2.0 + COVER) as u16,
         Kind::Note(n) => {
             let body = sanitize_markup(n.body.trim());
-            let body_h = if body.is_empty() { 0.0 } else { layout(&f.body, &body, text_w(), 4).pixel_size().1 as f64 + 8.0 };
+            let body_h = if body.is_empty() { 0.0 } else { layout(&f.body, &body, text_w(), 4).pixel_size().1 as f64 + 4.0 };
             let actions = n.actions.iter().any(|(k, _)| k != "default");
-            let h = 40.0 + body_h + if actions { 30.0 } else { 0.0 } + 8.0;
-            h.max(68.0) as u16
+            let h = PAD + 38.0 + body_h + if actions { ACTION_H + 10.0 } else { 0.0 } + PAD;
+            h.max(PAD * 2.0 + TILE) as u16
         }
     }
+}
+
+/// `pic` scaled to cover a `size` square at (x, y) with rounded corners.
+fn picture(cr: &cairo::Context, pic: &cairo::ImageSurface, x0: f64, y0: f64, size: f64, rad: f64) -> Res<()> {
+    let s = (size / pic.width() as f64).max(size / pic.height() as f64);
+    cr.save()?;
+    x::rounded(cr, x0, y0, size, size, rad);
+    cr.clip();
+    cr.translate(x0 + size / 2.0 - pic.width() as f64 * s / 2.0, y0 + size / 2.0 - pic.height() as f64 * s / 2.0);
+    cr.scale(s, s);
+    cr.set_source_surface(pic, 0.0, 0.0)?;
+    cr.source().set_filter(cairo::Filter::Good);
+    cr.paint()?;
+    cr.restore()?;
+    Ok(())
+}
+
+fn circle(cr: &cairo::Context, cx: f64, cy: f64, r: f64, c: Rgb) {
+    x::set(cr, c);
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
 }
 
 fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
@@ -670,133 +701,129 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
         let cr = cairo::Context::new(&surf)?;
         let critical = matches!(&p.kind, Kind::Note(n) if n.urgency >= 2);
         let accent: Rgb = if critical { pal.red } else { pal.accent };
-        x::panel_bg(&cr, w, h, pal.base, if p.hovered { accent } else { pal.surface1 });
-        cr.save()?;
-        x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
-        cr.clip();
-        // icon column (darker, like the bar's icon cells)
-        x::set(&cr, pal.surface0);
-        cr.rectangle(0.0, 0.0, ICON_COL, h);
-        cr.fill()?;
-        // close strip: quiet; lights up under the pointer
-        let close_hot = hot(p.mouse, (w - STRIP, 0.0, STRIP, h));
-        x::set(&cr, if close_hot { accent } else if p.hovered { pal.surface1 } else { pal.surface0 });
-        cr.rectangle(w - STRIP, 0.0, STRIP, h);
-        cr.fill()?;
-        cr.restore()?;
-        let (cw, _) = f.glyph.measure(&cr, "\u{f0156}");
-        f.glyph.draw(&cr, "\u{f0156}", w - STRIP / 2.0 - cw / 2.0, h / 2.0, if close_hot { pal.base } else if p.hovered { pal.text } else { pal.overlay1 });
-        buttons.push((w - STRIP, 0.0, STRIP, h, Btn::Close));
+        // card with a 1.5 px border: accent-tinted under the pointer, red when critical
+        x::panel_bg(&cr, w, h, pal.base, pal.base);
+        let border = if critical { pal.red.mix(pal.base, 0.3) } else if p.hovered { accent.mix(pal.base, 0.45) } else { pal.surface1 };
+        x::set(&cr, border);
+        cr.set_line_width(1.5);
+        x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
+        cr.stroke()?;
 
-        let tx = ICON_COL + 12.0;
+        // close: a faint × that becomes a button under the pointer
+        let cb = (w - PAD - CLOSE + 4.0, PAD - 4.0, CLOSE, CLOSE);
+        let close_hot = hot(p.mouse, cb);
+        if close_hot {
+            circle(&cr, cb.0 + CLOSE / 2.0, cb.1 + CLOSE / 2.0, CLOSE / 2.0, pal.surface1);
+        }
+        if p.hovered || close_hot {
+            let (cw, _) = f.body.measure(&cr, "\u{f0156}");
+            f.body.draw(&cr, "\u{f0156}", cb.0 + (CLOSE - cw) / 2.0, cb.1 + CLOSE / 2.0, if close_hot { pal.text } else { pal.overlay1 });
+        }
+        buttons.push((cb.0, cb.1, cb.2, cb.3, Btn::Close));
+
+        let tx = text_x();
         match &p.kind {
             Kind::Note(n) => {
-                // picture / icon / glyph
-                let icx = ICON_COL / 2.0;
-                if let Some(pic) = &p.pic {
-                    let s = 36.0 / pic.width().max(pic.height()) as f64;
-                    cr.save()?;
-                    x::rounded(&cr, icx - 18.0, 14.0, 36.0, 36.0, 8.0);
-                    cr.clip();
-                    cr.translate(icx - pic.width() as f64 * s / 2.0, 32.0 - pic.height() as f64 * s / 2.0);
-                    cr.scale(s, s);
-                    cr.set_source_surface(pic, 0.0, 0.0)?;
-                    cr.source().set_filter(cairo::Filter::Good);
-                    cr.paint()?;
-                    cr.restore()?;
-                } else {
-                    let g = if critical { "\u{f0026}" } else { "\u{f009a}" };
-                    let (gw, _) = f.big_glyph.measure(&cr, g);
-                    f.big_glyph.draw(&cr, g, icx - gw / 2.0, 32.0, accent);
+                // icon tile: the app's picture, or a bell on a tint of the accent
+                let (ix, iy) = (PAD, PAD);
+                match &p.pic {
+                    Some(pic) => {
+                        fill_rounded(&cr, ix, iy, TILE, TILE, 10.0, pal.surface0);
+                        picture(&cr, pic, ix + 4.0, iy + 4.0, TILE - 8.0, 7.0)?;
+                    }
+                    None => {
+                        fill_rounded(&cr, ix, iy, TILE, TILE, 10.0, accent.mix(pal.base, 0.8));
+                        let g = if critical { "\u{f0026}" } else { "\u{f009a}" };
+                        let (gw, _) = f.glyph.measure(&cr, g);
+                        f.glyph.draw(&cr, g, ix + (TILE - gw) / 2.0, iy + TILE / 2.0, accent);
+                    }
                 }
-                // header: title  ·  app · time
+                // app · time, then the title
                 let meta = if n.app.is_empty() { p.shown_at.clone() } else { format!("{} · {}", n.app, p.shown_at) };
-                let (mw, _) = f.small.measure(&cr, &meta);
+                f.small.draw_clipped(&cr, &meta, tx, PAD + 7.0, text_w() - CLOSE, if critical { pal.red } else { pal.overlay1 });
                 let title = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() };
-                f.title.draw_clipped(&cr, &title, tx, 24.0, text_w() - mw - 8.0, pal.text);
-                f.small.draw(&cr, &meta, tx + text_w() - mw, 24.0, pal.overlay1);
-                // body
+                f.title.draw_clipped(&cr, &title, tx, PAD + 26.0, text_w(), pal.text);
+                let mut y = PAD + 38.0;
                 let body = sanitize_markup(n.body.trim());
-                let mut y = 40.0;
                 if !body.is_empty() {
                     let l = layout_on(&cr, &f.body, &body, text_w(), 4);
                     x::set(&cr, pal.subtext0);
                     cr.move_to(tx, y);
                     pangocairo::functions::show_layout(&cr, &l);
-                    y += l.pixel_size().1 as f64 + 8.0;
+                    y += l.pixel_size().1 as f64 + 4.0;
                 }
-                // action buttons
+                // actions: soft buttons that fill with the accent under the pointer
                 let mut bx = tx;
+                y += 10.0;
                 for (key, label) in n.actions.iter().filter(|(k, _)| k != "default").take(3) {
                     let (lw, _) = f.small.measure(&cr, label);
-                    let bw = lw + 22.0;
-                    let on = hot(p.mouse, (bx, y, bw, 24.0));
-                    fill_rounded(&cr, bx, y, bw, 24.0, 7.0, if on { accent } else { pal.surface1 });
-                    f.small.draw(&cr, label, bx + 11.0, y + 12.0, if on { pal.base } else { pal.text });
-                    buttons.push((bx, y, bw, 24.0, Btn::Action(key.clone())));
+                    let bw = (lw + 28.0).max(64.0);
+                    let on = hot(p.mouse, (bx, y, bw, ACTION_H));
+                    fill_rounded(&cr, bx, y, bw, ACTION_H, 8.0, if on { accent } else { pal.surface0 });
+                    f.small.draw(&cr, label, bx + (bw - lw) / 2.0, y + ACTION_H / 2.0, if on { pal.base } else { pal.text });
+                    buttons.push((bx, y, bw, ACTION_H, Btn::Action(key.clone())));
                     bx += bw + 6.0;
                 }
             }
             Kind::Media(t) => {
-                // cover art fills the icon column
-                if let Some(pic) = &p.pic {
-                    let s = (ICON_COL / pic.width() as f64).max(h / pic.height() as f64);
-                    cr.save()?;
-                    x::rounded(&cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
-                    cr.clip();
-                    cr.rectangle(0.0, 0.0, ICON_COL, h);
-                    cr.clip();
-                    cr.translate(ICON_COL / 2.0 - pic.width() as f64 * s / 2.0, h / 2.0 - pic.height() as f64 * s / 2.0);
-                    cr.scale(s, s);
-                    cr.set_source_surface(pic, 0.0, 0.0)?;
-                    cr.source().set_filter(cairo::Filter::Good);
-                    cr.paint()?;
-                    cr.restore()?;
-                } else {
-                    let g = "\u{f075a}";
-                    let (gw, _) = f.big_glyph.measure(&cr, g);
-                    f.big_glyph.draw(&cr, g, ICON_COL / 2.0 - gw / 2.0, h / 2.0, accent);
+                // cover art (or a note on a tint), then what's playing and the controls
+                match &p.pic {
+                    Some(pic) => picture(&cr, pic, PAD, PAD, COVER, 10.0)?,
+                    None => {
+                        fill_rounded(&cr, PAD, PAD, COVER, COVER, 10.0, accent.mix(pal.base, 0.8));
+                        let g = "\u{f075a}";
+                        let (gw, _) = f.big_glyph.measure(&cr, g);
+                        f.big_glyph.draw(&cr, g, PAD + (COVER - gw) / 2.0, PAD + COVER / 2.0, accent);
+                    }
                 }
-                let state = if t.playing { "\u{f040a}  Now playing" } else { "\u{f03e4}  Paused" };
+                let mx = PAD + COVER + 14.0;
+                let mw = w - mx - PAD;
                 let player = t.player.split('.').next().unwrap_or("").to_string();
+                let state = if t.playing { "Now playing" } else { "Paused" };
                 let meta = if player.is_empty() { state.to_string() } else { format!("{state} · {player}") };
-                f.small.draw_clipped(&cr, &meta, tx, 18.0, text_w(), if t.playing { pal.green } else { pal.overlay1 });
-                f.title.draw_clipped(&cr, &t.title, tx, 38.0, text_w(), pal.text);
+                f.small.draw_clipped(&cr, &meta, mx, PAD + 7.0, mw - CLOSE, if t.playing { accent } else { pal.overlay1 });
+                f.title.draw_clipped(&cr, &t.title, mx, PAD + 26.0, mw, pal.text);
                 let sub = match (t.artist.is_empty(), t.album.is_empty()) {
                     (false, false) => format!("{} — {}", t.artist, t.album),
                     (false, true) => t.artist.clone(),
                     (true, false) => t.album.clone(),
                     _ => String::new(),
                 };
-                f.body.draw_clipped(&cr, &sub, tx, 56.0, text_w(), pal.subtext0);
-                // controls
-                let btns = [("\u{f04ae}", "previous"), (if t.playing { "\u{f03e4}" } else { "\u{f040a}" }, "play-pause"), ("\u{f04ad}", "next")];
-                let (bw, bh, by) = (36.0, 24.0, h - 34.0);
-                for (i, (g, cmd)) in btns.iter().enumerate() {
-                    let bx = tx + i as f64 * (bw + 6.0);
-                    // play/pause stands out; any button under the pointer lights up
-                    let mid = i == 1;
-                    let on = hot(p.mouse, (bx, by, bw, bh));
-                    let bg = match (on, mid) {
+                f.body.draw_clipped(&cr, &sub, mx, PAD + 44.0, mw, pal.subtext0);
+                // ⏮ ⏯ ⏭ as round buttons; play/pause the big accent one
+                let cy = PAD + COVER - 14.0;
+                let btns = [("\u{f04ae}", "previous", 13.0), (if t.playing { "\u{f03e4}" } else { "\u{f040a}" }, "play-pause", 15.0), ("\u{f04ad}", "next", 13.0)];
+                let mut bx = mx;
+                for (g, cmd, r) in btns {
+                    let mid = cmd == "play-pause";
+                    let hit = (bx, cy - r, r * 2.0, r * 2.0);
+                    let on = hot(p.mouse, hit);
+                    let bg = match (mid, on) {
                         (true, true) => accent.mix(pal.text, 0.25),
-                        (true, false) => pal.surface2,
-                        (false, true) => accent,
-                        (false, false) => pal.surface1,
+                        (true, false) => accent,
+                        (false, true) => pal.surface1,
+                        (false, false) => pal.surface0,
                     };
-                    fill_rounded(&cr, bx, by, bw, bh, 7.0, bg);
+                    circle(&cr, bx + r, cy, r, bg);
                     let (gw, _) = f.glyph.measure(&cr, g);
-                    f.glyph.draw(&cr, g, bx + (bw - gw) / 2.0, by + bh / 2.0, if mid { pal.base } else { pal.text });
-                    buttons.push((bx, by, bw, bh, Btn::Player(cmd)));
+                    f.glyph.draw(&cr, g, bx + r - gw / 2.0, cy, if mid { pal.base } else { pal.text });
+                    buttons.push((hit.0, hit.1, hit.2, hit.3, Btn::Player(cmd)));
+                    bx += r * 2.0 + 8.0;
                 }
             }
         }
 
-        // countdown line along the bottom of the text area
+        // countdown: a thin line along the bottom edge (paused while hovered)
         if let (Some(total), false) = (p.total, p.hovered) {
             let left = p.deadline.map(|d| d.saturating_duration_since(Instant::now())).unwrap_or(total);
             let frac = (left.as_secs_f64() / total.as_secs_f64().max(0.01)).clamp(0.0, 1.0);
-            let lw = (w - ICON_COL - STRIP) * frac;
-            fill_rounded(&cr, ICON_COL, h - 3.0, lw, 3.0, 1.5, accent.mix(pal.base, 0.35));
+            cr.save()?;
+            x::rounded(&cr, 1.5, 1.5, w - 3.0, h - 3.0, 11.0);
+            cr.clip();
+            x::set(&cr, accent.mix(pal.base, 0.45));
+            cr.rectangle(0.0, h - 3.5, w * frac, 2.0);
+            cr.fill()?;
+            cr.restore()?;
         }
     }
     // remember hit areas (draw only has &Popup; store through interior copy)
