@@ -139,6 +139,8 @@ pub fn visible_workspace_has_windows(tree: &Value, visible: &[String]) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WinInfo {
     pub id: i64,
+    /// The X window id (i3's `window`).
+    pub xid: u32,
     pub class: String,
     pub title: String,
     pub focused: bool,
@@ -166,6 +168,7 @@ pub fn windows_on_workspace(tree: &Value, ws: &str) -> Vec<WinInfo> {
             let get = |k: &str| props.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
             out.push(WinInfo {
                 id: n.get("id").and_then(Value::as_i64).unwrap_or(0),
+                xid: n.get("window").and_then(Value::as_u64).unwrap_or(0) as u32,
                 class: get("class"),
                 title: n.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                 focused: n.get("focused").and_then(Value::as_bool).unwrap_or(false),
@@ -190,15 +193,18 @@ pub fn windows_on_workspace(tree: &Value, ws: &str) -> Vec<WinInfo> {
 pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
     fn walk(n: &Value, ws: &str, out: &mut Vec<(WinInfo, String)>) {
         let ws = if n.get("type").and_then(Value::as_str) == Some("workspace") { n.get("name").and_then(Value::as_str).unwrap_or("") } else { ws };
-        if ws.starts_with("__") {
-            return; // i3's scratchpad
+        if ws.starts_with("__") || n.get("type").and_then(Value::as_str) == Some("dockarea") {
+            return; // i3's scratchpad, and docks (the bar)
         }
-        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) {
+        let class = n.get("window_properties").and_then(|p| p.get("class")).and_then(Value::as_str).unwrap_or("");
+        // outside a workspace = a dock; dusk's own popups and bars never count as windows
+        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) && !ws.is_empty() && !class.starts_with("dusk-") {
             let props = n.get("window_properties");
             let get = |k: &str| props.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
             out.push((
                 WinInfo {
                     id: n.get("id").and_then(Value::as_i64).unwrap_or(0),
+                    xid: n.get("window").and_then(Value::as_u64).unwrap_or(0) as u32,
                     class: get("class"),
                     title: n.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                     focused: n.get("focused").and_then(Value::as_bool).unwrap_or(false),

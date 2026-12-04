@@ -1,9 +1,9 @@
-//! Screenshot tool: a small panel with four big buttons — whole screen, an area you drag,
-//! and the whole screen in 5 s or 10 s. Saves a PNG to ~/Pictures/Screenshots, copies it to
+//! Screenshot tool: a small panel with five big buttons — whole screen, an area you drag,
+//! the whole screen in 5 s or 10 s, and the eyedropper (copies a colour's hex code). Saves a PNG to ~/Pictures/Screenshots, copies it to
 //! the clipboard and shows a notification.
 //!
 //!   dusk-pick screenshot                      (the panel)
-//!   dusk-pick screenshot --mode screen|area|5|10   (skip the panel, e.g. from a key binding)
+//!   dusk-pick screenshot --mode screen|area|5|10|color   (skip the panel, e.g. from a key binding)
 //!
 //! Capturing is plain X11 (GetImage on the root window) and the PNG is written by cairo, so
 //! no extra programs are needed. Area selection freezes the screen first, then you drag a
@@ -30,19 +30,22 @@ pub enum Mode {
     Screen,
     Area,
     Delay(u64),
+    Color,
 }
 
-const MODES: [(Mode, &str, &str); 4] = [
+const MODES: [(Mode, &str, &str); 5] = [
     (Mode::Screen, "\u{f0379}", "Whole screen"),
     (Mode::Area, "\u{f019e}", "Select an area"),
     (Mode::Delay(5), "\u{f051b}", "Screen in 5 s"),
     (Mode::Delay(10), "\u{f0150}", "Screen in 10 s"),
+    (Mode::Color, "\u{f020a}", "Pick a colour"),
 ];
 
 fn parse_mode(s: &str) -> Option<Mode> {
     match s {
         "screen" | "full" | "desktop" => Some(Mode::Screen),
         "area" | "region" | "select" => Some(Mode::Area),
+        "color" | "colour" | "picker" | "eyedropper" => Some(Mode::Color),
         n => n.trim_end_matches('s').parse().ok().map(Mode::Delay),
     }
 }
@@ -73,7 +76,7 @@ fn tilde(p: &Path) -> String {
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mode = match args.mode.as_deref() {
-        Some(m) => parse_mode(m).ok_or("mode is screen, area, 5 or 10")?,
+        Some(m) => parse_mode(m).ok_or("mode is screen, area, 5, 10 or color")?,
         None => match panel(&xc, cfg, args)? {
             Some(m) => m,
             None => return Ok(()),
@@ -89,7 +92,8 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let font = Font::new(&cfg.font);
     let big = font.sized(1.9);
     let small = font.sized(0.95);
-    let w = (PAD * 2.0 + BTN_W * 4.0 + GAP * 3.0) as u16;
+    let n = MODES.len() as f64;
+    let w = (PAD * 2.0 + BTN_W * n + GAP * (n - 1.0)) as u16;
     let h = (PAD * 2.0 + HEAD + GAP + BTN_H + GAP + DIR_H) as u16;
     let rect = place(xc, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk screenshot")?;
@@ -111,14 +115,14 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
 
             // header: icon cell on the left, what the highlighted button does on the right
             fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.accent);
-            font.draw_centered(&cr, "\u{f02e9}", PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
+            font.draw_centered(&cr, "\u{f0e51}", PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
             let label = if hover.is_some() { MODES[lit].2 } else { "Screenshot" };
             let (tw, _) = font.measure(&cr, label);
             let cw = tw + 24.0;
             fill_rounded(&cr, fw - PAD - cw, PAD, cw, HEAD, 6.0, p.surface0);
             font.draw(&cr, label, fw - PAD - cw + 12.0, PAD + HEAD / 2.0, p.text);
 
-            // the four buttons
+            // the buttons
             for (i, (_, icon, _)) in MODES.iter().enumerate() {
                 let (bx, by) = btn(i);
                 let on = i == lit;
@@ -163,7 +167,7 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
                     chosen = Some(MODES[hover.unwrap_or(sel)].0);
                     break;
                 }
-                Key::Char(c @ '1'..='4') => {
+                Key::Char(c @ '1'..='5') => {
                     chosen = Some(MODES[c as usize - '1' as usize].0);
                     break;
                 }
@@ -212,6 +216,13 @@ fn take(xc: &Xc, cfg: &Config, mode: Mode) -> Res<()> {
             std::thread::sleep(Duration::from_secs(n));
             capture(xc)?
         }
+        Mode::Color => {
+            let full = capture(xc)?;
+            if let Some(c) = crate::color::pick(xc, &full, &cfg.palette())? {
+                crate::color::deliver(c);
+            }
+            return Ok(());
+        }
         Mode::Area => {
             let full = capture(xc)?;
             match select(xc, &full, &cfg.palette())? {
@@ -237,7 +248,7 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// The whole screen as a cairo RGB24 surface (X's 32-bit ZPixmap is the same BGRX layout).
-fn capture(xc: &Xc) -> Res<cairo::ImageSurface> {
+pub(crate) fn capture(xc: &Xc) -> Res<cairo::ImageSurface> {
     let (w, h) = (xc.screen_w, xc.screen_h);
     let bpp = xc.conn.setup().pixmap_formats.iter().find(|f| f.depth == xc.depth).map(|f| f.bits_per_pixel).unwrap_or(0);
     if bpp != 32 {
@@ -463,6 +474,7 @@ mod tests {
         assert_eq!(parse_mode("full"), Some(Mode::Screen));
         assert_eq!(parse_mode("5"), Some(Mode::Delay(5)));
         assert_eq!(parse_mode("10s"), Some(Mode::Delay(10)));
+        assert_eq!(parse_mode("color"), Some(Mode::Color));
         assert_eq!(parse_mode("nope"), None);
     }
 

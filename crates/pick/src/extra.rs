@@ -125,29 +125,3 @@ pub fn forget_clip(it: &Item) {
         let _ = std::fs::remove_file(&it.id);
     }
 }
-
-// ---------------------------------------------------------------- windows
-
-pub fn windows(p: &Palette) -> Vec<Item> {
-    let Ok(mut i3) = dusk_core::i3::I3::connect() else { return vec![] };
-    let Ok(tree) = i3.tree() else { return vec![] };
-    dusk_core::i3::windows_mru(&tree)
-        .into_iter()
-        .map(|(w, ws)| {
-            let title = if w.title.is_empty() { w.class.clone() } else { w.title.clone() };
-            let mut it = Item::new(ic::APP, if w.urgent { p.peach } else { p.subtext0 }, title);
-            it.detail = if w.class.is_empty() { format!("workspace {ws}") } else { format!("{} · workspace {ws}", w.class) };
-            it.image = w.class.to_lowercase();
-            it.id = w.id.to_string();
-            it.active = w.focused;
-            it
-        })
-        .collect()
-}
-
-pub fn pick_window(it: &Item) -> Outcome {
-    if let Ok(mut i3) = dusk_core::i3::I3::connect() {
-        let _ = i3.command(&format!("[con_id={}] focus", it.id));
-    }
-    Outcome::Close
-}

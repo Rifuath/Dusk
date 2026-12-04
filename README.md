@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.9.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.10.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -134,9 +134,13 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   `~/.cache/dusk/clip`; copies that password managers mark as secret are never kept. Turn it off
   in Settings → Night & power.
 - **Emoji** (`mod+period`): search by name, Enter copies it. Ones you use come first.
-- **Window switcher** (`mod+Tab`, and `Alt+Tab` when your mod key is Super): every window with
-  its icon and workspace, the one you were just in already selected. Hold Alt and press Tab to
-  move along, let go to switch.
+- **Window switcher** (`mod+Tab`, and `Alt+Tab` when your mod key is Super): a strip of big app
+  icons in the middle of the screen (the monitor your pointer is on), each with its workspace,
+  and the chosen window's title underneath. The one you were just in is already chosen. Hold
+  Alt and press Tab to move along (Shift+Tab goes back), let go to switch. `h j k l` and the
+  arrows move too, Enter switches, Esc closes, and you can click a tile. A quick Alt+Tab tap
+  switches straight back without drawing anything. Icons come from the windows themselves, so
+  it opens instantly; the bar and dusk's own popups are never listed.
 
 ## More than one monitor
 
@@ -178,6 +182,7 @@ user pill and a password pill.
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
 | `mod+Shift+s` / `Shift+Print` | screenshot of an area right away (Esc cancels, a click takes that monitor) |
 | `Ctrl+Print` | screenshot of the whole screen right away |
+| `mod+p` | eyedropper: click a pixel to copy its colour as `#rrggbb` |
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
 | `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
@@ -188,9 +193,14 @@ user pill and a password pill.
 Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), copied to the
 clipboard as PNG, and announced with a notification. No extra programs are needed.
 
+The **eyedropper** (`mod+p`, or the last button in the screenshot panel) freezes the screen and
+shows a magnifier with the colour under the pointer. Click, Enter or Space copies it as
+`#rrggbb` and shows a notification with a swatch; `h j k l` (or arrows) nudge the pointer one
+pixel, ten with Shift; Esc, `q` or right click cancels.
+
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi, Bluetooth,
 volume and power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
-screen awake (green while on). An optional `screenshot` module adds a camera button. Scroll on volume or brightness to change them, right-click volume to mute, and
+screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
 ## Config
@@ -322,6 +332,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.10.0 | Eyedropper (mod+p), real screenshot icon, new fast window switcher (icon strip, bar hidden) |
 | 0.9.0 | Night light, battery warnings, power saver, dim before lock, launcher calculator, clipboard history, emoji picker, window switcher, a bar per monitor |
 | 0.8.0 | Quick settings panel on the left edge (tiles, sliders, now playing, vim keys) |
 | 0.7.0 | Volume / brightness popup (dusk-osd); btop instead of htop, in the dusk colours |

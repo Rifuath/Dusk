@@ -15,7 +15,6 @@ pub enum Kind {
     Power,
     Emoji,
     Clip,
-    Windows,
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +80,6 @@ pub fn spec(k: Kind) -> Spec {
         Kind::Power => Spec { title: "Power", row: 26.0, compact: false, filterable: false, rows: 5, width: 220, placeholder: "" },
         Kind::Emoji => Spec { title: "Emoji", row: 36.0, compact: true, filterable: true, rows: 9, width: 440, placeholder: "Search emoji…" },
         Kind::Clip => Spec { title: "Clipboard", row: 38.0, compact: true, filterable: true, rows: 9, width: 520, placeholder: "Search clipboard history…" },
-        Kind::Windows => Spec { title: "Windows", row: 38.0, compact: true, filterable: true, rows: 9, width: 520, placeholder: "Switch to…" },
     }
 }
 
@@ -95,7 +93,6 @@ pub fn load(k: Kind, p: &Palette) -> Vec<Item> {
         Kind::Power => power(p),
         Kind::Emoji => crate::extra::emoji(p),
         Kind::Clip => crate::extra::clip(p),
-        Kind::Windows => crate::extra::windows(p),
     }
 }
 
@@ -157,7 +154,6 @@ pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
     match k {
         Kind::Emoji => crate::extra::pick_emoji(it),
         Kind::Clip => crate::extra::pick_clip(it),
-        Kind::Windows => crate::extra::pick_window(it),
         Kind::Apps if it.extra == "calc" => {
             copy_text(&it.id);
             let _ = run_ok("notify-send", &["-t", "2000", "Copied", &it.id]);
