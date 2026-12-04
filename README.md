@@ -281,7 +281,7 @@ shows a magnifier with the colour under the pointer. Click, Enter or Space copie
 pixel, ten with Shift; Esc, `q` or right click cancels.
 
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi and Bluetooth
-open quick settings on their page (Esc or `h` goes back to the rest of the panel), volume and
+open quick settings on their page (Esc closes it; `h` goes back to the rest of the panel), volume and
 power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
 screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.

@@ -298,7 +298,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
         Some("gpu") if st.gpu != gpu::State::None => Some(Page::Gpu),
         _ => None,
     };
-    let mut detail: Option<Detail> = page.map(|pg| open_page(pg, &mut st, &tx, &ui.p));
+    let mut detail: Option<Detail> = page.map(|pg| Detail { direct: true, ..open_page(pg, &mut st, &tx, &ui.p) });
     let mut after: Option<String> = None;
     let paint = |st: &State, rows: &[Vec<(Item, x::Rect)>], d: Option<&Detail>, focus: (usize, usize)| match d {
         Some(d) => draw_detail(&xc, win, gc, &ui, st, d, rect.h),
@@ -856,6 +856,9 @@ struct Detail {
     share: Option<Share>,
     /// First `d` of `dd` (forget).
     pending_d: bool,
+    /// Opened straight from the bar (`dusk-pick wifi`): Esc closes the panel instead of going
+    /// back to the main page (h still goes back).
+    direct: bool,
 }
 
 enum Flow {
@@ -931,7 +934,7 @@ fn open_page(page: Page, st: &mut State, tx: &Sender<Msg>, p: &Palette) -> Detai
         }),
         _ => {}
     }
-    Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false }
+    Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, direct: false }
 }
 
 fn scan_wifi(st: &mut State, tx: &Sender<Msg>, p: &Palette, wait: bool) {
@@ -1164,6 +1167,8 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
     let dd = std::mem::take(&mut d.pending_d);
     match k {
         Key::Char('q') => return Flow::Close,
+        Key::Escape if d.direct => return Flow::Close,
+        Key::Char('[') if ctrl && d.direct => return Flow::Close,
         Key::Escape | Key::Char('h') | Key::Left | Key::Backspace => return Flow::Back,
         Key::Char('[') if ctrl => return Flow::Back,
         Key::Down | Key::Char('j') | Key::Tab => move_sel(d, &rows, 1),
@@ -1865,7 +1870,7 @@ mod tests {
     }
 
     fn detail(page: Page) -> Detail {
-        Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false }
+        Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, direct: false }
     }
 
     fn net(name: &str) -> sources::Item {
