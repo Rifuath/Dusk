@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.11.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.12.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -133,7 +133,11 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   first. Type to search, Enter copies it back, Delete forgets one. Stored only for you in
   `~/.cache/dusk/clip`; copies that password managers mark as secret are never kept. Turn it off
   in Settings → Night & power.
-- **Emoji** (`mod+period`): search by name, Enter copies it. Ones you use come first.
+- **Emoji** (`mod+period`): a grid of big emoji with category tabs, the ones you use most in
+  "Frequently used" at the top. `h j k l` move, `Tab` / `Shift+Tab` jump between categories,
+  `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and last; Enter or Space copies it. `/`
+  searches by name (every word must match); Enter keeps the results so you can move through
+  them, Esc clears. `q` or Esc closes. Skin-tone variants are left out to keep the grid tidy.
 - **Window switcher** (`mod+Tab`, and `Alt+Tab` when your mod key is Super): a strip of big app
   icons in the middle of the screen (the monitor your pointer is on), each with its workspace,
   and the chosen window's title underneath. The one you were just in is already chosen. Hold
@@ -172,7 +176,7 @@ user pill and a password pill.
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
-| `mod+slash` | every keyboard shortcut (type to search) |
+| `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
@@ -333,6 +337,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.12.0 | New emoji picker (grid, category tabs, vim keys, `/` search); shortcuts popup scrolls with vim keys and searches with `/` |
 | 0.11.0 | Keyboard shortcuts popup (mod+slash, read from the running i3 config); Dusk Settings shows in the window switcher |
 | 0.10.1 | Quick settings panel opens on the right edge |
 | 0.10.0 | Eyedropper (mod+p), real screenshot icon, new fast window switcher (icon strip, bar hidden) |

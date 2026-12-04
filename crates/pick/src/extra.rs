@@ -1,65 +1,8 @@
-//! Item sources for the emoji picker, clipboard history and window switcher
-//! (they all use the launcher-style list).
+//! Item source for the clipboard history (it uses the launcher-style list).
 
-use crate::sources::{copy_text, ic, usage, Item, Outcome};
+use crate::sources::{copy_text, ic, Item, Outcome};
 use dusk_core::{sys, Palette};
 use std::path::{Path, PathBuf};
-
-// ---------------------------------------------------------------- emoji
-
-const EMOJI_TEST: &str = "/usr/share/unicode/emoji/emoji-test.txt";
-
-/// A few dozen common ones, for systems without the `unicode-emoji` data file.
-const FALLBACK: &[(&str, &str)] = &[
-    ("😀", "grinning face"), ("😂", "face with tears of joy"), ("🙂", "slightly smiling face"), ("😉", "winking face"),
-    ("😍", "smiling face with heart-eyes"), ("😎", "smiling face with sunglasses"), ("🤔", "thinking face"), ("😅", "grinning face with sweat"),
-    ("😭", "loudly crying face"), ("😴", "sleeping face"), ("😡", "enraged face"), ("🥲", "smiling face with tear"),
-    ("👍", "thumbs up"), ("👎", "thumbs down"), ("👋", "waving hand"), ("🙏", "folded hands"), ("👏", "clapping hands"),
-    ("💪", "flexed biceps"), ("👀", "eyes"), ("❤️", "red heart"), ("🔥", "fire"), ("✨", "sparkles"), ("🎉", "party popper"),
-    ("✅", "check mark button"), ("❌", "cross mark"), ("⚠️", "warning"), ("💡", "light bulb"), ("📌", "pushpin"),
-    ("🚀", "rocket"), ("☕", "hot beverage"), ("🌙", "crescent moon"), ("⭐", "star"), ("🎵", "musical note"), ("💻", "laptop"),
-];
-
-pub fn emoji(p: &Palette) -> Vec<Item> {
-    let mut list: Vec<(String, String, String)> = vec![]; // (emoji, name, group)
-    if let Ok(text) = std::fs::read_to_string(EMOJI_TEST) {
-        let mut group = String::new();
-        for l in text.lines() {
-            if let Some(g) = l.strip_prefix("# group: ") {
-                group = g.trim().to_string();
-                continue;
-            }
-            // 1F600 ; fully-qualified # 😀 E1.0 grinning face
-            let Some((_, rest)) = l.split_once("; fully-qualified") else { continue };
-            let Some((_, desc)) = rest.split_once('#') else { continue };
-            let mut it = desc.trim().splitn(3, ' ');
-            let (Some(e), Some(_ver), Some(name)) = (it.next(), it.next(), it.next()) else { continue };
-            list.push((e.to_string(), name.to_string(), group.clone()));
-        }
-    }
-    if list.is_empty() {
-        list = FALLBACK.iter().map(|(e, n)| (e.to_string(), n.to_string(), String::new())).collect();
-    }
-    let used = usage();
-    let count = |e: &str| used.get(&format!("emoji:{e}")).copied().unwrap_or(0);
-    // recently used first, then the usual order
-    list.sort_by_key(|(e, _, _)| std::cmp::Reverse(count(e)));
-    list.into_iter()
-        .map(|(e, name, group)| {
-            let mut it = Item::new(Box::leak(e.clone().into_boxed_str()), p.text, name);
-            it.detail = group;
-            it.id = e;
-            it
-        })
-        .collect()
-}
-
-pub fn pick_emoji(it: &Item) -> Outcome {
-    copy_text(&it.id);
-    crate::sources::bump_usage(&format!("emoji:{}", it.id));
-    let _ = sys::run_ok("notify-send", &["-t", "1500", &format!("Copied {}", it.id), &it.label]);
-    Outcome::Close
-}
 
 // ---------------------------------------------------------------- clipboard history
 

@@ -10,6 +10,8 @@
 mod calc;
 mod calendar;
 mod color;
+mod emoji;
+mod emojidata;
 mod extra;
 mod keyparse;
 mod keys;
@@ -79,7 +81,7 @@ fn run(args: Args) -> Res<()> {
         "bluetooth" | "bt" => list::run(xc, &cfg, &args, sources::Kind::Bluetooth),
         "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
         "power" => list::run(xc, &cfg, &args, sources::Kind::Power),
-        "emoji" => list::run(xc, &cfg, &args, sources::Kind::Emoji),
+        "emoji" => emoji::run(xc, &cfg),
         "clip" | "clipboard" => list::run(xc, &cfg, &args, sources::Kind::Clip),
         "windows" | "switch" => switch::run(xc, &cfg),
         "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),

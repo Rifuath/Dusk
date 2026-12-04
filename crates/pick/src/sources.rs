@@ -13,7 +13,6 @@ pub enum Kind {
     Bluetooth,
     Audio,
     Power,
-    Emoji,
     Clip,
 }
 
@@ -78,7 +77,6 @@ pub fn spec(k: Kind) -> Spec {
         Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, compact: false, filterable: false, rows: 7, width: 300, placeholder: "" },
         Kind::Audio => Spec { title: "Audio", row: 26.0, compact: false, filterable: false, rows: 8, width: 330, placeholder: "" },
         Kind::Power => Spec { title: "Power", row: 26.0, compact: false, filterable: false, rows: 5, width: 220, placeholder: "" },
-        Kind::Emoji => Spec { title: "Emoji", row: 36.0, compact: true, filterable: true, rows: 9, width: 440, placeholder: "Search emoji…" },
         Kind::Clip => Spec { title: "Clipboard", row: 38.0, compact: true, filterable: true, rows: 9, width: 520, placeholder: "Search clipboard history…" },
     }
 }
@@ -91,7 +89,6 @@ pub fn load(k: Kind, p: &Palette) -> Vec<Item> {
         Kind::Bluetooth => bluetooth(p),
         Kind::Audio => audio(p),
         Kind::Power => power(p),
-        Kind::Emoji => crate::extra::emoji(p),
         Kind::Clip => crate::extra::clip(p),
     }
 }
@@ -152,7 +149,6 @@ pub enum Outcome {
 /// What happens when an item is chosen. May block (runs on a worker thread).
 pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
     match k {
-        Kind::Emoji => crate::extra::pick_emoji(it),
         Kind::Clip => crate::extra::pick_clip(it),
         Kind::Apps if it.extra == "calc" => {
             copy_text(&it.id);

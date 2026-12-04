@@ -639,7 +639,6 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 Kind::Bluetooth => "Enter: connect   Space: on/off",
                 Kind::Power => "Enter: choose   Esc: close",
                 Kind::Clip => "Enter: copy   Del: forget",
-                Kind::Emoji => "Enter: copy",
                 _ => "",
             };
             if !hint.is_empty() {

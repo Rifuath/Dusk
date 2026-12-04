@@ -4,8 +4,10 @@
 //!
 //!   dusk-pick keys
 //!
-//! Type to search (descriptions and keys), Backspace to undo, Ctrl+U clears; Esc clears the
-//! search and then closes (Ctrl+[ too). Nothing is loaded but the config text, so it opens at once.
+//! Vim keys: j / k scroll a line, Ctrl+d / Ctrl+u half a page, Ctrl+f / Ctrl+b a page, g / G
+//! top and bottom (arrows, Page Up/Down and the wheel too). `/` starts a search (descriptions and
+//! keys); Enter keeps the results, Esc drops them. q or Esc closes. Nothing is loaded but the
+//! config text, so it opens at once.
 
 use crate::keyparse::{self, Group, Row};
 use dusk_core::x::x11rb::connection::Connection;
@@ -32,6 +34,14 @@ fn load_config() -> String {
         }
     }
     std::fs::read_to_string(dusk_core::config::config_dir().join("i3/config")).unwrap_or_default()
+}
+
+#[derive(Clone, PartialEq)]
+struct State {
+    query: String,
+    /// Typing goes into the search (after `/`, until Enter or Esc).
+    searching: bool,
+    scroll: f64,
 }
 
 struct Fonts {
@@ -118,18 +128,39 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
             .unwrap_or_else(|| xc.primary_monitor())
     };
     let width_for = |c: usize| PAD * 2.0 + c as f64 * col_w + (c - 1) as f64 * COL_GAP;
-    let height_for = |c: usize| PAD * 2.0 + HEAD + 14.0 + columns(&groups, c).iter().map(|c| col_height(c)).fold(0.0, f64::max);
+    let content_for = |gs: &[Group], c: usize| columns(gs, c).iter().map(|c| col_height(c)).fold(0.0, f64::max);
+    let top = PAD + HEAD + 14.0;
+    let max_h = (mon.h as f64 * 0.85).floor();
     let max_cols = (1..=4).filter(|&c| width_for(c) <= mon.w as f64 - 60.0).max().unwrap_or(1);
-    // fewest columns that fit the height; otherwise as many as fit the width
-    let cols = (1..=max_cols).find(|&c| height_for(c) <= mon.h as f64 - 100.0).unwrap_or(max_cols);
+    // fewest columns that fit the height; otherwise as many as fit the width, and it scrolls
+    let cols = (1..=max_cols).find(|&c| top + content_for(&groups, c) + PAD <= max_h).unwrap_or(max_cols);
     let w = width_for(cols).max(420.0);
-    let h = height_for(cols).max(160.0).min(mon.h as f64 - 40.0);
+    let h = (top + content_for(&groups, cols) + PAD).clamp(160.0, max_h);
+    let view_h = h - top - PAD;
     let (w16, h16) = (w as u16, h as u16);
     let rect = Rect { x: mon.x + ((mon.w as f64 - w) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.0) as i16, w: w16, h: h16 };
     let (win, gc) = xc.popup(rect, "dusk keys")?;
     let keymap = Keymap::load(&xc)?;
 
-    let draw = |query: &str| -> Res<()> {
+    let filtered = |query: &str| -> Vec<Group> {
+        if query.is_empty() {
+            return groups.clone();
+        }
+        let q = query.to_lowercase();
+        groups
+            .iter()
+            .filter_map(|g| {
+                let rows: Vec<Row> = g.rows.iter().filter(|r| keyparse::matches(r, query) || g.title.to_lowercase().contains(&q)).cloned().collect();
+                (!rows.is_empty()).then(|| Group { title: g.title.clone(), rows })
+            })
+            .collect()
+    };
+    let max_scroll = |query: &str| -> f64 {
+        let shown = filtered(query);
+        (content_for(&shown, cols.min(shown.len().max(1))) - view_h).max(0.0)
+    };
+
+    let draw = |st: &State| -> Res<()> {
         let surf = x::new_surface(w16, h16);
         {
             let cr = cairo::Context::new(&surf)?;
@@ -138,27 +169,19 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
             cr.set_line_width(1.5);
             x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
             cr.stroke()?;
-            draw_header(&cr, &f, &p, w, query)?;
+            draw_header(&cr, &f, &p, w, st)?;
 
-            let shown: Vec<Group> = if query.is_empty() {
-                groups.clone()
-            } else {
-                groups
-                    .iter()
-                    .filter_map(|g| {
-                        let rows: Vec<Row> = g.rows.iter().filter(|r| keyparse::matches(r, query) || g.title.to_lowercase().contains(&query.to_lowercase())).cloned().collect();
-                        (!rows.is_empty()).then(|| Group { title: g.title.clone(), rows })
-                    })
-                    .collect()
-            };
-            let top = PAD + HEAD + 14.0;
+            let shown = filtered(&st.query);
             if shown.is_empty() {
                 f.text.draw_centered(&cr, "No shortcuts match", w / 2.0, top + 40.0, p.subtext0);
             }
             let cols_now = cols.min(shown.len().max(1));
+            cr.save()?;
+            cr.rectangle(0.0, top - 4.0, w, view_h + 8.0);
+            cr.clip();
             for (ci, col) in columns(&shown, cols_now).iter().enumerate() {
                 let x0 = PAD + ci as f64 * (col_w + COL_GAP);
-                let mut y = top;
+                let mut y = top - st.scroll;
                 for g in col {
                     // group title with a rule after it
                     let tw = f.bold.draw(&cr, &g.title, x0, y + GROUP_H / 2.0 - 2.0, p.accent);
@@ -167,12 +190,24 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
                     cr.fill()?;
                     y += GROUP_H;
                     for r in &g.rows {
-                        draw_keys(&cr, &f, &p, r, x0, y + ROW_H / 2.0)?;
-                        f.text.draw_clipped(&cr, &r.desc, x0 + key_w + KEY_GAP, y + ROW_H / 2.0, desc_w, p.subtext1);
+                        // only what can be seen
+                        if y + ROW_H > top - 4.0 && y < top + view_h + 4.0 {
+                            draw_keys(&cr, &f, &p, r, x0, y + ROW_H / 2.0)?;
+                            f.text.draw_clipped(&cr, &r.desc, x0 + key_w + KEY_GAP, y + ROW_H / 2.0, desc_w, p.subtext1);
+                        }
                         y += ROW_H;
                     }
                     y += GROUP_GAP;
                 }
+            }
+            cr.restore()?;
+            // scrollbar when there is more than fits
+            let content = content_for(&shown, cols_now);
+            if content > view_h + 0.5 {
+                let thumb = (view_h * view_h / content).max(24.0);
+                let at = top + (view_h - thumb) * (st.scroll / (content - view_h)).clamp(0.0, 1.0);
+                fill_rounded(&cr, w - 8.0, top, 3.0, view_h, 1.5, p.surface0);
+                fill_rounded(&cr, w - 8.0, at, 3.0, thumb, 1.5, p.overlay0);
             }
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -180,33 +215,68 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         Ok(())
     };
 
-    let mut query = String::new();
-    draw(&query)?;
+    let mut st = State { query: String::new(), searching: false, scroll: 0.0 };
+    draw(&st)?;
     loop {
-        let before = query.clone();
+        let before = st.clone();
         match xc.conn.wait_for_event()? {
-            Event::Expose(e) if e.count == 0 => draw(&query)?,
-            Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {
-                (Key::Escape, _) if !query.is_empty() => query.clear(),
-                (Key::Escape, _) => break,
-                (Key::Char('u'), true) => query.clear(),
-                (Key::Char('['), true) => break,
-                (Key::Backspace, _) => {
-                    query.pop();
+            Event::Expose(e) if e.count == 0 => draw(&st)?,
+            Event::KeyPress(e) => {
+                let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                let half = (view_h / 2.0).max(ROW_H);
+                // keys that scroll in both modes
+                match (k, ctrl) {
+                    (Key::Down, _) => st.scroll += ROW_H,
+                    (Key::Up, _) => st.scroll -= ROW_H,
+                    (Key::PageDown, _) | (Key::Char('d'), true) => st.scroll += half,
+                    (Key::PageUp, _) | (Key::Char('u'), true) if !st.searching => st.scroll -= half,
+                    (Key::Char('f'), true) => st.scroll += view_h,
+                    (Key::Char('b'), true) => st.scroll -= view_h,
+                    _ if st.searching => match (k, ctrl) {
+                        (Key::Escape, _) | (Key::Char('['), true) => {
+                            st.query.clear();
+                            st.searching = false;
+                        }
+                        (Key::Enter, _) => st.searching = false,
+                        (Key::Char('u'), true) => st.query.clear(),
+                        (Key::Backspace, _) if st.query.is_empty() => st.searching = false,
+                        (Key::Backspace, _) => {
+                            st.query.pop();
+                        }
+                        (Key::Char(c), false) if !c.is_control() => {
+                            st.query.push(c);
+                            st.scroll = 0.0;
+                        }
+                        _ => {}
+                    },
+                    (Key::Char('/'), false) => st.searching = true,
+                    (Key::Char('j'), false) => st.scroll += ROW_H,
+                    (Key::Char('k'), false) => st.scroll -= ROW_H,
+                    (Key::Char('g'), false) | (Key::Home, _) => st.scroll = 0.0,
+                    (Key::Char('G'), false) | (Key::End, _) => st.scroll = f64::MAX,
+                    (Key::Escape, _) | (Key::Char('['), true) if !st.query.is_empty() => {
+                        st.query.clear();
+                        st.scroll = 0.0;
+                    }
+                    (Key::Escape, _) | (Key::Char('q'), false) | (Key::Char('['), true) => break,
+                    _ => {}
                 }
-                (Key::Char(c), false) if !c.is_control() => query.push(c),
-                _ => {}
-            },
+            }
             Event::ButtonPress(e) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                if e.detail == 3 || x < 0.0 || y < 0.0 || x > w || y > h {
-                    break;
+                match e.detail {
+                    4 => st.scroll -= ROW_H * 3.0,
+                    5 => st.scroll += ROW_H * 3.0,
+                    3 => break,
+                    _ if x < 0.0 || y < 0.0 || x > w || y > h => break,
+                    _ => {}
                 }
             }
             _ => {}
         }
-        if query != before {
-            draw(&query)?;
+        st.scroll = st.scroll.clamp(0.0, max_scroll(&st.query));
+        if st != before {
+            draw(&st)?;
         }
     }
     xc.conn.destroy_window(win)?;
@@ -214,21 +284,27 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     Ok(())
 }
 
-fn draw_header(cr: &cairo::Context, f: &Fonts, p: &Palette, w: f64, query: &str) -> Res<()> {
+fn draw_header(cr: &cairo::Context, f: &Fonts, p: &Palette, w: f64, st: &State) -> Res<()> {
     fill_rounded(cr, PAD, PAD, HEAD, HEAD, 6.0, p.accent);
     f.text.sized(1.3).draw_centered(cr, "\u{f030c}", PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
     f.big.draw(cr, "Keyboard shortcuts", PAD + HEAD + 12.0, PAD + HEAD / 2.0, p.text);
-    // search pill on the right
-    let pill_w = 230.0f64.min(w / 2.0 - PAD);
+    // search pill on the right: lit while typing into it
+    let pill_w = 250.0f64.min(w / 2.0 - PAD);
     let px = w - PAD - pill_w;
-    fill_rounded(cr, px, PAD, pill_w, HEAD, 6.0, p.surface0);
-    if query.is_empty() {
-        f.chip.draw_clipped(cr, "\u{f0349}  type to search · Esc closes", px + 12.0, PAD + HEAD / 2.0, pill_w - 24.0, p.subtext0);
-    } else {
-        let tw = f.text.draw_clipped(cr, &format!("\u{f0349}  {query}"), px + 12.0, PAD + HEAD / 2.0, pill_w - 30.0, p.text);
+    fill_rounded(cr, px, PAD, pill_w, HEAD, 6.0, if st.searching { p.surface1 } else { p.surface0 });
+    if st.searching {
         x::set(cr, p.accent);
+        cr.set_line_width(1.5);
+        x::rounded(cr, px + 0.75, PAD + 0.75, pill_w - 1.5, HEAD - 1.5, 6.0);
+        cr.stroke()?;
+        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), px + 12.0, PAD + HEAD / 2.0, pill_w - 30.0, p.text);
         cr.rectangle(px + 14.0 + tw, PAD + 10.0, 1.5, HEAD - 20.0);
         cr.fill()?;
+    } else if !st.query.is_empty() {
+        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), px + 12.0, PAD + HEAD / 2.0, pill_w - 110.0, p.text);
+        f.chip.draw(cr, "Esc clears", px + 24.0 + tw, PAD + HEAD / 2.0, p.overlay0);
+    } else {
+        f.chip.draw_clipped(cr, "/ search   j k scroll   q close", px + 12.0, PAD + HEAD / 2.0, pill_w - 24.0, p.subtext0);
     }
     Ok(())
 }

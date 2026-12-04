@@ -340,7 +340,7 @@ impl Font {
 
 // ---------------------------------------------------------------- keyboard
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
     Char(char),
     Enter,
