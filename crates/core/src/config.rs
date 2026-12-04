@@ -212,6 +212,9 @@ pub struct BarConfig {
     pub clock_format: String,
     /// Glyph of the `logo` module (opens the app launcher).
     pub logo: String,
+    /// Background opacity, 0.3–1.0. Below 1 the wallpaper shows through — needs the
+    /// compositor; without one the bar stays solid. Modules keep their own colours.
+    pub opacity: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -275,6 +278,7 @@ impl Default for BarConfig {
             slow_interval: 20,
             clock_format: "%I:%M %p".into(),
             logo: "\u{f303}".into(),
+            opacity: 1.0,
         }
     }
 }

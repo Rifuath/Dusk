@@ -35,6 +35,8 @@ enum Msg {
     Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>)>, Option<u8>),
     Volume(Option<(u8, bool)>),
     Media(Option<Media>),
+    /// The compositor started or stopped (only watched when the bar is see-through).
+    Compositor(bool),
     XGone,
 }
 
@@ -121,23 +123,19 @@ fn run() -> Res<()> {
     let bottom = cfg.bar.position == "bottom";
     let y = if bottom { mon.y + mon.h as i16 - h as i16 } else { mon.y };
 
-    // ---- dock window
+    // ---- dock window: 32-bit (with alpha) when it's meant to be see-through
+    let opacity = cfg.bar.opacity.clamp(0.3, 1.0);
+    let argb = if opacity < 1.0 { xc.argb_visual() } else { None };
+    let depth = if argb.is_some() { 32 } else { xc.depth };
+    let mut aux = CreateWindowAux::new().background_pixel(0).event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY);
+    if let Some(v) = argb {
+        // a window of another depth than its parent needs its own colormap and border pixel
+        let cmap = xc.conn.generate_id()?;
+        xc.conn.create_colormap(ColormapAlloc::NONE, cmap, xc.root, v)?;
+        aux = aux.colormap(cmap).border_pixel(0);
+    }
     let win = xc.conn.generate_id()?;
-    xc.conn.create_window(
-        xc.depth,
-        win,
-        xc.root,
-        mon.x,
-        y,
-        mon.w,
-        h,
-        0,
-        WindowClass::INPUT_OUTPUT,
-        xc.visual,
-        &CreateWindowAux::new()
-            .background_pixel(0)
-            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY),
-    )?;
+    xc.conn.create_window(depth, win, xc.root, mon.x, y, mon.w, h, 0, WindowClass::INPUT_OUTPUT, argb.unwrap_or(xc.visual), &aux)?;
     xc.set_title(win, "dusk-bar", "dusk-bar")?;
     let a = &xc.atoms;
     xc.conn.change_property32(PropMode::REPLACE, win, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[a._NET_WM_WINDOW_TYPE_DOCK])?;
@@ -192,6 +190,9 @@ fn run() -> Res<()> {
     if uses("media") {
         spawn_media(tx.clone());
     }
+    if argb.is_some() {
+        spawn_compositor_watch(xc.clone(), tx.clone());
+    }
 
     let (fam, size) = cfg.font_parts();
     let mut st = State { caffeine: sys::caffeine_file().exists(), ..Default::default() };
@@ -211,6 +212,9 @@ fn run() -> Res<()> {
         mon_x: mon.x,
         bar_y: y,
         output: multi.then_some(output),
+        depth,
+        opacity,
+        composited: argb.is_some() && xc.compositor_running(),
     };
     bar.draw(&st)?;
     loop {
@@ -266,6 +270,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         }
         Msg::Volume(v) => replace(&mut st.vol, v),
         Msg::Media(m) => replace(&mut st.media, m),
+        Msg::Compositor(on) => replace(&mut bar.composited, on),
     })
 }
 
@@ -291,6 +296,24 @@ fn spawn_x(xc: Arc<Xc>, tx: Sender<Msg>) {
             Err(_) => {
                 let _ = tx.send(Msg::XGone);
                 break;
+            }
+        }
+    });
+}
+
+/// Watch for the compositor coming and going (power saver stops it, for one): without it the
+/// see-through background would show as a dark smear, so the bar goes solid meanwhile.
+fn spawn_compositor_watch(xc: Arc<Xc>, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let mut was = xc.compositor_running();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = xc.compositor_running();
+            if now != was {
+                was = now;
+                if tx.send(Msg::Compositor(now)).is_err() {
+                    break;
+                }
             }
         }
     });
@@ -560,6 +583,12 @@ struct Bar {
     bar_y: i16,
     /// With a bar per monitor: this bar's i3 output (only its workspaces are shown).
     output: Option<String>,
+    /// Window depth: 32 when see-through (ARGB), else the screen's.
+    depth: u8,
+    /// Background opacity from the config (1 = solid).
+    opacity: f64,
+    /// A compositor is running, so the alpha actually shows.
+    composited: bool,
 }
 
 /// What a module looks like.
@@ -819,12 +848,21 @@ impl Bar {
     }
 
     fn draw(&mut self, st: &State) -> Res<()> {
-        let surf = x::new_surface(self.w, self.h);
+        let see_through = self.depth == 32;
+        let surf = if see_through {
+            cairo::ImageSurface::create(cairo::Format::ARgb32, self.w.max(1) as i32, self.h.max(1) as i32)?
+        } else {
+            x::new_surface(self.w, self.h)
+        };
         let mut hits = Vec::new();
         {
             let cr = cairo::Context::new(&surf)?;
-            x::set(&cr, self.pal.base);
+            let (r, g, b) = self.pal.base.f();
+            let alpha = if see_through && self.composited { self.opacity } else { 1.0 };
+            cr.set_operator(cairo::Operator::Source);
+            cr.set_source_rgba(r, g, b, alpha);
             cr.paint()?;
+            cr.set_operator(cairo::Operator::Over);
             let w = self.w as f64;
             let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().filter_map(|n| self.look(n, st)).collect() };
 
@@ -859,7 +897,7 @@ impl Bar {
             }
         }
         self.hits = hits;
-        self.xc.put_surface(self.win, self.gc, &surf, 0, 0)?;
+        self.xc.put_surface_depth(self.win, self.gc, &surf, 0, 0, self.depth)?;
         self.xc.conn.flush()?;
         Ok(())
     }

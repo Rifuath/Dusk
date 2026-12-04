@@ -1105,6 +1105,14 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("height", right(area), cy, &mut hh, 22.0, 48.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.bar.height = hh as u16;
     }
+    let desc = if app.cfg.i3.compositor { "Below 100% the wallpaper shows through" } else { "Needs the compositor (Appearance page)" };
+    let cy = row(ui, area, &mut y, "Background opacity", desc);
+    let mut o = app.cfg.bar.opacity.clamp(0.3, 1.0);
+    let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
+    if ui.slider("baropacity", sr, &mut o, 0.3, 1.0, 0.05) {
+        app.cfg.bar.opacity = (o * 100.0).round() / 100.0;
+    }
+    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.bar.opacity.clamp(0.3, 1.0) * 100.0), right(area), cy, ui.p.text);
     let cy = row(ui, area, &mut y, "Clock format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
     ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
 

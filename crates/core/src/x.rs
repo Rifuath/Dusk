@@ -31,6 +31,7 @@ x11rb::atom_manager! {
         ESETROOT_PMAP_ID,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
+        _NET_WM_CM_S0,
     }
 }
 
@@ -62,6 +63,24 @@ impl Xc {
             (s.root, s.root_depth, s.root_visual, s.width_in_pixels, s.height_in_pixels);
         let atoms = Atoms::new(&conn)?.reply()?;
         Ok(Xc { conn, root, depth, visual, atoms, screen_w: sw, screen_h: sh })
+    }
+
+    /// A 32-bit TrueColor visual (RGB + alpha), for windows that can be see-through when a
+    /// compositor runs. None on servers without one.
+    pub fn argb_visual(&self) -> Option<Visualid> {
+        let screen = self.conn.setup().roots.iter().find(|s| s.root == self.root)?;
+        let d = screen.allowed_depths.iter().find(|d| d.depth == 32)?;
+        d.visuals.iter().find(|v| v.class == VisualClass::TRUE_COLOR).map(|v| v.visual_id)
+    }
+
+    /// Is a compositing manager (picom) running? Without one, alpha is ignored.
+    pub fn compositor_running(&self) -> bool {
+        self.conn
+            .get_selection_owner(self.atoms._NET_WM_CM_S0)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.owner != x11rb::NONE)
+            .unwrap_or(false)
     }
 
     /// Geometry of the primary monitor (or the first one / whole screen).
@@ -112,6 +131,11 @@ impl Xc {
 
     /// Upload a cairo RGB24 image into a drawable, split into chunks that fit the request size.
     pub fn put_surface(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16) -> Res<()> {
+        self.put_surface_depth(dst, gc, surf, dx, dy, self.depth)
+    }
+
+    /// `put_surface` for a drawable of another depth (32 for an ARGB32 surface on an ARGB window).
+    pub fn put_surface_depth(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16, depth: u8) -> Res<()> {
         let w = surf.width() as usize;
         let h = surf.height() as usize;
         let stride = surf.stride() as usize;
@@ -133,7 +157,7 @@ impl Xc {
                     dx,
                     dy + y as i16,
                     0,
-                    self.depth,
+                    depth,
                     chunk,
                 ) {
                     err = Some(e);
