@@ -26,6 +26,39 @@ pub struct Config {
     pub gtk: GtkConfig,
     pub night: NightConfig,
     pub power: PowerConfig,
+    pub touchpad: TouchpadConfig,
+    pub mouse: MouseConfig,
+}
+
+/// Touchpad (libinput), applied with xinput at login and on Apply.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TouchpadConfig {
+    /// Tap the pad to click.
+    pub tap_to_click: bool,
+    /// What 2- and 3-finger taps do: "lrm" (2 = right, 3 = middle) or "lmr" (2 = middle, 3 = right).
+    pub tap_buttons: String,
+    /// Ignore the touchpad while typing.
+    pub disable_while_typing: bool,
+    /// Content follows your fingers (like a phone).
+    pub natural_scroll: bool,
+    /// Pointer speed, -1.0 (slow) … 1.0 (fast); 0 = libinput default.
+    pub speed: f64,
+}
+
+impl Default for TouchpadConfig {
+    fn default() -> Self {
+        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), disable_while_typing: true, natural_scroll: false, speed: 0.0 }
+    }
+}
+
+/// Mice and trackpoints (libinput), applied with xinput at login and on Apply.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MouseConfig {
+    pub natural_scroll: bool,
+    /// Pointer speed, -1.0 (slow) … 1.0 (fast); 0 = libinput default.
+    pub speed: f64,
 }
 
 /// Night light: warmer screen colours in the evening (screen gamma, no extra program).
@@ -215,6 +248,8 @@ impl Default for Config {
             gtk: GtkConfig::default(),
             night: NightConfig::default(),
             power: PowerConfig::default(),
+            touchpad: TouchpadConfig::default(),
+            mouse: MouseConfig::default(),
         }
     }
 }
@@ -227,9 +262,9 @@ impl Default for BarConfig {
             height: 34,
             position: "top".into(),
             all_monitors: true,
-            left: v(&["logo", "quick", "launchers", "caffeine", "media"]),
+            left: v(&["logo", "launchers", "caffeine", "media"]),
             center: v(&["workspaces", "mode", "cpu", "mem", "disk"]),
-            right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]),
+            right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]),
             launchers: vec![
                 l("\u{f018d}", "kitty"),
                 l("\u{f0239}", "firefox"),

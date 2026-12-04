@@ -40,19 +40,21 @@ enum Page {
     Lock,
     Power,
     Keyboard,
+    Mouse,
     Fonts,
     Panels,
     Icons,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 10] = [
+const PAGES: [(Page, &str, &str); 11] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Power, "\u{f0594}", "Night & power"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
+    (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
     (Page::Icons, "\u{f024b}", "Apps & icons"),
@@ -568,6 +570,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Lock => page_lock(ui, app, area),
         Page::Power => page_power(ui, app, area),
         Page::Keyboard => page_keyboard(ui, app, area),
+        Page::Mouse => page_mouse(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
         Page::Panels => page_panels(ui, app, area),
         Page::Icons => icons::page(ui, app, area, tx),
@@ -763,7 +766,7 @@ fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
         }
         ui.text(&ui.f.icon, icon, r.x + 14.0, r.y + 16.0, if sel { p.accent } else { p.overlay2 });
         ui.f.body.draw_clipped(ui.cr, label, r.x + 42.0, r.y + 16.0, r.w - 66.0, if sel { p.text } else { p.subtext0 });
-        if sel || hov {
+        if (sel || hov) && i < 10 {
             ui.text_right(&ui.f.small, &format!("{}", (i + 1) % 10), r.x + r.w - 10.0, r.y + 16.0, p.overlay0);
         }
         y += 36.0;
@@ -1329,6 +1332,37 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
         ui.index_row(&format!("{k}: {d}"), "Shortcut", R::new(cx, cy - 9.0, colw, 18.0));
     }
+}
+
+/// Pointer speed as a stepper from -10 to 10 (libinput's -1.0 … 1.0).
+fn speed_stepper(ui: &mut Ui, key: &str, cy: f64, area: R, v: &mut f64) {
+    let mut s = (*v * 10.0).round();
+    if ui.stepper(key, right(area), cy, &mut s, -10.0, 10.0, 1.0, &|v| if v == 0.0 { "normal".to_string() } else { format!("{v:+}") }) {
+        *v = s / 10.0;
+    }
+}
+
+fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Mouse & touchpad", "Applies on Apply and at login; plugged in later? press Apply again");
+    section(ui, area, &mut y, "Touchpad");
+    let cy = row(ui, area, &mut y, "Tap to click", "Tap the pad with one finger for a left click");
+    ui.toggle("tap", right(area), cy, &mut app.cfg.touchpad.tap_to_click);
+    if app.cfg.touchpad.tap_to_click {
+        let cy = row(ui, area, &mut y, "Two / three finger tap", "The click each tap gives");
+        ui.segmented("tapmap", right(area), cy, &mut app.cfg.touchpad.tap_buttons, &[("lrm", "Right / middle"), ("lmr", "Middle / right")]);
+    }
+    let cy = row(ui, area, &mut y, "Disable while typing", "Ignore the touchpad while you type");
+    ui.toggle("dwt", right(area), cy, &mut app.cfg.touchpad.disable_while_typing);
+    let cy = row(ui, area, &mut y, "Natural scrolling", "Content follows your fingers, like a phone");
+    ui.toggle("tpnatural", right(area), cy, &mut app.cfg.touchpad.natural_scroll);
+    let cy = row(ui, area, &mut y, "Pointer speed", "Touchpad");
+    speed_stepper(ui, "tpspeed", cy, area, &mut app.cfg.touchpad.speed);
+    y += 8.0;
+    section(ui, area, &mut y, "Mouse");
+    let cy = row(ui, area, &mut y, "Natural scrolling", "The wheel scrolls the other way");
+    ui.toggle("mnatural", right(area), cy, &mut app.cfg.mouse.natural_scroll);
+    let cy = row(ui, area, &mut y, "Pointer speed", "Mice and trackpoints");
+    speed_stepper(ui, "mspeed", cy, area, &mut app.cfg.mouse.speed);
 }
 
 fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

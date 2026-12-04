@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.15.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.16.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -84,6 +84,9 @@ reloads in place.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
   dimming before the lock, clipboard history on/off.
 - **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
+- **Mouse & touchpad:** tap to click (one finger = left click, two = right, three = middle;
+  or swap two and three), disable while typing, natural scrolling and pointer speed for the
+  touchpad and for mice. Applied with `xinput` at login and on Apply (`dusk input` does it by hand).
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
 - **Panels & alerts:** weather city and units, notifications on/off (with a test button), how
@@ -295,13 +298,24 @@ saver_auto = true    # power saver by itself below saver_at % on battery
 saver_at = 20
 dim_before_lock = true
 
+[touchpad]
+tap_to_click = true
+tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)
+disable_while_typing = true
+natural_scroll = false
+speed = 0.0                 # -1.0 … 1.0
+
+[mouse]
+natural_scroll = false
+speed = 0.0
+
 [bar]
 height = 22
 position = "top"
 all_monitors = true  # a bar on every monitor
-left = ["logo", "quick", "launchers", "caffeine", "media"]
+left = ["logo", "launchers", "caffeine", "media"]
 center = ["workspaces", "mode", "cpu", "mem", "disk"]
-right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "power"]
+right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]
 launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]
 
 [wallpaper]
@@ -374,6 +388,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.16.0 | Mouse & touchpad page in Dusk Settings (tap to click with 1/2/3 fingers = left/right/middle, disable while typing, natural scrolling, pointer speed); quick settings button moved to the right of the bar |
 | 0.15.0 | Notification history picker (mod+n), dropdown terminal (mod+grave), accent colour from the wallpaper (switch on the Wallpaper page) |
 | 0.14.0 | Dusk Settings: vim keys (j k move, h l change, Tab pages), / search over every setting, q / Esc close, new tiled look |
 | 0.13.0 | New clipboard history picker (cards, thumbnails, full preview, vim keys, `/` search, `x` / `dd` to forget) |

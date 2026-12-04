@@ -134,7 +134,7 @@ impl<'a> Ctx<'a> {
     fn packages(&self) -> Vec<&'static str> {
         let mut p = vec![
             // X + i3
-            "xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-xset", "xorg-xrdb", "i3-wm", "i3lock", "xss-lock",
+            "xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-xset", "xorg-xrdb", "xorg-xinput", "xf86-input-libinput", "i3-wm", "i3lock", "xss-lock",
             // terminal, fonts
             "kitty", "ttf-jetbrains-mono-nerd", "noto-fonts", "noto-fonts-emoji",
             // runtime for bar/pickers

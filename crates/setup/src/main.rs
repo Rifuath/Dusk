@@ -4,6 +4,7 @@
 //!   dusk install        packages + binaries + configs + login screen (asks before big changes)
 //!   dusk configs        only (re)write your user configs (i3, kitty, xinitrc, dusk)
 //!   dusk greeter        only set up the login screen (greetd + dusk-greet)
+//!   dusk input         apply the touchpad/mouse settings now (i3 runs this at login)
 //!   dusk doctor         show what was detected and what's missing
 //!   dusk palette        print the colours in use
 
@@ -31,6 +32,8 @@ enum Cmd {
     Configs(Opts),
     /// Only set up the login screen (greetd + dusk-greet)
     Greeter(Opts),
+    /// Apply the touchpad and mouse settings to every connected pointer
+    Input,
     /// Show detected hardware and missing pieces
     Doctor,
     /// Print the palette (with the darkening applied)
@@ -83,7 +86,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "doctor", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "doctor", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -110,6 +113,13 @@ fn main() {
         Cmd::Greeter(o) => {
             let hw = detect::detect();
             steps::Ctx::new(&o, &hw).and_then(|c| c.setup_greeter())
+        }
+        Cmd::Input => {
+            let cfg = dusk_core::Config::load();
+            for l in dusk_core::input::apply(&cfg.touchpad, &cfg.mouse) {
+                println!("{l}");
+            }
+            Ok(())
         }
         Cmd::Doctor => {
             detect::detect().report();

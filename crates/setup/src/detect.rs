@@ -70,7 +70,7 @@ pub fn detect() -> Hw {
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
     let bluetooth = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
     let mut missing = vec![];
-    for t in ["i3", "kitty", "startx", "nmcli", "wpctl", "pactl", "xsetroot", "xclip", "i3lock", "xss-lock", "brightnessctl", "dusk-lock"] {
+    for t in ["i3", "kitty", "startx", "nmcli", "wpctl", "pactl", "xsetroot", "xclip", "i3lock", "xss-lock", "brightnessctl", "xinput", "dusk-lock"] {
         if !has(t) {
             missing.push(t);
         }
