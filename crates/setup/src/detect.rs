@@ -50,8 +50,12 @@ impl Hw {
     }
 }
 
+/// Is `cmd` an executable on $PATH? Looked up in-process: spawning `sh -c "command -v …"`
+/// for each tool cost ~10 ms apiece and made Dusk Settings slow to open.
 fn has(cmd: &str) -> bool {
-    !output("sh", &["-c", &format!("command -v {cmd}")]).is_empty()
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+    std::env::split_paths(&path).any(|d| std::fs::metadata(d.join(cmd)).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
 }
 
 /// First NVIDIA display controller, named like lspci would ("NVIDIA Corporation GA107M [...]").

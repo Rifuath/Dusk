@@ -13,6 +13,8 @@ mod job;
 mod ui;
 mod wallaccent;
 mod wallconv;
+mod wallthumb;
+mod work;
 
 use crate::detect::{detect, Hw};
 use crate::render;
@@ -28,7 +30,8 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
 
-const SIDEBAR: f64 = 188.0;
+/// Narrowest the sidebar gets; it grows to fit the longest page name in the chosen font.
+const SIDEBAR_MIN: f64 = 188.0;
 const FOOTER: f64 = 56.0;
 const ROW: f64 = 52.0;
 
@@ -94,11 +97,18 @@ pub(super) enum Msg {
     FontDone(Result<Vec<String>, String>),
     ConvLog(String),
     ConvDone(Result<PathBuf, String>),
+    /// A task from the work queue finished.
+    Done(work::Done),
+    /// Something is loading: turn the spinners.
+    Tick,
 }
 
-struct Thumb {
+/// The wallpaper's thumbnail and accent colour, for `path`.
+struct WallPreview {
     path: PathBuf,
+    loading: bool,
     surf: Option<cairo::ImageSurface>,
+    accent: Option<Rgb>,
 }
 
 pub(super) struct App {
@@ -106,27 +116,38 @@ pub(super) struct App {
     saved: String,
     page: Page,
     pub(super) status: (String, bool),
-    hw: Hw,
+    /// Hardware facts (None until the background check is back).
+    hw: Option<Hw>,
+    /// Slow work runs here, off the UI thread.
+    queue: work::Queue,
     password: String,
     job_running: bool,
     log: Vec<String>,
     browser: Option<Vec<PathBuf>>,
     browser_scroll: usize,
-    thumb: Option<Thumb>,
+    /// The pictures list is being (re)scanned.
+    browser_loading: bool,
+    /// Last scan of the picture folders, shown at once next time while it's re-checked.
+    pics: Option<Vec<PathBuf>>,
+    wall: Option<WallPreview>,
     wall_text: String,
-    fonts_installed: Vec<String>,
+    /// Installed Nerd Fonts (None while fontconfig is being asked).
+    fonts_installed: Option<Vec<String>>,
     /// Families added by the last font install (shown first as chips).
     fonts_new: Vec<String>,
     pub(super) fonts_job: bool,
     font_path: String,
     /// Fonts in ~/.local/share/fonts (None = reload on next view).
     fonts_added: Option<Vec<fonts::Added>>,
+    fonts_added_loading: bool,
     fonts_scroll: usize,
     /// Added font waiting for a second click to confirm deletion.
     font_confirm: Option<String>,
     /// Something is being dragged over the window.
     drop_over: bool,
     pub(super) screen_w: u16,
+    /// Sidebar width for the current font.
+    side: f64,
     pub(super) conv_job: bool,
     pub(super) conv_ctl: job::Job,
     pub(super) conv_line: String,
@@ -137,12 +158,32 @@ pub(super) struct App {
     pub(super) icons: icons::IconState,
     /// The "/" search over every setting.
     search: Option<Search>,
-    /// The wallpaper's accent colour, for the path it was worked out from.
-    wall_accent: Option<(PathBuf, Option<Rgb>)>,
     /// The accent before "Accent from wallpaper" was switched on (switching off brings it back).
     accent_before: Option<String>,
     /// q / Esc was pressed once with unsaved changes; the next one closes anyway.
     quit_armed: bool,
+}
+
+impl App {
+    /// Hardware facts; waits for the background check if it isn't back yet (rare: it's quick).
+    fn hw(&mut self) -> &Hw {
+        self.hw.get_or_insert_with(detect)
+    }
+}
+
+fn refresh_hw(app: &App) {
+    app.queue.push(|| {
+        let hw = detect();
+        Box::new(move |app: &mut App| app.hw = Some(hw))
+    });
+}
+
+/// Ask fontconfig for the installed Nerd Fonts (can take a while right after an install).
+fn refresh_fonts(app: &mut App) {
+    app.queue.push(|| {
+        let v = installed_nerd_fonts();
+        Box::new(move |app: &mut App| app.fonts_installed = Some(v))
+    });
 }
 
 struct Search {
@@ -154,7 +195,8 @@ struct Search {
 pub fn run() -> Res<()> {
     let cfg = Config::load();
     let xc = Arc::new(Xc::connect()?);
-    let (mut w, mut h) = (820u16, 560u16);
+    let (mut w, mut h) = (860u16, 560u16);
+    let base = cfg.palette().base;
     let mon = xc.primary_monitor();
     let win = xc.conn.generate_id()?;
     xc.conn.create_window(
@@ -168,7 +210,8 @@ pub fn run() -> Res<()> {
         0,
         WindowClass::INPUT_OUTPUT,
         xc.visual,
-        &CreateWindowAux::new().background_pixel(0).event_mask(
+        // the theme's background from the start, not a black flash before the first frame
+        &CreateWindowAux::new().background_pixel(((base.0 as u32) << 16) | ((base.1 as u32) << 8) | base.2 as u32).event_mask(
             EventMask::EXPOSURE
                 | EventMask::KEY_PRESS
                 | EventMask::BUTTON_PRESS
@@ -204,28 +247,34 @@ pub fn run() -> Res<()> {
         });
     }
 
+    let queue = work::Queue::new(tx.clone());
     let mut app = App {
         saved: cfg.to_toml(),
         wall_text: cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         cfg,
         page: Page::Appearance,
         status: (String::new(), false),
-        hw: detect(),
+        hw: None,
+        queue,
         password: String::new(),
         job_running: false,
         log: vec![],
         browser: None,
         browser_scroll: 0,
-        thumb: None,
-        fonts_installed: installed_nerd_fonts(),
+        browser_loading: false,
+        pics: None,
+        wall: None,
+        fonts_installed: None,
         fonts_new: vec![],
         fonts_job: false,
         font_path: String::new(),
         fonts_added: None,
+        fonts_added_loading: false,
         fonts_scroll: 0,
         font_confirm: None,
         drop_over: false,
         screen_w: xc.primary_monitor().w,
+        side: SIDEBAR_MIN,
         conv_job: false,
         conv_ctl: job::Job::default(),
         conv_line: String::new(),
@@ -234,10 +283,12 @@ pub fn run() -> Res<()> {
         bar_section: "right".into(),
         icons: icons::IconState::default(),
         search: None,
-        wall_accent: None,
         accent_before: None,
         quit_armed: false,
     };
+    // the slow checks run behind the first frame
+    refresh_hw(&app);
+    refresh_fonts(&mut app);
     let mut inp = Input::default();
     let mut st = Persist::default();
 
@@ -360,9 +411,14 @@ pub fn run() -> Res<()> {
                     }
                     redraw = true;
                 }
+                Msg::Done(f) => {
+                    f(&mut app);
+                    redraw = true;
+                }
+                Msg::Tick => redraw = true,
                 Msg::FontDone(r) => {
                     app.fonts_job = false;
-                    app.fonts_installed = installed_nerd_fonts();
+                    refresh_fonts(&mut app);
                     app.fonts_added = None;
                     match r {
                         Ok(fams) => {
@@ -399,7 +455,7 @@ pub fn run() -> Res<()> {
                 }
                 Msg::JobDone(r) => {
                     app.job_running = false;
-                    app.hw = detect();
+                    refresh_hw(&app);
                     app.status = match r {
                         Ok(()) => ("Done ✓".into(), false),
                         Err(e) => (e, true),
@@ -552,7 +608,7 @@ fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
         app.fonts_scroll = 0;
         let mut ui = Ui::new(&cr, &pal, &fonts, &mut inp, &mut st);
         ui.index = Some(vec![]);
-        let area = R::new(SIDEBAR + 28.0, 22.0, w as f64 - SIDEBAR - 56.0, H - FOOTER - 22.0);
+        let area = R::new(app.side + 28.0, 22.0, w as f64 - app.side - 56.0, H - FOOTER - 22.0);
         render_page(&mut ui, app, area, tx);
         for r in ui.index.take().unwrap_or_default() {
             out.push(find::Entry { page: i, page_label: label.to_string(), label: r.label, desc: r.desc, id: r.id, is_page: false });
@@ -576,6 +632,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Icons => icons::page(ui, app, area, tx),
         Page::System => page_system(ui, app, area, tx),
     }
+    ui.flush_row();
 }
 
 /// The search box and its results, over everything.
@@ -684,6 +741,9 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
         let cr = cairo::Context::new(&surf)?;
         let mut ui = Ui::new(&cr, &pal, &fonts, inp, st);
         let (fw, fh) = (w as f64, h as f64);
+        // room for the icon, the longest page name and its number key
+        let longest = PAGES.iter().map(|p| ui.measure(&ui.f.body, p.2)).fold(0.0, f64::max);
+        app.side = (longest + 92.0).clamp(SIDEBAR_MIN, (fw * 0.34).max(SIDEBAR_MIN)).round();
         x::set(&cr, pal.base);
         cr.paint()?;
 
@@ -694,7 +754,7 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
         if app.browser.is_some() {
             browser(&mut ui, app, fw, fh);
         } else {
-            let area = R::new(SIDEBAR + 28.0, 22.0, fw - SIDEBAR - 56.0, fh - FOOTER - 22.0);
+            let area = R::new(app.side + 28.0, 22.0, fw - app.side - 56.0, fh - FOOTER - 22.0);
             render_page(&mut ui, app, area, tx);
             footer(&mut ui, app, fw, fh);
         }
@@ -731,15 +791,15 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
 /// Returns true when the search box was clicked.
 fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     let p = ui.p;
-    ui.rect(R::new(0.0, 0.0, SIDEBAR, fh), 0.0, p.mantle);
-    ui.rect(R::new(SIDEBAR - 1.0, 0.0, 1.0, fh), 0.0, p.surface0);
+    ui.rect(R::new(0.0, 0.0, app.side, fh), 0.0, p.mantle);
+    ui.rect(R::new(app.side - 1.0, 0.0, 1.0, fh), 0.0, p.surface0);
     ui.cr.arc(28.0, 30.0, 6.0, 0.0, std::f64::consts::TAU);
     x::set(ui.cr, p.accent);
     let _ = ui.cr.fill();
     ui.text(&ui.f.title, "dusk", 42.0, 29.0, p.text);
     ui.text(&ui.f.small, "settings", 92.0, 31.0, p.overlay1);
     // search box
-    let sr = R::new(12.0, 52.0, SIDEBAR - 24.0, 30.0);
+    let sr = R::new(12.0, 52.0, app.side - 24.0, 30.0);
     let (shov, sclick) = ui.hit(ui::id("nav/search"), sr);
     ui.rect(sr, 8.0, if shov { p.surface1 } else { p.surface0 });
     ui.text(&ui.f.body, "\u{f0349}", sr.x + 10.0, sr.y + 15.0, p.overlay1);
@@ -750,7 +810,7 @@ fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     ui.text(&ui.f.small, "/", kr.x + (kr.w - kw) / 2.0, kr.y + 9.0, p.subtext0);
     let mut y = 96.0;
     for (i, (pg, icon, label)) in PAGES.into_iter().enumerate() {
-        let r = R::new(10.0, y, SIDEBAR - 20.0, 32.0);
+        let r = R::new(10.0, y, app.side - 20.0, 32.0);
         let (hov, clicked) = ui.hit(ui::id(&format!("nav/{label}")), r);
         if clicked {
             app.page = pg;
@@ -772,24 +832,33 @@ fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
         y += 36.0;
     }
     ui.text(&ui.f.small, &format!("v{}", env!("CARGO_PKG_VERSION")), 22.0, fh - 20.0, p.overlay0);
-    ui.text_right(&ui.f.small, "Tab · pages", SIDEBAR - 16.0, fh - 20.0, p.overlay0);
+    ui.text_right(&ui.f.small, "Tab · pages", app.side - 16.0, fh - 20.0, p.overlay0);
     sclick
 }
 
 fn footer(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     let p = ui.p;
     let y = fh - FOOTER;
-    ui.rect(R::new(SIDEBAR, y, fw - SIDEBAR, 1.0), 0.0, p.surface0);
+    ui.rect(R::new(app.side, y, fw - app.side, 1.0), 0.0, p.surface0);
     let dirty = app.cfg.to_toml() != app.saved;
     let cy = y + FOOTER / 2.0;
     let (msg, err) = &app.status;
     if !msg.is_empty() {
-        ui.text(&ui.f.body, msg, SIDEBAR + 28.0, cy, if *err { p.red } else { p.green });
+        ui.text(&ui.f.body, msg, app.side + 28.0, cy, if *err { p.red } else { p.green });
     } else if dirty {
-        ui.text(&ui.f.body, "Unsaved changes", SIDEBAR + 28.0, cy, p.peach);
+        ui.text(&ui.f.body, "Unsaved changes", app.side + 28.0, cy, p.peach);
     } else {
-        let room = fw - SIDEBAR - 28.0 - 96.0 - 44.0;
-        ui.f.small.draw_clipped(ui.cr, "j k move · h l change · Enter toggle · / search · q close · Ctrl+S apply", SIDEBAR + 28.0, cy, room, p.overlay0);
+        // as many whole hints as fit, rather than one cut off mid-word
+        let room = fw - app.side - 28.0 - 96.0 - 44.0;
+        let mut hint = String::new();
+        for h in ["j k move", "h l change", "Enter toggle", "/ search", "Ctrl+S apply", "q close"] {
+            let next = if hint.is_empty() { h.to_string() } else { format!("{hint} · {h}") };
+            if ui.measure(&ui.f.small, &next) > room {
+                break;
+            }
+            hint = next;
+        }
+        ui.text(&ui.f.small, &hint, app.side + 28.0, cy, p.overlay0);
     }
     let apply_r = R::new(fw - 28.0 - 96.0, cy - 16.0, 96.0, 32.0);
     let revert_r = R::new(apply_r.x - 96.0 - 10.0, cy - 16.0, 96.0, 32.0);
@@ -820,7 +889,8 @@ pub(super) fn apply(app: &mut App) {
     }
     let path = app.wall_text.trim();
     app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
-    match render::write_user(&app.cfg, &app.hw, false) {
+    app.hw();
+    match render::write_user(&app.cfg, app.hw.as_ref().expect("hw"), false) {
         Ok(_) => {
             render::reload_session(&app.cfg);
             app.saved = app.cfg.to_toml();
@@ -831,25 +901,34 @@ pub(super) fn apply(app: &mut App) {
     }
 }
 
-/// The accent colour of the current wallpaper (worked out once per file).
-fn wallpaper_accent(app: &mut App) -> Option<Rgb> {
-    let text = app.wall_text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let path = expand(text);
-    if let Some((p, c)) = &app.wall_accent {
-        if *p == path {
-            return *c;
+/// Thumbnail and accent of the wallpaper in the path field. The first call for a path queues
+/// the work and returns `loading`; the answer arrives a moment later (cached on disk after).
+fn wall_preview(app: &mut App) -> &WallPreview {
+    let path = expand(app.wall_text.trim());
+    if app.wall.as_ref().map(|w| w.path != path).unwrap_or(true) {
+        let readable = !app.wall_text.trim().is_empty() && wallconv::is_image(&path) && path.is_file();
+        app.wall = Some(WallPreview { path: path.clone(), loading: readable, surf: None, accent: None });
+        if readable {
+            app.queue.push(move || {
+                let l = wallthumb::load(&path);
+                Box::new(move |app: &mut App| {
+                    let base = app.cfg.palette().base;
+                    // the field may have moved on to another file meanwhile
+                    if let Some(w) = app.wall.as_mut().filter(|w| w.path == path) {
+                        w.loading = false;
+                        w.surf = l.thumb.as_ref().and_then(|px| wallthumb::surface(px, base));
+                        w.accent = l.accent;
+                    }
+                })
+            });
         }
     }
-    let c = image::open(&path).ok().and_then(|img| {
-        let small = img.thumbnail(96, 96).to_rgba8();
-        let px = small.pixels().filter(|p| p[3] > 127).map(|p| [p[0], p[1], p[2]]);
-        wallaccent::pick(px).map(|[r, g, b]| Rgb(r, g, b))
-    });
-    app.wall_accent = Some((path, c));
-    c
+    app.wall.as_ref().expect("set above")
+}
+
+/// The accent colour of the current wallpaper (None while it's still being read).
+fn wallpaper_accent(app: &mut App) -> Option<Rgb> {
+    wall_preview(app).accent
 }
 
 fn expand(p: &str) -> PathBuf {
@@ -877,6 +956,7 @@ pub(super) fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
 }
 
 pub(super) fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
+    ui.flush_row();
     let t = t.to_uppercase();
     let w = ui.measure(&ui.f.small, &t);
     ui.text(&ui.f.small, &t, area.x, *y + 10.0, ui.p.accent);
@@ -894,12 +974,8 @@ pub(super) fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) ->
     ui.rect(tile, 9.0, ui.p.mantle);
     ui.row_r = Some(tile);
     ui.index_row(label, desc, tile);
-    if desc.is_empty() {
-        ui.text(&ui.f.body, label, area.x, cy, ui.p.text);
-    } else {
-        ui.text(&ui.f.body, label, area.x, cy - 8.0, ui.p.text);
-        ui.f.small.draw_clipped(ui.cr, desc, area.x, cy + 9.0, area.w * 0.55, ui.p.overlay1);
-    }
+    // drawn once the control is placed, so the text ends before it
+    ui.row_text(label, desc, area.x, cy, right(area), (tile.y, tile.y + tile.h));
     *y += ROW;
     cy
 }
@@ -926,7 +1002,7 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     }
 
     let auto = app.cfg.accent_from_wallpaper;
-    let cy = row(ui, area, &mut y, "Accent colour", if auto { "From the wallpaper (switch it off on the Wallpaper page)" } else { "Highlights" });
+    let cy = row(ui, area, &mut y, "Accent colour", if auto { "Taken from the wallpaper" } else { "Highlights" });
     let sw_x = right(area) - ACCENTS.len() as f64 * 23.0;
     if ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS) {
         app.cfg.accent_from_wallpaper = false;
@@ -1122,13 +1198,16 @@ fn chrono_local() -> chrono::DateTime<chrono::Local> {
 fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut y = title(ui, area, "Wallpaper", "Animated GIFs pause when covered, on battery, and when the screen is off");
     // thumbnail
-    let tr = R::new(area.x, y, 240.0, 135.0);
+    let tr = R::new(area.x, y, wallthumb::W as f64, wallthumb::H as f64);
     let path = expand(app.wall_text.trim());
-    if app.thumb.as_ref().map(|t| t.path != path).unwrap_or(true) {
-        app.thumb = Some(Thumb { surf: thumbnail(&path, 240, 135, ui.p), path: path.clone() });
-    }
+    let loading = wall_preview(app).loading;
     ui.rect(tr, 8.0, ui.p.surface0);
-    if let Some(s) = app.thumb.as_ref().and_then(|t| t.surf.as_ref()) {
+    if loading {
+        ui.spinner(tr.x + tr.w / 2.0, tr.y + tr.h / 2.0 - 8.0, 9.0);
+        let t = "loading preview…";
+        let w = ui.measure(&ui.f.small, t);
+        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0 + 18.0, ui.p.overlay1);
+    } else if let Some(s) = app.wall.as_ref().and_then(|t| t.surf.as_ref()) {
         ui.cr.save().ok();
         x::rounded(ui.cr, tr.x, tr.y, tr.w, tr.h, 8.0);
         ui.cr.clip();
@@ -1150,8 +1229,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.text(&ui.f.small, "FILE", bx, y + 8.0, ui.p.overlay1);
     ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) - bx, 30.0), &mut app.wall_text, "~/Pictures/night.gif  (empty = solid colour)", false);
     if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
-        app.browser = Some(find_images());
-        app.browser_scroll = 0;
+        open_browser(app);
         ui.st.kbd = None;
     }
     if ui.button("clearwall", R::new(bx + 120.0, y + 60.0, 110.0, 30.0), "Use colour", false) {
@@ -1165,10 +1243,14 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.row_r = Some(ar);
     ui.index_row("Accent from wallpaper", "Bar, borders and pickers take the wallpaper's colour", ar);
     ui.f.body.draw_clipped(ui.cr, "Accent from wallpaper", bx, acy, right(area) - bx - 80.0, ui.p.text);
-    let dot = wall_c.unwrap_or(ui.p.overlay0);
-    ui.cr.arc(right(area) - 54.0, acy, 6.0, 0.0, std::f64::consts::TAU);
-    x::set(ui.cr, dot);
-    let _ = ui.cr.fill();
+    if loading {
+        ui.spinner(right(area) - 54.0, acy, 6.0);
+    } else {
+        let dot = wall_c.unwrap_or(ui.p.overlay0);
+        ui.cr.arc(right(area) - 54.0, acy, 6.0, 0.0, std::f64::consts::TAU);
+        x::set(ui.cr, dot);
+        let _ = ui.cr.fill();
+    }
     let mut on = app.cfg.accent_from_wallpaper;
     if ui.toggle("accentwall", right(area), acy, &mut on) {
         if !on {
@@ -1177,6 +1259,9 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             app.cfg.accent = app.accent_before.take().unwrap_or_else(|| {
                 dusk_core::theme::THEMES.iter().find(|t| t.0 == app.cfg.theme).map(|t| t.2.to_string()).unwrap_or_else(|| "pink".into())
             });
+        } else if wall_preview(app).loading {
+            ui.changed = false;
+            app.status = ("Still reading the wallpaper's colours — try again in a moment".into(), false);
         } else if let Some(c) = wall_c {
             app.accent_before = Some(app.cfg.accent.clone());
             app.cfg.accent_from_wallpaper = true;
@@ -1293,7 +1378,7 @@ fn page_power(ui: &mut Ui, app: &mut App, area: R) {
 
 fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Keyboard & apps", "");
-    let vm = if app.hw.is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
+    let vm = if app.hw().is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
     let cy = row(ui, area, &mut y, "Modifier key", vm);
     ui.segmented("modkey", right(area), cy, &mut app.cfg.i3.modkey, &[("auto", "Auto"), ("super", "Super"), ("alt", "Alt")]);
     let cy = row(ui, area, &mut y, "Terminal", "Opened with mod+Enter");
@@ -1366,8 +1451,16 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
 }
 
 fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
-    if app.fonts_added.is_none() {
-        app.fonts_added = Some(fonts::added());
+    if app.fonts_added.is_none() && !app.fonts_added_loading {
+        // fc-scan for every added font: queued, it can take a while with many
+        app.fonts_added_loading = true;
+        app.queue.push(|| {
+            let v = fonts::added();
+            Box::new(move |app: &mut App| {
+                app.fonts_added_loading = false;
+                app.fonts_added = Some(v);
+            })
+        });
     }
     let mut y = title(ui, area, "Fonts", "The font used by the bar, pickers, window titles and kitty");
     let (mut fam, mut size) = app.cfg.font_parts();
@@ -1382,7 +1475,11 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     // just-installed fonts first, then installed nerd fonts, as chips
     let mut x0 = area.x;
     let mut chips: Vec<String> = app.fonts_new.clone();
-    for f in &app.fonts_installed {
+    if app.fonts_installed.is_none() {
+        ui.spinner(area.x + 7.0, y + 18.0, 6.0);
+        ui.text(&ui.f.small, "finding installed Nerd Fonts…", area.x + 20.0, y + 18.0, ui.p.overlay1);
+    }
+    for f in app.fonts_installed.iter().flatten() {
         if !chips.contains(f) {
             chips.push(f.clone());
         }
@@ -1408,6 +1505,12 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
 
     // ---- fonts the user added (~/.local/share/fonts), with delete
     let list = app.fonts_added.clone().unwrap_or_default();
+    if app.fonts_added.is_none() {
+        section(ui, area, &mut y, "Added fonts");
+        ui.spinner(area.x + 7.0, y + 10.0, 6.0);
+        ui.text(&ui.f.small, "reading ~/.local/share/fonts…", area.x + 20.0, y + 10.0, ui.p.overlay1);
+        return;
+    }
     section(ui, area, &mut y, &format!("Added fonts ({})", list.len()));
     if list.is_empty() {
         ui.text(&ui.f.small, "None yet — fonts you add here land in ~/.local/share/fonts", area.x, y + 10.0, ui.p.overlay1);
@@ -1452,14 +1555,23 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             let asking = app.font_confirm.as_deref() == Some(key.as_str());
             if ui.button(&format!("fdel/{key}"), br, if asking { "Sure?" } else { "Delete" }, false) {
                 if asking {
-                    app.status = match fonts::remove(a) {
-                        Ok(()) => (format!("Deleted {} ✓", a.name), false),
-                        Err(e) => (e, true),
-                    };
+                    // deleting rebuilds the font cache (fc-cache), which is slow: queue it
+                    app.status = (format!("Deleting {}…", a.name), false);
                     app.font_confirm = None;
-                    app.fonts_added = None;
-                    app.fonts_installed = installed_nerd_fonts();
-                    app.fonts_new.retain(|f| !a.families.contains(f));
+                    let a = a.clone();
+                    app.queue.push(move || {
+                        let r = fonts::remove(&a);
+                        let fams = installed_nerd_fonts();
+                        Box::new(move |app: &mut App| {
+                            app.status = match r {
+                                Ok(()) => (format!("Deleted {} ✓", a.name), false),
+                                Err(e) => (e, true),
+                            };
+                            app.fonts_added = None;
+                            app.fonts_installed = Some(fams);
+                            app.fonts_new.retain(|f| !a.families.contains(f));
+                        })
+                    });
                 } else {
                     app.font_confirm = Some(key);
                 }
@@ -1484,7 +1596,7 @@ fn font_drop_zone(ui: &mut Ui, app: &mut App, area: R, y: f64, tx: &Sender<Msg>)
     ui.stroke(r, 10.0, ui.p.surface2, 1.2);
     ui.cr.restore().ok();
     ui.text(&ui.f.icon, "\u{f0b3e}", r.x + 14.0, r.y + 22.0, ui.p.sky);
-    let msg = if app.fonts_job { "Installing fonts…" } else { "Add fonts: drop .ttf / .otf files or a .zip / .tar archive anywhere on this window" };
+    let msg = if app.fonts_job { "Installing fonts…" } else { "Drop .ttf / .otf fonts or a .zip / .tar of them anywhere here" };
     ui.f.body.draw_clipped(ui.cr, msg, r.x + 42.0, r.y + 22.0, r.w - 56.0, if app.fonts_job { ui.p.yellow } else { ui.p.text });
     let br = R::new(right(area) - 12.0 - 90.0, r.y + 38.0, 90.0, 28.0);
     let ir = R::new(r.x + 42.0, r.y + 38.0, br.x - r.x - 42.0 - 8.0, 28.0);
@@ -1594,7 +1706,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut y = title(ui, area, "System", "Things that need your password (sudo)");
-    let hw = &app.hw;
+    let hw = app.hw();
     let facts = [
         ("Machine", if hw.is_vm() { format!("virtual machine ({})", hw.virt) } else { "real hardware".into() }),
         ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} — needs nvidia-580xx-dkms (AUR)") } else { n }).unwrap_or_else(|| "none".into())),
@@ -1732,6 +1844,27 @@ fn strip_ansi(s: &str) -> String {
 
 // ---------------------------------------------------------------- wallpaper helpers
 
+/// Open the picture chooser: the last list shows at once while the folders are scanned again.
+fn open_browser(app: &mut App) {
+    app.browser = Some(app.pics.clone().unwrap_or_default());
+    app.browser_scroll = 0;
+    if app.browser_loading {
+        return;
+    }
+    app.browser_loading = true;
+    app.queue.push(|| {
+        let found = find_images();
+        Box::new(move |app: &mut App| {
+            app.browser_loading = false;
+            if let Some(b) = app.browser.as_mut() {
+                *b = found.clone();
+                app.browser_scroll = app.browser_scroll.min(found.len().saturating_sub(1));
+            }
+            app.pics = Some(found);
+        })
+    });
+}
+
 fn find_images() -> Vec<PathBuf> {
     let home = dusk_core::config::home();
     let mut out = vec![];
@@ -1770,7 +1903,7 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     let (r, g, b) = p.crust.f();
     cr.set_source_rgba(r, g, b, 0.7);
     let _ = cr.paint();
-    let pr = R::new(SIDEBAR + 30.0, 30.0, fw - SIDEBAR - 60.0, fh - 60.0);
+    let pr = R::new(app.side + 30.0, 30.0, fw - app.side - 60.0, fh - 60.0);
     ui.rect(pr, 12.0, p.surface0);
     ui.rect(R::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, pr.h - 2.0), 11.0, p.base);
     ui.text(&ui.f.bold, "Choose a wallpaper", pr.x + 18.0, pr.y + 24.0, p.text);
@@ -1787,7 +1920,14 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         app.browser_scroll = (app.browser_scroll as i32 + ui.inp.wheel * 3).clamp(0, files.len().saturating_sub(rows) as i32) as usize;
         ui.inp.wheel = 0;
     }
-    if files.is_empty() {
+    if app.browser_loading {
+        let tx = pr.x + pr.w - 110.0;
+        ui.spinner(tx - 14.0, pr.y + 26.0, 6.0);
+        ui.text_right(&ui.f.small, "looking…", tx - 26.0, pr.y + 26.0, p.overlay1);
+        if files.is_empty() {
+            ui.text(&ui.f.body, "Looking for pictures…", list.x + 10.0, list.y + 20.0, p.overlay1);
+        }
+    } else if files.is_empty() {
         ui.text(&ui.f.body, "No pictures or videos found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
     }
     // j / k past the edge scroll the list
@@ -1830,36 +1970,6 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     for f in files.iter().skip(app.browser_scroll + rows) {
         ui.virtual_focus(file_id(f));
     }
-}
-
-fn thumbnail(path: &std::path::Path, w: u32, h: u32, p: &Palette) -> Option<cairo::ImageSurface> {
-    if !path.is_file() {
-        return None;
-    }
-    let img = image::open(path).ok()?.to_rgba8();
-    // cover-crop to w×h
-    let s = (w as f64 / img.width() as f64).max(h as f64 / img.height() as f64);
-    let (nw, nh) = (((img.width() as f64) * s).ceil() as u32, ((img.height() as f64) * s).ceil() as u32);
-    let scaled = image::imageops::resize(&img, nw.max(1), nh.max(1), image::imageops::FilterType::Triangle);
-    let (ox, oy) = ((nw.saturating_sub(w)) / 2, (nh.saturating_sub(h)) / 2);
-    let crop = image::imageops::crop_imm(&scaled, ox, oy, w.min(nw), h.min(nh)).to_image();
-    let mut surf = cairo::ImageSurface::create(cairo::Format::Rgb24, crop.width() as i32, crop.height() as i32).ok()?;
-    let stride = surf.stride() as usize;
-    {
-        let mut d = surf.data().ok()?;
-        for (y, row) in crop.rows().enumerate() {
-            for (x, px) in row.enumerate() {
-                let a = px[3] as u32;
-                let bl = |c: u8, b: u8| ((c as u32 * a + b as u32 * (255 - a)) / 255) as u8;
-                let o = y * stride + x * 4;
-                d[o] = bl(px[2], p.base.2);
-                d[o + 1] = bl(px[1], p.base.1);
-                d[o + 2] = bl(px[0], p.base.0);
-                d[o + 3] = 255;
-            }
-        }
-    }
-    Some(surf)
 }
 
 fn installed_nerd_fonts() -> Vec<String> {

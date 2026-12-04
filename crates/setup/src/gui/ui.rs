@@ -144,17 +144,34 @@ pub struct Ui<'a> {
     pub index: Option<Vec<IndexRow>>,
     /// Draw another frame (something scrolled to show the focus).
     pub again: bool,
+    /// The current row's label and description, drawn once its control has been placed so
+    /// the text can stop short of it (see `row_text` / `flush_row`).
+    pending: Option<RowText>,
+}
+
+struct RowText {
+    label: String,
+    desc: String,
+    x: f64,
+    cy: f64,
+    right: f64,
+    /// Row's vertical span: controls inside it push `ctrl_x` left.
+    top: f64,
+    bottom: f64,
+    /// Left edge of the leftmost control in the row.
+    ctrl_x: f64,
 }
 
 impl<'a> Ui<'a> {
     pub fn new(cr: &'a cairo::Context, p: &'a Palette, f: &'a Fonts, inp: &'a mut Input, st: &'a mut Persist) -> Ui<'a> {
-        Ui { cr, p, f, inp, st, changed: false, hovered: None, order: vec![], row_r: None, kbd_r: None, index: None, again: false }
+        Ui { cr, p, f, inp, st, changed: false, hovered: None, order: vec![], row_r: None, kbd_r: None, index: None, again: false, pending: None }
     }
 
     /// Register a keyboard-focusable control drawn at `r`. Draws the focus highlight (the whole
     /// row, when the control sits in one) and returns the key action meant for it, if any.
     pub fn focusable(&mut self, k: Id, r: R) -> Option<Act> {
         self.order.push(k);
+        self.claim(r.x, r.y + r.h / 2.0);
         if let Some(ix) = self.index.as_mut() {
             let cy = r.y + r.h / 2.0;
             if let Some(last) = ix.last_mut() {
@@ -226,11 +243,55 @@ impl<'a> Ui<'a> {
     pub fn text(&self, f: &Font, s: &str, x: f64, cy: f64, c: Rgb) -> f64 {
         f.draw(self.cr, s, x, cy, c)
     }
-    pub fn text_right(&self, f: &Font, s: &str, right: f64, cy: f64, c: Rgb) -> f64 {
+    pub fn text_right(&mut self, f: &Font, s: &str, right: f64, cy: f64, c: Rgb) -> f64 {
         let (w, _) = f.measure(self.cr, s);
+        self.claim(right - w, cy);
         f.draw(self.cr, s, right - w, cy, c);
         w
     }
+    /// Start a row's text: `label` (+ `desc` under it) from `x`, centred on `cy`. It's drawn by
+    /// `flush_row`, clipped to end before the row's controls.
+    pub fn row_text(&mut self, label: &str, desc: &str, x: f64, cy: f64, right: f64, (top, bottom): (f64, f64)) {
+        self.flush_row();
+        self.pending = Some(RowText { label: label.into(), desc: desc.into(), x, cy, right, top, bottom, ctrl_x: right });
+    }
+
+    /// Something drawn at `x` (vertical centre `cy`) inside the pending row: its text stops before it.
+    fn claim(&mut self, x: f64, cy: f64) {
+        if let Some(p) = self.pending.as_mut() {
+            if cy >= p.top && cy <= p.bottom && x > p.x {
+                p.ctrl_x = p.ctrl_x.min(x);
+            }
+        }
+    }
+
+    /// Draw the pending row's text. Called by the next row and at the end of every page.
+    pub fn flush_row(&mut self) {
+        let Some(t) = self.pending.take() else { return };
+        let room = (t.ctrl_x.min(t.right) - 16.0 - t.x).max(40.0);
+        if t.desc.is_empty() {
+            self.f.body.draw_clipped(self.cr, &t.label, t.x, t.cy, room, self.p.text);
+        } else {
+            self.f.body.draw_clipped(self.cr, &t.label, t.x, t.cy - 8.0, room, self.p.text);
+            self.f.small.draw_clipped(self.cr, &t.desc, t.x, t.cy + 9.0, room, self.p.overlay1);
+        }
+    }
+
+    /// A small turning arc: something is loading. (Frames keep coming while the work queue is busy.)
+    pub fn spinner(&self, cx: f64, cy: f64, r: f64) {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let a = (ms % 1000) as f64 / 1000.0 * std::f64::consts::TAU;
+        self.cr.set_line_width((r / 3.5).max(1.5));
+        x::set(self.cr, self.p.surface1);
+        self.cr.new_sub_path();
+        self.cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+        let _ = self.cr.stroke();
+        x::set(self.cr, self.p.accent);
+        self.cr.new_sub_path();
+        self.cr.arc(cx, cy, r, a, a + std::f64::consts::PI * 0.6);
+        let _ = self.cr.stroke();
+    }
+
     pub fn measure(&self, f: &Font, s: &str) -> f64 {
         f.measure(self.cr, s).0
     }
