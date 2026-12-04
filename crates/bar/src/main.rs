@@ -229,6 +229,7 @@ fn run() -> Res<()> {
         composited: argb.is_some() && xc.compositor_running(),
         spans: vec![],
         hover: None,
+        hover_hit: None,
     };
     bar.draw(&st)?;
     loop {
@@ -614,6 +615,8 @@ struct Bar {
     spans: Vec<(f64, f64)>,
     /// The module under the pointer.
     hover: Option<(f64, f64)>,
+    /// The click area under the pointer (for modules with several buttons, like media).
+    hover_hit: Option<(f64, f64)>,
 }
 
 /// What a module looks like.
@@ -1026,6 +1029,11 @@ impl Bar {
                 let btns = [(icons::PREV, "previous"), (if m.playing { icons::PAUSE } else { icons::PLAY }, "play-pause"), (icons::NEXT, "next")];
                 for (i, (g, cmd)) in btns.iter().enumerate() {
                     let bx = x + 8.0 + i as f64 * bw;
+                    // the button under the pointer lights up
+                    let on = self.hover_hit.is_some_and(|(a, _)| (a - bx).abs() < 0.5);
+                    if on {
+                        fill_rounded(cr, bx, pad + 3.0, bw, ph - 6.0, r - 2.0, p.surface2);
+                    }
                     let gw = self.icon.measure(cr, g).0;
                     self.icon.draw(cr, g, bx + (bw - gw) / 2.0, cy, p.text);
                     hits.push(Hit { x0: bx, x1: bx + bw, action: Action::Media(cmd) });
@@ -1124,7 +1132,8 @@ impl Bar {
     /// The pointer moved to `x` (None = left the bar). True if another module is now under it.
     fn set_hover(&mut self, x: Option<f64>) -> bool {
         let now = x.and_then(|x| self.spans.iter().copied().find(|(a, b)| x >= *a && x <= *b));
-        replace(&mut self.hover, now)
+        let hit = x.and_then(|x| self.hits.iter().find(|h| x >= h.x0 && x <= h.x1).map(|h| (h.x0, h.x1)));
+        replace(&mut self.hover, now) | replace(&mut self.hover_hit, hit)
     }
 
     /// Returns true if the bar needs a repaint right away.

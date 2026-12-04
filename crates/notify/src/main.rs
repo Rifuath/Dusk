@@ -228,6 +228,8 @@ struct Popup {
     left: Option<Duration>,
     deadline: Option<Instant>,
     hovered: bool,
+    /// The pointer, while it's over the popup (its buttons light up under it).
+    mouse: Option<(f64, f64)>,
     pic: Option<cairo::ImageSurface>,
 }
 
@@ -392,6 +394,7 @@ fn run() -> Res<()> {
             Some(Cmd::X(Event::LeaveNotify(e))) => {
                 if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
                     p.hovered = false;
+                    p.mouse = None;
                     if let (Some(l), Some(t)) = (p.left, p.total) {
                         // give at least a couple of seconds after you move away
                         let l = l.max(Duration::from_secs(2)).min(t);
@@ -399,6 +402,17 @@ fn run() -> Res<()> {
                         p.deadline = Some(Instant::now() + l);
                     }
                     draw(&xc, p, &pal, &f)?;
+                }
+            }
+            Some(Cmd::X(Event::MotionNotify(e))) => {
+                if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
+                    let m = (e.event_x as f64, e.event_y as f64);
+                    // repaint only when the pointer moves onto another button (or off one)
+                    let before = button_at(p.win, p.mouse);
+                    p.mouse = Some(m);
+                    if button_at(p.win, p.mouse) != before {
+                        draw(&xc, p, &pal, &f)?;
+                    }
                 }
             }
             Some(Cmd::X(Event::ButtonPress(e))) => {
@@ -496,7 +510,7 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         &CreateWindowAux::new()
             .override_redirect(1)
             .background_pixel(0)
-            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW),
+            .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW | EventMask::POINTER_MOTION),
     )?;
     xc.set_title(win, "dusk notification", "dusk-notify")?;
     let _ = xc.round_corners(win, W, h, 12);
@@ -512,6 +526,7 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         left: total,
         deadline: total.map(|t| Instant::now() + t),
         hovered: false,
+        mouse: None,
         pic,
     };
     if id == MEDIA_ID {
@@ -663,13 +678,14 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
         x::set(&cr, pal.surface0);
         cr.rectangle(0.0, 0.0, ICON_COL, h);
         cr.fill()?;
-        // close strip
-        x::set(&cr, accent);
+        // close strip: quiet; lights up under the pointer
+        let close_hot = hot(p.mouse, (w - STRIP, 0.0, STRIP, h));
+        x::set(&cr, if close_hot { accent } else if p.hovered { pal.surface1 } else { pal.surface0 });
         cr.rectangle(w - STRIP, 0.0, STRIP, h);
         cr.fill()?;
         cr.restore()?;
         let (cw, _) = f.glyph.measure(&cr, "\u{f0156}");
-        f.glyph.draw(&cr, "\u{f0156}", w - STRIP / 2.0 - cw / 2.0, h / 2.0, pal.base);
+        f.glyph.draw(&cr, "\u{f0156}", w - STRIP / 2.0 - cw / 2.0, h / 2.0, if close_hot { pal.base } else if p.hovered { pal.text } else { pal.overlay1 });
         buttons.push((w - STRIP, 0.0, STRIP, h, Btn::Close));
 
         let tx = ICON_COL + 12.0;
@@ -714,8 +730,9 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
                 for (key, label) in n.actions.iter().filter(|(k, _)| k != "default").take(3) {
                     let (lw, _) = f.small.measure(&cr, label);
                     let bw = lw + 22.0;
-                    fill_rounded(&cr, bx, y, bw, 24.0, 7.0, pal.surface1);
-                    f.small.draw(&cr, label, bx + 11.0, y + 12.0, pal.text);
+                    let on = hot(p.mouse, (bx, y, bw, 24.0));
+                    fill_rounded(&cr, bx, y, bw, 24.0, 7.0, if on { accent } else { pal.surface1 });
+                    f.small.draw(&cr, label, bx + 11.0, y + 12.0, if on { pal.base } else { pal.text });
                     buttons.push((bx, y, bw, 24.0, Btn::Action(key.clone())));
                     bx += bw + 6.0;
                 }
@@ -757,8 +774,16 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
                 let (bw, bh, by) = (36.0, 24.0, h - 34.0);
                 for (i, (g, cmd)) in btns.iter().enumerate() {
                     let bx = tx + i as f64 * (bw + 6.0);
+                    // play/pause stands out; any button under the pointer lights up
                     let mid = i == 1;
-                    fill_rounded(&cr, bx, by, bw, bh, 7.0, if mid { accent } else { pal.surface1 });
+                    let on = hot(p.mouse, (bx, by, bw, bh));
+                    let bg = match (on, mid) {
+                        (true, true) => accent.mix(pal.text, 0.25),
+                        (true, false) => pal.surface2,
+                        (false, true) => accent,
+                        (false, false) => pal.surface1,
+                    };
+                    fill_rounded(&cr, bx, by, bw, bh, 7.0, bg);
                     let (gw, _) = f.glyph.measure(&cr, g);
                     f.glyph.draw(&cr, g, bx + (bw - gw) / 2.0, by + bh / 2.0, if mid { pal.base } else { pal.text });
                     buttons.push((bx, by, bw, bh, Btn::Player(cmd)));
@@ -779,6 +804,16 @@ fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
     xc.put_surface(p.win, p.gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
+}
+
+/// Is the pointer `m` inside (x, y, w, h)?
+fn hot(m: Option<(f64, f64)>, (x, y, w, h): (f64, f64, f64, f64)) -> bool {
+    m.is_some_and(|(mx, my)| mx >= x && mx < x + w && my >= y && my < y + h)
+}
+
+/// Which of the popup's buttons is under the pointer (its index), if any.
+fn button_at(win: Window, m: Option<(f64, f64)>) -> Option<usize> {
+    BUTTONS.with(|b| b.borrow().get(&win).and_then(|v| v.iter().position(|(x, y, w, h, _)| hot(m, (*x, *y, *w, *h)))))
 }
 
 thread_local! {
