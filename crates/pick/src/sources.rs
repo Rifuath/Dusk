@@ -12,7 +12,6 @@ pub enum Kind {
     Wifi,
     Bluetooth,
     Audio,
-    Power,
 }
 
 #[derive(Clone, Debug)]
@@ -50,10 +49,6 @@ pub mod ic {
     pub const SPEAKER: &str = "\u{f04c3}";
     pub const HEADPHONES: &str = "\u{f02cb}";
     pub const MIC: &str = "\u{f036c}";
-    pub const SLEEP: &str = "\u{f04b2}";
-    pub const LOGOUT: &str = "\u{f0343}";
-    pub const REBOOT: &str = "\u{f0709}";
-    pub const POWER: &str = "\u{f0425}";
     pub const WIFI: [&str; 4] = ["\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
 }
 
@@ -75,7 +70,6 @@ pub fn spec(k: Kind) -> Spec {
         Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, compact: false, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
         Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, compact: false, filterable: false, rows: 7, width: 300, placeholder: "" },
         Kind::Audio => Spec { title: "Audio", row: 26.0, compact: false, filterable: false, rows: 8, width: 330, placeholder: "" },
-        Kind::Power => Spec { title: "Power", row: 26.0, compact: false, filterable: false, rows: 5, width: 220, placeholder: "" },
     }
 }
 
@@ -86,7 +80,6 @@ pub fn load(k: Kind, p: &Palette) -> Vec<Item> {
         Kind::Wifi => wifi(p),
         Kind::Bluetooth => bluetooth(p),
         Kind::Audio => audio(p),
-        Kind::Power => power(p),
     }
 }
 
@@ -181,10 +174,6 @@ pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
             let which = if it.extra == "source" { "set-default-source" } else { "set-default-sink" };
             run_ok("pactl", &[which, &it.id]);
             Outcome::Reload
-        }
-        Kind::Power => {
-            sys::spawn(&it.id);
-            Outcome::Close
         }
     }
 }
@@ -372,24 +361,6 @@ fn audio(p: &Palette) -> Vec<Item> {
 }
 
 // ---------------------------------------------------------------- power
-
-fn power(p: &Palette) -> Vec<Item> {
-    // Locking goes through logind → xss-lock → your configured locker (dusk-lock or i3lock),
-    // so suspend locks too, without racing.
-    let mk = |icon, c, label: &str, id: &str, confirm: bool| Item {
-        id: id.to_string(),
-        extra: if confirm { "confirm".into() } else { String::new() },
-        image: String::new(),
-        ..Item::new(icon, c, label)
-    };
-    vec![
-        mk(ic::LOCK, p.lavender, "Lock", "loginctl lock-session", false),
-        mk(ic::SLEEP, p.blue, "Suspend", "systemctl suspend", false),
-        mk(ic::LOGOUT, p.yellow, "Log out", "i3-msg exit", true),
-        mk(ic::REBOOT, p.peach, "Reboot", "systemctl reboot", true),
-        mk(ic::POWER, p.red, "Shut down", "systemctl poweroff", true),
-    ]
-}
 
 // ---------------------------------------------------------------- apps
 

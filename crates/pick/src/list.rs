@@ -1,4 +1,4 @@
-//! Generic list popup used by apps / wifi / bluetooth / audio / power.
+//! Generic list popup used by apps / wifi / bluetooth / audio.
 //!
 //! The app launcher has its own look and vim-style keys (`key_launcher`, `draw_launcher`):
 //! it opens in normal mode (j k move, ⏎ open, n open on the NVIDIA card, / search, q quit);
@@ -767,7 +767,6 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                 Kind::Audio => "Enter: set default   ←/→: volume",
                 Kind::Wifi | Kind::Bluetooth if ui.spec.filterable => "Enter: connect",
                 Kind::Bluetooth => "Enter: connect   Space: on/off",
-                Kind::Power => "Enter: choose   Esc: close",
                 _ => "",
             };
             if !hint.is_empty() {

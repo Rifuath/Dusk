@@ -252,7 +252,7 @@ user pill and a password pill.
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |
-| `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
+| `mod+Escape` / `mod+Shift+e` | power menu: Lock, Suspend, Log out, Restart, Shut down (`h` / `l` or `1`–`5`; log out, restart and shut down ask first, so press twice) |
 | `mod+Shift+x` | lock the screen |
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
 | `mod+Shift+s` / `Shift+Print` | screenshot of an area right away (Esc cancels, a click takes that monitor) |

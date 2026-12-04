@@ -20,6 +20,7 @@ mod keys;
 mod list;
 mod notes;
 mod panels;
+mod power;
 mod hotspot;
 mod qr;
 mod quick;
@@ -90,7 +91,7 @@ fn run(args: Args) -> Res<()> {
         "color" | "colour" | "picker" | "eyedropper" => color::run(xc, &cfg),
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
-        "power" => list::run(xc, &cfg, &args, sources::Kind::Power),
+        "power" => power::run(xc, &cfg, &args),
         "emoji" => emoji::run(xc, &cfg),
         "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),
