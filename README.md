@@ -21,7 +21,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
+| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
 | `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
@@ -286,6 +286,12 @@ power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). 
 screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
 
+Plug in a USB stick or SD card and its icon appears on the bar (before the status modules),
+with a notification when it's plugged in, mounted and unmounted. Click it to open it in the
+file manager, mounting it first if needed; right-click ejects it, so it's safe to unplug.
+Mounting and ejecting from the bar use `udisks2` (installed by `dusk install`). The `drives`
+module is added on its own; list it in a section to put it somewhere else.
+
 The bar has two styles. Switch between them in Settings → Top bar, or with `style` under `[bar]`:
 
 - **Calm** (the default) draws the same modules more quietly:
@@ -298,9 +304,11 @@ The bar has two styles. Switch between them in Settings → Top bar, or with `st
   - The screenshot, eyedropper and settings buttons are plain icons that light up under the
     pointer. Power is the one coloured button.
   - The clock shows the date and the time, with no icon.
-  - CPU and RAM appear only when busy (above 70 % / 80 %), and disk only when nearly full (90 %),
-    in orange or red.
-- **Colourful** gives every module its own two-tone pill and colour.
+  - CPU, RAM and disk free share one **system pill**, quiet until they're high: orange above
+    70 % CPU / 80 % RAM / 90 % disk, red near the top.
+- **Colourful** gives every module its own colour: pills with an icon cell tinted in that
+  colour, buttons as soft tints of theirs, a launcher icon per colour. Everything lights up
+  under the pointer, workspaces and window icons one by one.
 
 ## Config
 

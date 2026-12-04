@@ -53,6 +53,7 @@ pub const NEXT: &str = "\u{f04ad}";
 pub const PLAY: &str = "\u{f040a}";
 pub const PAUSE: &str = "\u{f03e4}";
 pub const RESIZE: &str = "\u{f0a4a}";
+pub const USB: &str = "\u{f129e}"; // usb-flash-drive
 
 /// Icon + colour for a window class in the taskbar.
 pub fn app(class: &str, p: &dusk_core::Palette) -> (&'static str, dusk_core::Rgb) {

@@ -17,6 +17,7 @@
 //! the clock wakes once a minute; cpu/mem/disk every `sys_interval` s, the rest every
 //! `slow_interval` s. Nothing is redrawn unless a value changed.
 
+mod drives;
 mod icons;
 
 use chrono::Local;
@@ -45,6 +46,8 @@ enum Msg {
     Media(Option<Media>),
     /// The compositor started or stopped (only watched when the bar is see-through).
     Compositor(bool),
+    /// Removable drives plugged in (and where they're mounted).
+    Drives(Vec<drives::Drive>),
     XGone,
 }
 
@@ -66,6 +69,8 @@ enum Action {
     /// The calm style's status pill: quick settings; scroll changes the volume.
     Status,
     Media(&'static str),
+    /// A removable drive ("sdb"): click opens (mounting first), right-click ejects.
+    Drive(String),
 }
 
 struct Hit {
@@ -92,6 +97,7 @@ struct State {
     vol: Option<(u8, bool)>,
     media: Option<Media>,
     caffeine: bool,
+    drives: Vec<drives::Drive>,
 }
 
 fn main() {
@@ -205,6 +211,8 @@ fn run() -> Res<()> {
     if argb.is_some() {
         spawn_compositor_watch(xc.clone(), tx.clone());
     }
+    // the main bar says when a drive comes and goes; the others only show it
+    spawn_drives(tx.clone(), child_of.is_none());
 
     let (fam, size) = cfg.font_parts();
     let mut st = State { caffeine: sys::caffeine_file().exists(), ..Default::default() };
@@ -291,6 +299,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Volume(v) => replace(&mut st.vol, v),
         Msg::Media(m) => replace(&mut st.media, m),
         Msg::Compositor(on) => replace(&mut bar.composited, on),
+        Msg::Drives(d) => replace(&mut st.drives, d),
     })
 }
 
@@ -530,6 +539,33 @@ fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64) {
     });
 }
 
+/// Watch removable drives (a few small sysfs reads every 2 s). `notify`: send a notification
+/// when one is plugged in, mounted or unmounted.
+fn spawn_drives(tx: Sender<Msg>, notify: bool) {
+    std::thread::spawn(move || {
+        let mut last = drives::scan();
+        if tx.send(Msg::Drives(last.clone())).is_err() {
+            return;
+        }
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let now = drives::scan();
+            if now == last {
+                continue;
+            }
+            if notify {
+                for (title, body) in drives::changes(&last, &now) {
+                    let _ = std::process::Command::new("notify-send").args(["-a", "Drives", "-i", "drive-removable-media", &title, &body]).spawn();
+                }
+            }
+            last = now;
+            if tx.send(Msg::Drives(last.clone())).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
     std::thread::spawn(move || {
         let _ = tx.send(Msg::Volume(sys::volume()));
@@ -625,8 +661,6 @@ enum Look {
     Pill { icon: String, color: Rgb, text: String },
     /// Square button: glyph `fg` on `bg`.
     Button { icon: String, bg: Rgb, fg: Rgb },
-    /// Glyphs straight on the bar.
-    Plain(Vec<(String, Rgb, Action)>),
     /// Full-height block at the bar's edge (calm: a rounded pill).
     Logo,
     /// A plain glyph (calm utility buttons); a soft background under the pointer. `on`: a
@@ -646,6 +680,8 @@ const GAP: f64 = 8.0;
 const STATUS_GAP: f64 = 12.0;
 /// Calm style: these fold into the status pill.
 const STATUS_PARTS: [&str; 6] = ["volume", "brightness", "battery", "bluetooth", "wifi", "quick"];
+/// Calm style: these fold into one system pill.
+const SYS_PARTS: [&str; 3] = ["cpu", "mem", "disk"];
 
 /// Battery icon colour: red when low, yellow when getting low, green while charging; else
 /// quiet (calm) or teal.
@@ -686,15 +722,29 @@ impl Bar {
     /// battery, Bluetooth, Wi-Fi and quick settings into one `status` pill, at the first of
     /// them (`placed`: it's already in an earlier section).
     fn modules(&self, names: &[String], placed: &mut bool) -> Vec<String> {
+        // drives show up even in a config from before they existed: before the status
+        // modules (or the clock) on the right
+        let mut names = names.to_vec();
+        let all = || self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right);
+        if !all().any(|n| n == "drives") && names == self.cfg.bar.right {
+            let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock").unwrap_or(names.len());
+            names.insert(at, "drives".into());
+        }
         if !self.calm() {
-            return names.to_vec();
+            return names;
         }
         let mut out = vec![];
-        for n in names {
+        let mut sys_placed = false;
+        for n in &names {
             if STATUS_PARTS.contains(&n.as_str()) || n == "status" {
                 if !*placed {
                     out.push("status".to_string());
                     *placed = true;
+                }
+            } else if SYS_PARTS.contains(&n.as_str()) {
+                if !sys_placed {
+                    out.push("sys".to_string());
+                    sys_placed = true;
                 }
             } else {
                 out.push(n.clone());
@@ -706,10 +756,34 @@ impl Bar {
     /// A module's looks: one, except calm launchers, which are separate icons (each with its own
     /// hover, quiet like the utility buttons next to them).
     fn looks(&self, name: &str, st: &State) -> Vec<(Look, Option<Action>)> {
-        if name == "launchers" && self.calm() {
-            return self.cfg.bar.launchers.iter().map(|[ic, cmd]| (Look::Icon { icon: ic.clone(), fg: self.pal.overlay1, on: false }, Some(Action::Run(cmd.clone())))).collect();
+        let p = &self.pal;
+        match name {
+            "launchers" => {
+                // calm: all one quiet colour; colourful: a colour each
+                let rainbow = [p.pink, p.peach, p.yellow, p.green, p.sky, p.mauve];
+                self.cfg
+                    .bar
+                    .launchers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, [ic, cmd])| (Look::Icon { icon: ic.clone(), fg: if self.calm() { p.overlay1 } else { rainbow[i % rainbow.len()] }, on: false }, Some(Action::Run(cmd.clone()))))
+                    .collect()
+            }
+            "drives" => st
+                .drives
+                .iter()
+                .map(|d| {
+                    let mounted = d.mount().is_some();
+                    let c = match (mounted, self.calm()) {
+                        (false, _) => p.overlay1,
+                        (true, true) => p.subtext0,
+                        (true, false) => p.teal,
+                    };
+                    (Look::Pill { icon: icons::USB.into(), color: c, text: truncate(&d.label(), 14) }, Some(Action::Drive(d.dev.clone())))
+                })
+                .collect(),
+            _ => self.look(name, st).into_iter().collect(),
         }
-        self.look(name, st).into_iter().collect()
     }
 
     fn look(&self, name: &str, st: &State) -> Option<(Look, Option<Action>)> {
@@ -722,21 +796,6 @@ impl Bar {
         let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: p.overlay1, on: false } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
         Some(match name {
             "logo" => (Look::Logo, Some(Action::Picker("apps"))),
-            "launchers" if calm => return None, // see `looks`
-            "launchers" => {
-                let items = self
-                    .cfg
-                    .bar
-                    .launchers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, [ic, cmd])| (ic.clone(), if calm { p.subtext1 } else if i == 0 { p.pink } else { p.text }, Action::Run(cmd.clone())))
-                    .collect::<Vec<_>>();
-                if items.is_empty() {
-                    return None;
-                }
-                (Look::Plain(items), None)
-            }
             "caffeine" => {
                 // off is the normal state: keep it quiet; on is a clear green cup
                 let l = match (st.caffeine, calm) {
@@ -769,29 +828,21 @@ impl Bar {
                 }
                 (pill(icons::RESIZE, p.peach, st.mode.clone()), None)
             }
-            // calm: only when they need a look (busy, nearly full), in warning colours
+            // (calm draws these as one "sys" pill instead)
             "cpu" => {
-                if calm && st.cpu < 70 {
-                    return None;
-                }
                 let warn = calm.then(|| if st.cpu >= 90 { p.red } else { p.peach });
                 (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Run(self.monitor_cmd())))
             }
             "mem" => {
-                if calm && st.mem_pct < 80 {
-                    return None;
-                }
                 let warn = calm.then(|| if st.mem_pct >= 90 { p.red } else { p.peach });
                 (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Run(self.monitor_cmd())))
             }
             "disk" => {
-                if calm && st.disk_pct < 90 {
-                    return None;
-                }
                 let warn = calm.then(|| if st.disk_pct >= 95 { p.red } else { p.peach });
                 let text = if calm { format!("{} free", st.disk) } else { st.disk.clone() };
                 (pill(icons::DISK, tint(p.peach, warn), text), Some(Action::Run("thunar".into())))
             }
+            "sys" => (Look::Status(self.sys_items(st)), None),
             "theme" => (button(icons::PALETTE, p.mauve), Some(Action::Run("dusk".into()))),
             "status" => (Look::Status(self.status_items(st)), Some(Action::Status)),
             "volume" => {
@@ -836,6 +887,25 @@ impl Bar {
             "power" => (Look::Button { icon: icons::POWER.into(), bg: p.pink, fg: p.base }, Some(Action::Picker("power"))),
             _ => return None,
         })
+    }
+
+    /// The calm system pill: CPU, memory used and disk free, quiet unless they're high.
+    fn sys_items(&self, st: &State) -> Vec<(String, Rgb, String, Action)> {
+        let p = &self.pal;
+        let warn = |v: u8, hi: u8, top: u8| if v >= top { p.red } else if v >= hi { p.peach } else { p.subtext0 };
+        let names = |n: &str| self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).any(|x| x == n);
+        let mon = Action::Run(self.monitor_cmd());
+        let mut v = vec![];
+        if names("cpu") {
+            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90), format!("{}%", st.cpu), mon.clone()));
+        }
+        if names("mem") {
+            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90), st.mem.clone(), mon.clone()));
+        }
+        if names("disk") {
+            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95), st.disk.clone(), Action::Run("thunar".into())));
+        }
+        v
     }
 
     /// The calm status pill: Wi-Fi, Bluetooth (when on), volume, battery with its percent.
@@ -885,9 +955,7 @@ impl Bar {
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
             Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
-            Look::Logo if self.calm() => ph + 14.0,
-            Look::Plain(items) => items.iter().map(|(ic, _, _)| self.icon.measure(cr, ic).0).sum::<f64>() + 18.0 * (items.len() as f64 - 1.0) + 8.0,
-            Look::Logo => self.h as f64 + 8.0,
+            Look::Logo => ph + 14.0,
             Look::Workspaces => {
                 let cells: f64 = st.ws.iter().map(|w| self.ws_cell(cr, &w.name)).sum();
                 cells + 4.0 * (st.ws.len() as f64 - 1.0) + 8.0
@@ -921,11 +989,18 @@ impl Bar {
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
             }
-            Look::Icon { icon, fg, on } => {
+            Look::Icon { icon, fg, on } if calm => {
                 if hot || *on {
                     fill_rounded(cr, x, pad, w, ph, r, if hot && *on { p.surface1 } else { p.surface0 });
                 }
                 self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, if *on { *fg } else if hot { p.text } else { *fg });
+            }
+            // colourful: the glyph keeps its colour; a tint of it under the pointer
+            Look::Icon { icon, fg, .. } => {
+                if hot {
+                    fill_rounded(cr, x, pad, w, ph, r, fg.mix(p.base, 0.78));
+                }
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *fg);
             }
             Look::Status(items) => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
@@ -950,34 +1025,35 @@ impl Bar {
                 let gw = self.logo.measure(cr, &self.cfg.bar.logo).0;
                 self.logo.draw(cr, &self.cfg.bar.logo, x + (w - gw) / 2.0, cy, p.accent);
             }
+            // colourful pill: an icon cell tinted with the module's colour, then the value;
+            // both brighten under the pointer
             Look::Pill { icon, color, text } => {
                 let icw = ph + 4.0;
-                fill_rounded(cr, x, pad, w, ph, r, p.surface0);
-                fill_rounded(cr, x, pad, icw, ph, r, p.surface1);
-                x::set(cr, p.surface1);
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let tint = color.mix(p.base, if hot { 0.62 } else { 0.76 });
+                fill_rounded(cr, x, pad, icw, ph, r, tint);
+                x::set(cr, tint);
                 cr.rectangle(x + icw - r, pad, r, ph);
                 let _ = cr.fill();
                 self.icon.draw_centered(cr, icon, x + icw / 2.0, pad + ph / 2.0, *color);
                 self.font.draw(cr, text, x + icw + 10.0, cy, p.text);
             }
+            // colourful buttons: a soft tint of their colour with the glyph in it; a switched-on
+            // toggle (keep awake) stays solid, a switched-off one stays grey
+            Look::Button { icon, bg, fg } if !calm && *fg == p.base && *bg != p.green => {
+                fill_rounded(cr, x, pad, w, ph, r, bg.mix(p.base, if hot { 0.6 } else { 0.76 }));
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *bg);
+            }
+            Look::Button { icon, bg, fg } if !calm && *fg != p.base => {
+                fill_rounded(cr, x, pad, w, ph, r, if hot { p.surface1 } else { *bg });
+                self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *fg);
+            }
             Look::Button { icon, bg, fg } => {
                 fill_rounded(cr, x, pad, w, ph, r, if hot { bg.mix(p.text, 0.12) } else { *bg });
                 self.icon.draw_centered(cr, icon, x + w / 2.0, pad + ph / 2.0, *fg);
             }
-            Look::Plain(items) => {
-                let mut cx = x + 4.0;
-                for (ic, c, a) in items {
-                    let gw = self.icon.measure(cr, ic).0;
-                    self.icon.draw(cr, ic, cx, cy, *c);
-                    hits.push(Hit { x0: cx - 8.0, x1: cx + gw + 8.0, action: a.clone() });
-                    cx += gw + 18.0;
-                }
-                return;
-            }
             Look::Logo => {
-                x::set(cr, p.surface0);
-                cr.rectangle(x, 0.0, w, self.h as f64);
-                let _ = cr.fill();
+                fill_rounded(cr, x, pad, w, ph, r, p.mauve.mix(p.base, if hot { 0.62 } else { 0.76 }));
                 let gw = self.logo.measure(cr, &self.cfg.bar.logo).0;
                 self.logo.draw(cr, &self.cfg.bar.logo, x + (w - gw) / 2.0, cy, p.mauve);
             }
@@ -991,6 +1067,8 @@ impl Bar {
                     } else if ws.focused {
                         (Some(p.accent), p.base)
                     } else if ws.visible {
+                        (Some(p.surface1), p.text)
+                    } else if self.hover_hit.is_some_and(|(a, _)| (a - cx).abs() < 0.5) {
                         (Some(p.surface1), p.text)
                     } else {
                         (None, p.overlay2)
@@ -1013,6 +1091,8 @@ impl Bar {
                     let (g, c) = icons::app(&wi.class, p);
                     if wi.focused || wi.urgent {
                         fill_rounded(cr, cx, pad + 3.0, ph, ph - 6.0, (r - 2.0).max(2.0), if wi.urgent { p.red } else { p.accent });
+                    } else if self.hover_hit.is_some_and(|(a, _)| (a - cx).abs() < 0.5) {
+                        fill_rounded(cr, cx, pad + 3.0, ph, ph - 6.0, (r - 2.0).max(2.0), p.surface1);
                     }
                     let gw = self.icon.measure(cr, g).0;
                     self.icon.draw(cr, g, cx + (ph - gw) / 2.0, cy, if wi.focused || wi.urgent { p.base } else { c });
@@ -1064,14 +1144,13 @@ impl Bar {
             cr.paint()?;
             cr.set_operator(cairo::Operator::Over);
             let w = self.w as f64;
-            let calm = self.calm();
             let mut placed = false;
             let (left, center, right) = (self.modules(&self.cfg.bar.left, &mut placed), self.modules(&self.cfg.bar.center, &mut placed), self.modules(&self.cfg.bar.right, &mut placed));
             let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().flat_map(|n| self.looks(n, st)).collect() };
             // calm: plain icons side by side form one tight group; everything else gets GAP
             let gap = |a: &Look, b: &Look| {
-                let plain = |l: &Look| matches!(l, Look::Icon { .. } | Look::Plain(_));
-                if calm && plain(a) && plain(b) {
+                let plain = |l: &Look| matches!(l, Look::Icon { .. });
+                if plain(a) && plain(b) {
                     2.0
                 } else {
                     GAP
@@ -1091,9 +1170,9 @@ impl Bar {
             };
             let mut spans = vec![];
 
-            // left: flush to the edge if it starts with the (colourful) logo block
+            // left
             let (left, _) = lay(collect(&left));
-            let mut x = if !calm && matches!(left.first(), Some((Look::Logo, ..))) { 0.0 } else { GAP };
+            let mut x = GAP;
             for (l, a, mw, g) in &left {
                 x += g;
                 self.paint(&cr, x, l, a.clone(), st, &mut hits);
@@ -1157,6 +1236,8 @@ impl Bar {
             (Action::Window(id), 2) => i3_cmd(&format!("[con_id={id}] kill")),
             (Action::Run(c), 1) => sys::spawn(c),
             (Action::Media(c), 1) => sys::spawn(&format!("playerctl {c}")),
+            (Action::Drive(dev), 1) => drive_open(st, dev),
+            (Action::Drive(dev), 3) => drive_eject(st, dev),
             (Action::Status, 1) => self.picker("quick", hit),
             (Action::Status | Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             (Action::Status, 4) => sys::spawn("dusk-osd volume up"),
@@ -1196,6 +1277,37 @@ impl Bar {
     }
 }
 
+
+/// Open a drive in the file manager, mounting it first (udisksctl) if it isn't.
+fn drive_open(st: &State, dev: &str) {
+    let Some(d) = st.drives.iter().find(|d| d.dev == dev) else { return };
+    if let Some(m) = d.mount() {
+        let _ = std::process::Command::new("xdg-open").arg(m).spawn();
+        return;
+    }
+    let part = d.parts.iter().find(|p| p.mount.is_none()).map(|p| p.name.clone()).unwrap_or_default();
+    let label = d.label().replace('\'', "");
+    // "Mounted /dev/sdb1 at /run/media/you/STICK" (older udisks add a full stop)
+    let script = format!(
+        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t mount {label}' 'Install udisks2 to mount drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
+         out=$(udisksctl mount --no-user-interaction -b /dev/{part} 2>&1) || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t mount {label}' \"$out\"; exit; }}; \
+         m=$(printf %s \"$out\" | sed -n 's/^Mounted .* at \\(.*\\)$/\\1/p' | sed 's/\\.$//'); [ -n \"$m\" ] && xdg-open \"$m\""
+    );
+    let _ = std::process::Command::new("sh").args(["-c", &script]).spawn();
+}
+
+/// Unmount every partition of a drive and power it off, so it's safe to unplug.
+fn drive_eject(st: &State, dev: &str) {
+    let Some(d) = st.drives.iter().find(|d| d.dev == dev) else { return };
+    let label = d.label().replace('\'', "");
+    let unmounts: String = d.parts.iter().filter(|p| p.mount.is_some()).map(|p| format!("udisksctl unmount --no-user-interaction -b /dev/{} >/tmp/dusk-eject.$$ 2>&1 || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t eject {label}' \"$(cat /tmp/dusk-eject.$$)\"; rm -f /tmp/dusk-eject.$$; exit; }}; ", p.name)).collect();
+    let script = format!(
+        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t eject {label}' 'Install udisks2 to eject drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
+         {unmounts}rm -f /tmp/dusk-eject.$$; udisksctl power-off --no-user-interaction -b /dev/{dev} >/dev/null 2>&1; \
+         notify-send -a Drives -i drive-removable-media '{label} ejected' 'Safe to unplug.'"
+    );
+    let _ = std::process::Command::new("sh").args(["-c", &script]).spawn();
+}
 
 fn i3_cmd(c: &str) {
     if let Ok(mut i) = I3::connect() {
