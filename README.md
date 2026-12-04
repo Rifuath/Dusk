@@ -471,6 +471,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.23.1 | Quick settings corners all match (and the focus ring follows them); calmer date popup; redesigned notifications and now-playing card |
 | 0.23.0 | USB drives on the bar (open, eject, notifications when plugged in / mounted / unmounted); calm bar shows CPU, RAM and disk as one system pill; colourful bar redone with tinted cells, soft buttons and hover highlights |
 | 0.22.3 | Media buttons on the bar and in the now-playing card, notification actions and the close strip light up under the pointer; the close strip is quiet until hovered |
 | 0.22.2 | Bar (calm): keep awake on is an accent cup on a soft tile instead of green; launcher icons are muted and light up one by one under the pointer, like the buttons beside them |
