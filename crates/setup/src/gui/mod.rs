@@ -2,7 +2,11 @@
 //!
 //! Change something, press Apply: your config is saved, i3/kitty configs are regenerated,
 //! and the running session reloads (bar, wallpaper, borders, colours) in place.
+//!
+//! Keyboard: j / k move between settings, h / l change one, Enter toggles or presses, Tab (or
+//! J / K, or 1–9, 0) changes page, / searches every setting, q or Esc closes.
 
+mod find;
 mod fonts;
 mod icons;
 mod job;
@@ -17,7 +21,7 @@ use dusk_core::{Config, Palette};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use ui::{Fonts, Input, Persist, Ui, R};
+use ui::{Act, Fonts, Input, Persist, Ui, R};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
@@ -128,6 +132,16 @@ pub(super) struct App {
     module_scroll: usize,
     bar_section: String,
     pub(super) icons: icons::IconState,
+    /// The "/" search over every setting.
+    search: Option<Search>,
+    /// q / Esc was pressed once with unsaved changes; the next one closes anyway.
+    quit_armed: bool,
+}
+
+struct Search {
+    query: String,
+    sel: usize,
+    entries: Vec<find::Entry>,
 }
 
 pub fn run() -> Res<()> {
@@ -212,6 +226,8 @@ pub fn run() -> Res<()> {
         module_scroll: 0,
         bar_section: "right".into(),
         icons: icons::IconState::default(),
+        search: None,
+        quit_armed: false,
     };
     let mut inp = Input::default();
     let mut st = Persist::default();
@@ -229,6 +245,8 @@ pub fn run() -> Res<()> {
                     break;
                 }
             }
+            st.act = None;
+            st.reveal = false;
         }
         redraw = false;
         let Ok(first) = rx.recv() else { break };
@@ -285,14 +303,9 @@ pub fn run() -> Res<()> {
                 }
                 Msg::X(Event::KeyPress(e)) => {
                     let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                    if k == x::Key::Escape && st.focus.is_none() && app.browser.is_some() {
-                        app.browser = None;
-                    } else if k == x::Key::Char('s') && ctrl {
-                        apply(&mut app);
-                    } else if k == x::Key::Char('q') && ctrl {
+                    let shift = e.state.contains(KeyButMask::SHIFT);
+                    if on_key(&mut app, &mut st, &mut inp, (k, ctrl, shift), w, &tx) {
                         break 'outer;
-                    } else {
-                        inp.keys.push((k, ctrl));
                     }
                     redraw = true;
                 }
@@ -390,6 +403,258 @@ pub fn run() -> Res<()> {
     Ok(())
 }
 
+/// A key press (key, ctrl, shift). Returns true to close the window.
+fn on_key(app: &mut App, st: &mut Persist, inp: &mut Input, (k, ctrl, shift): (x::Key, bool, bool), w: u16, tx: &Sender<Msg>) -> bool {
+    use x::Key;
+    if ctrl && k == Key::Char('s') {
+        apply(app);
+        return false;
+    }
+    if ctrl && k == Key::Char('q') {
+        return true;
+    }
+    let esc = k == Key::Escape || (ctrl && k == Key::Char('['));
+    let close = esc || (k == Key::Char('q') && !ctrl);
+    if !close {
+        app.quit_armed = false;
+    }
+    // typing into a text field: the field gets everything
+    if st.focus.is_some() {
+        inp.keys.push((k, ctrl));
+        return false;
+    }
+    if let Some(s) = app.search.as_mut() {
+        let hits = find::search(&s.entries, &s.query);
+        let last = hits.len().saturating_sub(1);
+        match k {
+            _ if esc => app.search = None,
+            Key::Enter => {
+                if let Some(&i) = hits.get(s.sel) {
+                    let e = s.entries[i].clone();
+                    go(app, st, &e);
+                }
+            }
+            Key::Tab if shift => s.sel = s.sel.saturating_sub(1),
+            Key::Down | Key::Tab => s.sel = (s.sel + 1).min(last),
+            Key::Char('n' | 'j') if ctrl => s.sel = (s.sel + 1).min(last),
+            Key::Up => s.sel = s.sel.saturating_sub(1),
+            Key::Char('p' | 'k') if ctrl => s.sel = s.sel.saturating_sub(1),
+            Key::Char('u') if ctrl => {
+                s.query.clear();
+                s.sel = 0;
+            }
+            Key::Backspace => {
+                if s.query.pop().is_none() {
+                    app.search = None;
+                } else {
+                    s.sel = 0;
+                }
+            }
+            Key::Char(c) if !ctrl => {
+                s.query.push(c);
+                s.sel = 0;
+            }
+            _ => {}
+        }
+        return false;
+    }
+    let at = PAGES.iter().position(|p| p.0 == app.page).unwrap_or(0);
+    let act = |st: &mut Persist, a: Act| {
+        if st.kbd.is_some() {
+            st.act = Some(a);
+        }
+    };
+    match k {
+        _ if close => {
+            let dirty = app.cfg.to_toml() != app.saved;
+            if app.browser.is_some() {
+                app.browser = None;
+                st.kbd = None;
+            } else if dirty && !app.quit_armed {
+                app.quit_armed = true;
+                app.status = ("Unsaved changes — press q again to close without applying, Ctrl+S applies".into(), true);
+            } else {
+                return true;
+            }
+        }
+        Key::Char('j') | Key::Down => st.move_focus(1),
+        Key::Char('k') | Key::Up => st.move_focus(-1),
+        Key::Char('d') if ctrl => st.move_focus(5),
+        Key::Char('u') if ctrl => st.move_focus(-5),
+        Key::PageDown => st.move_focus(5),
+        Key::PageUp => st.move_focus(-5),
+        Key::Char('g') | Key::Home => st.focus_edge(false),
+        Key::Char('G') | Key::End => st.focus_edge(true),
+        Key::Char('h') | Key::Left => act(st, Act::Dec),
+        Key::Char('l') | Key::Right => act(st, Act::Inc),
+        Key::Enter | Key::Char(' ') => act(st, Act::Activate),
+        Key::Tab if shift => set_page(app, st, (at + PAGES.len() - 1) % PAGES.len()),
+        Key::Tab | Key::Char('J') => set_page(app, st, (at + 1) % PAGES.len()),
+        Key::Char('K') => set_page(app, st, (at + PAGES.len() - 1) % PAGES.len()),
+        Key::Char(c @ '0'..='9') if !ctrl => {
+            let n = c as usize - '0' as usize;
+            set_page(app, st, if n == 0 { 9 } else { n - 1 });
+        }
+        Key::Char('/') if app.browser.is_none() => open_search(app, w, tx),
+        _ => inp.keys.push((k, ctrl)),
+    }
+    false
+}
+
+fn set_page(app: &mut App, st: &mut Persist, i: usize) {
+    if let Some(p) = PAGES.get(i) {
+        app.page = p.0;
+        app.browser = None;
+        st.kbd = None;
+        st.focus = None;
+    }
+}
+
+/// Open a search result: its page, with its control focused.
+fn go(app: &mut App, st: &mut Persist, e: &find::Entry) {
+    set_page(app, st, e.page);
+    st.kbd = e.id;
+    st.reveal = true;
+    app.search = None;
+}
+
+fn open_search(app: &mut App, w: u16, tx: &Sender<Msg>) {
+    let entries = build_index(app, w, tx);
+    app.search = Some(Search { query: String::new(), sel: 0, entries });
+}
+
+/// Every page drawn once off screen (tall, so nothing scrolls away) to collect its settings.
+fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
+    const H: f64 = 2400.0;
+    let pal = app.cfg.palette();
+    let (family, _) = app.cfg.font_parts();
+    let fonts = Fonts::new(&family);
+    let Ok(surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, w as i32, H as i32) else { return vec![] };
+    let Ok(cr) = cairo::Context::new(&surf) else { return vec![] };
+    let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
+    let mut st = Persist::default();
+    let keep = (app.page, app.icons.scroll, app.module_scroll, app.fonts_scroll, app.status.clone());
+    let mut out = vec![];
+    for (i, (pg, _, label)) in PAGES.iter().enumerate() {
+        out.push(find::Entry { page: i, page_label: label.to_string(), label: label.to_string(), desc: String::new(), id: None, is_page: true });
+        app.page = *pg;
+        app.icons.scroll = 0.0;
+        app.module_scroll = 0;
+        app.fonts_scroll = 0;
+        let mut ui = Ui::new(&cr, &pal, &fonts, &mut inp, &mut st);
+        ui.index = Some(vec![]);
+        let area = R::new(SIDEBAR + 28.0, 22.0, w as f64 - SIDEBAR - 56.0, H - FOOTER - 22.0);
+        render_page(&mut ui, app, area, tx);
+        for r in ui.index.take().unwrap_or_default() {
+            out.push(find::Entry { page: i, page_label: label.to_string(), label: r.label, desc: r.desc, id: r.id, is_page: false });
+        }
+    }
+    (app.page, app.icons.scroll, app.module_scroll, app.fonts_scroll, app.status) = keep;
+    out
+}
+
+fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
+    match app.page {
+        Page::Appearance => page_appearance(ui, app, area),
+        Page::Bar => page_bar(ui, app, area),
+        Page::Wallpaper => page_wallpaper(ui, app, area, tx),
+        Page::Lock => page_lock(ui, app, area),
+        Page::Power => page_power(ui, app, area),
+        Page::Keyboard => page_keyboard(ui, app, area),
+        Page::Fonts => page_fonts(ui, app, area, tx),
+        Page::Panels => page_panels(ui, app, area),
+        Page::Icons => icons::page(ui, app, area, tx),
+        Page::System => page_system(ui, app, area, tx),
+    }
+}
+
+/// The search box and its results, over everything.
+fn search_overlay(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
+    let p = ui.p;
+    let (r, g, b) = p.crust.f();
+    ui.cr.set_source_rgba(r, g, b, 0.62);
+    let _ = ui.cr.paint();
+    let Some(s) = app.search.as_mut() else { return };
+    let hits = find::search(&s.entries, &s.query);
+    s.sel = s.sel.min(hits.len().saturating_sub(1));
+    const RH: f64 = 46.0;
+    let pw = (fw - 80.0).min(560.0);
+    let max_rows = (((fh - 140.0 - 64.0) / RH).floor() as usize).clamp(1, 9);
+    let shown = hits.len().clamp(1, max_rows);
+    let panel = R::new((fw - pw) / 2.0, 56.0, pw, 64.0 + shown as f64 * RH + 34.0);
+    ui.rect(R::new(panel.x - 1.0, panel.y - 1.0, panel.w + 2.0, panel.h + 2.0), 15.0, p.surface1);
+    ui.rect(panel, 14.0, p.base);
+    // the box
+    let ib = R::new(panel.x + 12.0, panel.y + 12.0, panel.w - 24.0, 40.0);
+    ui.rect(ib, 10.0, p.mantle);
+    ui.stroke(ib, 10.0, p.accent, 1.5);
+    ui.text(&ui.f.icon, "\u{f0349}", ib.x + 12.0, ib.y + 20.0, p.accent);
+    let tx0 = ib.x + 40.0;
+    let tw = if s.query.is_empty() {
+        ui.text(&ui.f.body, "Search settings…", tx0, ib.y + 20.0, p.overlay0);
+        0.0
+    } else {
+        ui.text(&ui.f.body, &s.query, tx0, ib.y + 20.0, p.text);
+        ui.measure(&ui.f.body, &s.query)
+    };
+    ui.rect(R::new(tx0 + tw + 1.0, ib.y + 10.0, 2.0, 20.0), 1.0, p.accent);
+    let n = format!("{}", hits.len());
+    ui.text_right(&ui.f.small, &n, ib.x + ib.w - 12.0, ib.y + 20.0, p.overlay1);
+    // results
+    let first = s.sel.saturating_sub(max_rows - 1);
+    let mut y = ib.y + ib.h + 8.0;
+    if hits.is_empty() {
+        ui.text(&ui.f.body, "No setting matches", panel.x + 24.0, y + RH / 2.0, p.overlay1);
+    }
+    let mut chosen = None;
+    for (row, &i) in hits.iter().enumerate().skip(first).take(max_rows) {
+        let e = &s.entries[i];
+        let rr = R::new(panel.x + 8.0, y, panel.w - 16.0, RH - 4.0);
+        let (hov, clicked) = ui.hit(ui::id(&format!("sr/{i}")), rr);
+        let sel = row == s.sel;
+        if sel {
+            let (ar, ag, ab) = p.accent.f();
+            ui.cr.set_source_rgba(ar, ag, ab, 0.14);
+            x::rounded(ui.cr, rr.x, rr.y, rr.w, rr.h, 9.0);
+            let _ = ui.cr.fill();
+            ui.rect(R::new(rr.x, rr.y + 10.0, 3.0, rr.h - 20.0), 1.5, p.accent);
+        } else if hov {
+            ui.rect(rr, 9.0, p.surface0);
+        }
+        let icon = PAGES[e.page].1;
+        ui.text(&ui.f.icon, if e.is_page { icon } else { "\u{f0493}" }, rr.x + 14.0, rr.y + rr.h / 2.0, if sel { p.accent } else { p.overlay1 });
+        // page chip on the right
+        let chip = if e.is_page { "page".to_string() } else { e.page_label.clone() };
+        let cw = ui.measure(&ui.f.small, &chip) + 16.0;
+        let cr_ = R::new(rr.x + rr.w - cw - 10.0, rr.y + rr.h / 2.0 - 10.0, cw, 20.0);
+        ui.rect(cr_, 10.0, if sel { p.accent.mix(p.base, 0.55) } else { p.surface0 });
+        ui.text(&ui.f.small, &chip, cr_.x + 8.0, cr_.y + 10.0, if sel { p.text } else { p.subtext0 });
+        let lw = cr_.x - rr.x - 52.0;
+        if e.desc.is_empty() {
+            ui.f.bold.draw_clipped(ui.cr, &e.label, rr.x + 42.0, rr.y + rr.h / 2.0, lw, p.text);
+        } else {
+            ui.f.bold.draw_clipped(ui.cr, &e.label, rr.x + 42.0, rr.y + 14.0, lw, p.text);
+            ui.f.small.draw_clipped(ui.cr, &e.desc, rr.x + 42.0, rr.y + 30.0, lw, p.overlay1);
+        }
+        if clicked {
+            chosen = Some(e.clone());
+        }
+        y += RH;
+    }
+    let hint = "type to search · ↑ ↓ choose · Enter go · Esc close";
+    let hw = ui.measure(&ui.f.small, hint);
+    ui.text(&ui.f.small, hint, panel.x + (panel.w - hw) / 2.0, panel.y + panel.h - 17.0, p.overlay0);
+    if let Some(e) = chosen {
+        go(app, ui.st, &e);
+        ui.inp.click = None;
+    } else if let Some(c) = ui.inp.click {
+        if !panel.contains(c) {
+            app.search = None;
+            ui.inp.click = None;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) -> Res<bool> {
     let pal = app.cfg.palette();
@@ -398,33 +663,29 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
     let surf = x::new_surface(w, h);
     let before = app.cfg.to_toml();
     let had_click = inp.click.is_some();
+    let again;
     {
         let cr = cairo::Context::new(&surf)?;
-        let mut ui = Ui { cr: &cr, p: &pal, f: &fonts, inp, st, changed: false, hovered: None };
+        let mut ui = Ui::new(&cr, &pal, &fonts, inp, st);
         let (fw, fh) = (w as f64, h as f64);
         x::set(&cr, pal.base);
         cr.paint()?;
 
+        // The search box takes the mouse: hide it from what's underneath.
+        let hidden = app.search.is_some().then(|| (ui.inp.click.take(), std::mem::replace(&mut ui.inp.mouse, (-1e4, -1e4)), std::mem::take(&mut ui.inp.wheel)));
+        let mut want_search = sidebar(&mut ui, app, fh);
         // Modal file browser eats input first.
         if app.browser.is_some() {
-            sidebar(&mut ui, app, fh);
             browser(&mut ui, app, fw, fh);
         } else {
-            sidebar(&mut ui, app, fh);
             let area = R::new(SIDEBAR + 28.0, 22.0, fw - SIDEBAR - 56.0, fh - FOOTER - 22.0);
-            match app.page {
-                Page::Appearance => page_appearance(&mut ui, app, area),
-                Page::Bar => page_bar(&mut ui, app, area),
-                Page::Wallpaper => page_wallpaper(&mut ui, app, area, tx),
-                Page::Lock => page_lock(&mut ui, app, area),
-                Page::Power => page_power(&mut ui, app, area),
-                Page::Keyboard => page_keyboard(&mut ui, app, area),
-                Page::Fonts => page_fonts(&mut ui, app, area, tx),
-                Page::Panels => page_panels(&mut ui, app, area),
-                Page::Icons => icons::page(&mut ui, app, area, tx),
-                Page::System => page_system(&mut ui, app, area, tx),
-            }
+            render_page(&mut ui, app, area, tx);
             footer(&mut ui, app, fw, fh);
+        }
+        if let Some((click, mouse, wheel)) = hidden {
+            (ui.inp.click, ui.inp.mouse, ui.inp.wheel) = (click, mouse, wheel);
+            search_overlay(&mut ui, app, fw, fh);
+            want_search = false;
         }
         if app.drop_over {
             drop_overlay(&mut ui, fw, fh);
@@ -434,6 +695,11 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
             ui.st.focus = None;
         }
         ui.st.hover = ui.hovered;
+        ui.st.order = std::mem::take(&mut ui.order);
+        again = ui.again || want_search;
+        if want_search {
+            open_search(app, w, tx);
+        }
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
@@ -441,39 +707,57 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
     if changed {
         app.status = (String::new(), false);
     }
-    Ok(changed || (had_click && inp.click.is_none()))
+    Ok(changed || (had_click && inp.click.is_none()) || again)
 }
 
 // ---------------------------------------------------------------- chrome
 
-fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) {
+/// Returns true when the search box was clicked.
+fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     let p = ui.p;
     ui.rect(R::new(0.0, 0.0, SIDEBAR, fh), 0.0, p.mantle);
-    ui.cr.arc(28.0, 36.0, 6.0, 0.0, std::f64::consts::TAU);
+    ui.rect(R::new(SIDEBAR - 1.0, 0.0, 1.0, fh), 0.0, p.surface0);
+    ui.cr.arc(28.0, 30.0, 6.0, 0.0, std::f64::consts::TAU);
     x::set(ui.cr, p.accent);
     let _ = ui.cr.fill();
-    ui.text(&ui.f.title, "dusk", 42.0, 35.0, p.text);
-    ui.text(&ui.f.small, "settings", 92.0, 37.0, p.overlay1);
-    let mut y = 70.0;
-    for (pg, icon, label) in PAGES {
-        let r = R::new(10.0, y, SIDEBAR - 20.0, 34.0);
+    ui.text(&ui.f.title, "dusk", 42.0, 29.0, p.text);
+    ui.text(&ui.f.small, "settings", 92.0, 31.0, p.overlay1);
+    // search box
+    let sr = R::new(12.0, 52.0, SIDEBAR - 24.0, 30.0);
+    let (shov, sclick) = ui.hit(ui::id("nav/search"), sr);
+    ui.rect(sr, 8.0, if shov { p.surface1 } else { p.surface0 });
+    ui.text(&ui.f.body, "\u{f0349}", sr.x + 10.0, sr.y + 15.0, p.overlay1);
+    ui.text(&ui.f.small, "Search", sr.x + 32.0, sr.y + 15.0, p.overlay1);
+    let kr = R::new(sr.x + sr.w - 26.0, sr.y + 6.0, 18.0, 18.0);
+    ui.rect(kr, 5.0, p.base);
+    let kw = ui.measure(&ui.f.small, "/");
+    ui.text(&ui.f.small, "/", kr.x + (kr.w - kw) / 2.0, kr.y + 9.0, p.subtext0);
+    let mut y = 96.0;
+    for (i, (pg, icon, label)) in PAGES.into_iter().enumerate() {
+        let r = R::new(10.0, y, SIDEBAR - 20.0, 32.0);
         let (hov, clicked) = ui.hit(ui::id(&format!("nav/{label}")), r);
         if clicked {
             app.page = pg;
             ui.st.focus = None;
+            ui.st.kbd = None;
         }
         let sel = app.page == pg;
         if sel {
             ui.rect(r, 8.0, p.surface0);
-            ui.rect(R::new(r.x, r.y + 9.0, 3.0, 16.0), 1.5, p.accent);
+            ui.rect(R::new(r.x, r.y + 8.0, 3.0, 16.0), 1.5, p.accent);
         } else if hov {
             ui.rect(r, 8.0, p.base);
         }
-        ui.text(&ui.f.icon, icon, r.x + 14.0, r.y + 17.0, if sel { p.accent } else { p.overlay2 });
-        ui.text(if sel { &ui.f.bold } else { &ui.f.body }, label, r.x + 42.0, r.y + 17.0, if sel { p.text } else { p.subtext0 });
-        y += 38.0;
+        ui.text(&ui.f.icon, icon, r.x + 14.0, r.y + 16.0, if sel { p.accent } else { p.overlay2 });
+        ui.f.body.draw_clipped(ui.cr, label, r.x + 42.0, r.y + 16.0, r.w - 66.0, if sel { p.text } else { p.subtext0 });
+        if sel || hov {
+            ui.text_right(&ui.f.small, &format!("{}", (i + 1) % 10), r.x + r.w - 10.0, r.y + 16.0, p.overlay0);
+        }
+        y += 36.0;
     }
-    ui.text(&ui.f.small, &format!("v{}", env!("CARGO_PKG_VERSION")), 22.0, fh - 22.0, p.overlay0);
+    ui.text(&ui.f.small, &format!("v{}", env!("CARGO_PKG_VERSION")), 22.0, fh - 20.0, p.overlay0);
+    ui.text_right(&ui.f.small, "Tab · pages", SIDEBAR - 16.0, fh - 20.0, p.overlay0);
+    sclick
 }
 
 fn footer(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
@@ -488,7 +772,8 @@ fn footer(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     } else if dirty {
         ui.text(&ui.f.body, "Unsaved changes", SIDEBAR + 28.0, cy, p.peach);
     } else {
-        ui.text(&ui.f.small, "ctrl+s applies · changes show up live", SIDEBAR + 28.0, cy, p.overlay0);
+        let room = fw - SIDEBAR - 28.0 - 96.0 - 44.0;
+        ui.f.small.draw_clipped(ui.cr, "j k move · h l change · Enter toggle · / search · q close · Ctrl+S apply", SIDEBAR + 28.0, cy, room, p.overlay0);
     }
     let apply_r = R::new(fw - 28.0 - 96.0, cy - 16.0, 96.0, 32.0);
     let revert_r = R::new(apply_r.x - 96.0 - 10.0, cy - 16.0, 96.0, 32.0);
@@ -539,27 +824,45 @@ fn expand(p: &str) -> PathBuf {
 
 // ---------------------------------------------------------------- layout helpers
 
+/// Page heading: the page's icon in an accent tile, the name and a line about it.
 pub(super) fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
-    ui.text(&ui.f.title, t, area.x, area.y + 14.0, ui.p.text);
-    ui.text(&ui.f.small, sub, area.x, area.y + 36.0, ui.p.overlay1);
-    area.y + 58.0
+    let mut x0 = area.x;
+    if let Some((_, icon, _)) = PAGES.iter().find(|p| p.2 == t) {
+        let b = R::new(area.x, area.y + 4.0, 38.0, 38.0);
+        ui.rect(b, 11.0, ui.p.accent.mix(ui.p.base, 0.8));
+        let iw = ui.measure(&ui.f.icon, icon);
+        ui.text(&ui.f.icon, icon, b.x + (b.w - iw) / 2.0, b.y + 19.0, ui.p.accent);
+        x0 += 52.0;
+    }
+    ui.text(&ui.f.title, t, x0, area.y + 14.0, ui.p.text);
+    ui.f.small.draw_clipped(ui.cr, sub, x0, area.y + 34.0, area.x + area.w - x0, ui.p.overlay1);
+    area.y + 60.0
 }
 
 pub(super) fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
-    ui.text(&ui.f.small, &t.to_uppercase(), area.x, *y + 10.0, ui.p.overlay1);
-    *y += 22.0;
+    let t = t.to_uppercase();
+    let w = ui.measure(&ui.f.small, &t);
+    ui.text(&ui.f.small, &t, area.x, *y + 10.0, ui.p.accent);
+    if w + 12.0 < area.w {
+        ui.rect(R::new(area.x + w + 12.0, *y + 10.0, area.w - w - 12.0, 1.0), 0.0, ui.p.surface0);
+    }
+    *y += 24.0;
 }
 
-/// Label (+ description) on the left; returns the vertical centre for the control.
+/// A setting's tile: label (+ description) on the left; returns the vertical centre for the
+/// control, which sits at `right(area)`.
 pub(super) fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
     let cy = *y + ROW / 2.0;
+    let tile = R::new(area.x - 14.0, *y + 3.0, area.w + 28.0, ROW - 6.0);
+    ui.rect(tile, 9.0, ui.p.mantle);
+    ui.row_r = Some(tile);
+    ui.index_row(label, desc, tile);
     if desc.is_empty() {
         ui.text(&ui.f.body, label, area.x, cy, ui.p.text);
     } else {
         ui.text(&ui.f.body, label, area.x, cy - 8.0, ui.p.text);
         ui.f.small.draw_clipped(ui.cr, desc, area.x, cy + 9.0, area.w * 0.55, ui.p.overlay1);
     }
-    ui.rect(R::new(area.x, *y + ROW - 1.0, area.w, 1.0), 0.0, ui.p.surface0);
     *y += ROW;
     cy
 }
@@ -666,7 +969,7 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
 
     y += 8.0;
     let p = ui.p;
-    ui.text(&ui.f.small, "MODULES", area.x, y + 14.0, p.overlay1);
+    ui.text(&ui.f.small, "MODULES", area.x, y + 14.0, p.accent);
     ui.segmented("barsec", right(area), y + 14.0, &mut app.bar_section, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
     y += 36.0;
 
@@ -689,7 +992,21 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
         app.module_scroll = (app.module_scroll as i32 + ui.inp.wheel).clamp(0, rows.len().saturating_sub(rows_avail) as i32) as usize;
         ui.inp.wheel = 0;
     }
+    // the keyboard focus went to a module row that's scrolled away: bring it in
+    let mod_id = |m: &str| ui::id(&format!("mod/{m}"));
+    if ui.st.reveal {
+        if let Some(i) = ui.st.kbd.and_then(|k| rows.iter().position(|(m, _)| mod_id(m) == k)) {
+            if i < app.module_scroll {
+                app.module_scroll = i;
+            } else if i >= app.module_scroll + rows_avail {
+                app.module_scroll = i + 1 - rows_avail;
+            }
+        }
+    }
     app.module_scroll = app.module_scroll.min(rows.len().saturating_sub(rows_avail));
+    for (m, _) in rows.iter().take(app.module_scroll) {
+        ui.virtual_focus(mod_id(m));
+    }
     let n_on = list.len();
     let mut new_list = list.clone();
     let mut changed = false;
@@ -697,7 +1014,10 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
         let cy = y + 16.0;
         let label = MODULES.iter().find(|(k, _)| k == m).map(|x| x.1).unwrap_or(m);
         let mut on = *on0;
-        ui.rect(R::new(area.x, y + 2.0, area.w, 28.0), 6.0, p.mantle);
+        let rr = R::new(area.x - 14.0, y + 2.0, area.w + 28.0, 28.0);
+        ui.rect(rr, 7.0, p.mantle);
+        ui.row_r = Some(rr);
+        ui.index_row(label, "Bar module", rr);
         if ui.toggle(&format!("mod/{m}"), area.x + 44.0, cy, &mut on) {
             if on {
                 new_list.push(m.clone());
@@ -730,6 +1050,9 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
             }
         }
         y += 32.0;
+    }
+    for (m, _) in rows.iter().skip(app.module_scroll + rows_avail) {
+        ui.virtual_focus(mod_id(m));
     }
     if changed {
         match sec.as_str() {
@@ -788,6 +1111,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
         app.browser = Some(find_images());
         app.browser_scroll = 0;
+        ui.st.kbd = None;
     }
     if ui.button("clearwall", R::new(bx + 120.0, y + 60.0, 110.0, 30.0), "Use colour", false) {
         app.wall_text.clear();
@@ -934,6 +1258,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
         ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
+        ui.index_row(&format!("{k}: {d}"), "Shortcut", R::new(cx, cy - 9.0, colw, 18.0));
     }
 }
 
@@ -966,7 +1291,7 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             break;
         }
         let r = R::new(x0, y + 6.0, w, 24.0);
-        let (hov, clicked) = ui.hit(ui::id(&format!("font/{f}")), r);
+        let (hov, clicked) = ui.press(&format!("font/{f}"), r);
         let sel = f == fam;
         ui.rect(r, 12.0, if sel { ui.p.accent } else if hov { ui.p.surface1 } else { ui.p.surface0 });
         ui.text(&ui.f.small, &f, x0 + 10.0, r.y + 12.0, if sel { ui.p.crust } else { ui.p.subtext1 });
@@ -992,10 +1317,26 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         app.fonts_scroll = (app.fonts_scroll as i32 + ui.inp.wheel).max(0) as usize;
         ui.inp.wheel = 0;
     }
+    // Delete buttons scrolled away can still take the keyboard focus
+    let del_id = |a: &fonts::Added| (!a.families.contains(&fam)).then(|| ui::id(&format!("fdel/{}", a.path.display())));
+    if ui.st.reveal {
+        if let Some(i) = ui.st.kbd.and_then(|k| list.iter().position(|a| del_id(a) == Some(k))) {
+            if i < app.fonts_scroll {
+                app.fonts_scroll = i;
+            } else if i >= app.fonts_scroll + fits {
+                app.fonts_scroll = i + 1 - fits;
+            }
+        }
+    }
     app.fonts_scroll = app.fonts_scroll.min(list.len().saturating_sub(fits));
+    for k in list.iter().take(app.fonts_scroll).filter_map(del_id) {
+        ui.virtual_focus(k);
+    }
     for a in list.iter().skip(app.fonts_scroll).take(fits) {
         let r = R::new(area.x, y, area.w, LROW - 4.0);
         ui.rect(r, 8.0, ui.p.mantle);
+        ui.row_r = Some(r);
+        ui.index_row(&a.name, "Added font", r);
         let fams = if a.families.is_empty() { format!("{} file(s)", a.files) } else { format!("{} · {} file(s)", a.families.join(", "), a.files) };
         ui.f.body.draw_clipped(ui.cr, &a.name, r.x + 12.0, r.y + r.h / 2.0, r.w * 0.38, ui.p.text);
         ui.f.small.draw_clipped(ui.cr, &fams, r.x + 12.0 + r.w * 0.4, r.y + r.h / 2.0, r.w * 0.6 - 120.0, ui.p.overlay1);
@@ -1022,6 +1363,9 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             }
         }
         y += LROW;
+    }
+    for k in list.iter().skip(app.fonts_scroll + fits).filter_map(del_id) {
+        ui.virtual_focus(k);
     }
     if list.len() > fits {
         ui.text_right(&ui.f.small, "scroll for more", right(area), y + 6.0, ui.p.overlay0);
@@ -1343,10 +1687,25 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     if files.is_empty() {
         ui.text(&ui.f.body, "No pictures or videos found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
     }
+    // j / k past the edge scroll the list
+    let file_id = |f: &PathBuf| ui::id(&format!("file/{}", f.display()));
+    if ui.st.reveal {
+        if let Some(i) = ui.st.kbd.and_then(|k| files.iter().position(|f| file_id(f) == k)) {
+            if i < app.browser_scroll {
+                app.browser_scroll = i;
+            } else if i >= app.browser_scroll + rows {
+                app.browser_scroll = i + 1 - rows.max(1);
+            }
+        }
+    }
+    for f in files.iter().take(app.browser_scroll) {
+        ui.virtual_focus(file_id(f));
+    }
     let home = dusk_core::config::home();
     for (i, f) in files.iter().enumerate().skip(app.browser_scroll).take(rows) {
         let r = R::new(list.x, list.y + (i - app.browser_scroll) as f64 * 30.0, list.w, 28.0);
-        let (hov, clicked) = ui.hit(ui::id(&format!("file/{}", f.display())), r);
+        ui.row_r = Some(r);
+        let (hov, clicked) = ui.press(&format!("file/{}", f.display()), r);
         if hov {
             ui.rect(r, 6.0, p.surface0);
         }
@@ -1361,8 +1720,12 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
             app.wall_text = shown;
             app.browser = None;
             ui.changed = true;
+            ui.st.kbd = None;
             return;
         }
+    }
+    for f in files.iter().skip(app.browser_scroll + rows) {
+        ui.virtual_focus(file_id(f));
     }
 }
 

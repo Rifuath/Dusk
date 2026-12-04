@@ -1,6 +1,10 @@
 //! A tiny immediate-mode widget kit on cairo + pango. Every frame the whole window is
 //! described from scratch; widgets read the pointer/keys and return whether they changed.
 //! Frames are only drawn in response to input, so an idle Settings window costs nothing.
+//!
+//! Keyboard: every control registers itself as focusable while it's drawn (in drawing order).
+//! The window moves the focus with j / k and sends the focused control an [`Act`] (h / l /
+//! Enter); the control applies it the next time it's drawn.
 
 use dusk_core::x::{self, fill_rounded, Font, Key};
 use dusk_core::{Palette, Rgb};
@@ -40,12 +44,66 @@ pub struct Input {
     pub keys: Vec<(Key, bool)>,
 }
 
+/// What the keyboard asks of the focused control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// h / ←: less, previous option, off
+    Dec,
+    /// l / →: more, next option, on
+    Inc,
+    /// Enter / Space: flip, press, start typing
+    Activate,
+}
+
 /// Survives between frames.
 #[derive(Default)]
 pub struct Persist {
     pub active: Option<Id>,
+    /// The text field being typed into.
     pub focus: Option<Id>,
     pub hover: Option<Id>,
+    /// The control with the keyboard focus (j / k move it).
+    pub kbd: Option<Id>,
+    /// Waiting for the focused control.
+    pub act: Option<Act>,
+    /// Focusable controls of the last frame, in order.
+    pub order: Vec<Id>,
+    /// The focus just moved: scroll it into view.
+    pub reveal: bool,
+}
+
+impl Persist {
+    /// Move the keyboard focus `by` controls (clamped); with no focus yet, start at the top.
+    pub fn move_focus(&mut self, by: isize) {
+        if self.order.is_empty() {
+            return;
+        }
+        let at = self.kbd.and_then(|k| self.order.iter().position(|&o| o == k));
+        let next = match at {
+            Some(i) => (i as isize + by).clamp(0, self.order.len() as isize - 1) as usize,
+            None if by < 0 => self.order.len() - 1,
+            None => 0,
+        };
+        self.kbd = Some(self.order[next]);
+        self.reveal = true;
+    }
+
+    pub fn focus_edge(&mut self, last: bool) {
+        let o = if last { self.order.last() } else { self.order.first() };
+        if let Some(&k) = o {
+            self.kbd = Some(k);
+            self.reveal = true;
+        }
+    }
+}
+
+/// A setting found while the pages are drawn for the search index.
+#[derive(Clone, Debug)]
+pub struct IndexRow {
+    pub label: String,
+    pub desc: String,
+    pub r: R,
+    pub id: Option<Id>,
 }
 
 pub struct Fonts {
@@ -76,9 +134,79 @@ pub struct Ui<'a> {
     pub st: &'a mut Persist,
     pub changed: bool,
     pub hovered: Option<Id>,
+    /// Focusable controls drawn this frame, in order.
+    pub order: Vec<Id>,
+    /// The row being drawn (its control gets the whole row highlighted).
+    pub row_r: Option<R>,
+    /// Where the keyboard focus was drawn this frame.
+    pub kbd_r: Option<R>,
+    /// Set while building the search index: rows are collected here.
+    pub index: Option<Vec<IndexRow>>,
+    /// Draw another frame (something scrolled to show the focus).
+    pub again: bool,
 }
 
 impl<'a> Ui<'a> {
+    pub fn new(cr: &'a cairo::Context, p: &'a Palette, f: &'a Fonts, inp: &'a mut Input, st: &'a mut Persist) -> Ui<'a> {
+        Ui { cr, p, f, inp, st, changed: false, hovered: None, order: vec![], row_r: None, kbd_r: None, index: None, again: false }
+    }
+
+    /// Register a keyboard-focusable control drawn at `r`. Draws the focus highlight (the whole
+    /// row, when the control sits in one) and returns the key action meant for it, if any.
+    pub fn focusable(&mut self, k: Id, r: R) -> Option<Act> {
+        self.order.push(k);
+        if let Some(ix) = self.index.as_mut() {
+            let cy = r.y + r.h / 2.0;
+            if let Some(last) = ix.last_mut() {
+                if last.id.is_none() && cy >= last.r.y && cy <= last.r.y + last.r.h {
+                    last.id = Some(k);
+                }
+            }
+        }
+        if self.st.kbd != Some(k) {
+            return None;
+        }
+        let p = self.p;
+        let cy = r.y + r.h / 2.0;
+        match self.row_r.filter(|rr| cy >= rr.y && cy <= rr.y + rr.h) {
+            Some(rr) => {
+                let (cr_, cg, cb) = p.accent.f();
+                self.cr.set_source_rgba(cr_, cg, cb, 0.10);
+                x::rounded(self.cr, rr.x, rr.y, rr.w, rr.h, 9.0);
+                let _ = self.cr.fill();
+                self.stroke(rr, 9.0, p.accent.mix(p.base, 0.35), 1.5);
+                self.rect(R::new(rr.x, rr.y + 10.0, 3.0, rr.h - 20.0), 1.5, p.accent);
+                self.kbd_r = Some(rr);
+            }
+            None => {
+                let ring = R::new(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0);
+                self.stroke(ring, 9.0, p.accent, 2.0);
+                self.kbd_r = Some(ring);
+            }
+        }
+        self.st.act.take()
+    }
+
+    /// A control that isn't drawn right now (scrolled away) but can still take the focus.
+    pub fn virtual_focus(&mut self, k: Id) {
+        self.order.push(k);
+    }
+
+    /// A clickable card or chip that Enter / Space can press too. Returns (hovered, pressed).
+    pub fn press(&mut self, key: &str, r: R) -> (bool, bool) {
+        let k = id(key);
+        let (hov, clicked) = self.hit(k, r);
+        let act = self.focusable(k, r);
+        (hov, clicked || act == Some(Act::Activate))
+    }
+
+    /// Start a search-index row (label + description) covering `r`.
+    pub fn index_row(&mut self, label: &str, desc: &str, r: R) {
+        if let Some(ix) = self.index.as_mut() {
+            ix.push(IndexRow { label: label.to_string(), desc: desc.to_string(), r, id: None });
+        }
+    }
+
     /// Register a hit area. Returns (hovered, clicked); a click is consumed by the first taker.
     pub fn hit(&mut self, id: Id, r: R) -> (bool, bool) {
         let hov = r.contains(self.inp.mouse);
@@ -117,7 +245,7 @@ impl<'a> Ui<'a> {
     }
 
     pub fn button(&mut self, key: &str, r: R, label: &str, primary: bool) -> bool {
-        let (hov, clicked) = self.hit(id(key), r);
+        let (hov, clicked) = self.press(key, r);
         let p = self.p;
         let (bg, fg) = if primary {
             (if hov { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust)
@@ -135,7 +263,13 @@ impl<'a> Ui<'a> {
     pub fn toggle(&mut self, key: &str, right: f64, cy: f64, v: &mut bool) -> bool {
         let (w, h) = (36.0, 20.0);
         let r = R::new(right - w, cy - h / 2.0, w, h);
-        let (_, clicked) = self.hit(id(key), r);
+        let (_, mut clicked) = self.hit(id(key), r);
+        match self.focusable(id(key), r) {
+            Some(Act::Activate) => clicked = true,
+            Some(Act::Inc) => clicked = !*v,
+            Some(Act::Dec) => clicked = *v,
+            None => {}
+        }
         if clicked {
             *v = !*v;
             self.changed = true;
@@ -154,6 +288,19 @@ impl<'a> Ui<'a> {
             self.st.active = Some(k);
         }
         let mut changed = false;
+        let step_by = match self.focusable(k, r) {
+            Some(Act::Inc) => 1.0,
+            Some(Act::Dec) => -1.0,
+            _ => 0.0,
+        };
+        if step_by != 0.0 {
+            let nv = ((*v + step_by * step) / step).round() * step;
+            let nv = nv.clamp(min, max);
+            if (nv - *v).abs() > 1e-9 {
+                *v = nv;
+                changed = true;
+            }
+        }
         if self.st.active == Some(k) && self.inp.down {
             let t = ((self.inp.mouse.0 - r.x) / r.w).clamp(0.0, 1.0);
             let nv = ((min + t * (max - min)) / step).round() * step;
@@ -199,6 +346,11 @@ impl<'a> Ui<'a> {
         let (hm, cm) = self.hit(id(&format!("{key}-")), minus);
         let (hp, cp) = self.hit(id(&format!("{key}+")), plus);
         let mut nv = *v;
+        match self.focusable(id(key), whole) {
+            Some(Act::Inc) | Some(Act::Activate) => nv += step,
+            Some(Act::Dec) => nv -= step,
+            None => {}
+        }
         if cm {
             nv -= step;
         }
@@ -234,9 +386,25 @@ impl<'a> Ui<'a> {
         let total: f64 = widths.iter().sum::<f64>() + 4.0;
         let p = self.p;
         let mut x = right - total;
-        self.rect(R::new(x, cy - 14.0, total, 28.0), 7.0, p.surface0);
-        x += 2.0;
+        let whole = R::new(x, cy - 14.0, total, 28.0);
         let mut changed = false;
+        // keys: h / l pick the previous / next option, Enter goes round
+        if let Some(a) = self.focusable(id(key), whole) {
+            let at = opts.iter().position(|(val, _)| v == val).unwrap_or(0) as isize;
+            let n = opts.len() as isize;
+            let to = match a {
+                Act::Dec => (at - 1).max(0),
+                Act::Inc => (at + 1).min(n - 1),
+                Act::Activate => (at + 1) % n,
+            };
+            let val = opts[to as usize].0;
+            if v != val {
+                *v = val.to_string();
+                changed = true;
+            }
+        }
+        self.rect(whole, 7.0, p.surface0);
+        x += 2.0;
         for ((val, label), w) in opts.iter().zip(widths) {
             let r = R::new(x, cy - 12.0, w, 24.0);
             let (hov, clicked) = self.hit(id(&format!("{key}/{val}")), r);
@@ -263,7 +431,7 @@ impl<'a> Ui<'a> {
     pub fn text_input(&mut self, key: &str, r: R, v: &mut String, placeholder: &str, secret: bool) -> bool {
         let k = id(key);
         let (hov, clicked) = self.hit(k, r);
-        if clicked {
+        if clicked || self.focusable(k, r) == Some(Act::Activate) {
             self.st.focus = Some(k);
         }
         let focused = self.st.focus == Some(k);
@@ -284,7 +452,13 @@ impl<'a> Ui<'a> {
                     Key::Backspace => {
                         changed |= v.pop().is_some();
                     }
-                    Key::Escape | Key::Tab => self.st.focus = None,
+                    Key::Escape | Key::Tab | Key::Enter => {
+                        self.st.focus = None;
+                        // Enter is also "do it" for fields with a button (font path)
+                        if key == Key::Enter {
+                            rest.push((key, ctrl));
+                        }
+                    }
                     other => rest.push((other, ctrl)),
                 }
             }
@@ -321,6 +495,19 @@ impl<'a> Ui<'a> {
     /// Row of colour dots; `names` are palette colour names.
     pub fn swatches(&mut self, key: &str, x: f64, cy: f64, v: &mut String, names: &[&str]) -> bool {
         let mut changed = false;
+        let whole = R::new(x, cy - 10.0, names.len() as f64 * 23.0, 20.0);
+        if let Some(a) = self.focusable(id(key), whole) {
+            let at = names.iter().position(|n| v == n).unwrap_or(0) as isize;
+            let to = match a {
+                Act::Dec => (at - 1).max(0),
+                Act::Inc => (at + 1).min(names.len() as isize - 1),
+                Act::Activate => (at + 1) % names.len() as isize,
+            };
+            if v != names[to as usize] {
+                *v = names[to as usize].to_string();
+                changed = true;
+            }
+        }
         let all = self.p.named();
         for (i, n) in names.iter().enumerate() {
             let c = all.iter().find(|(k, _)| k == n).map(|x| x.1).unwrap_or(self.p.text);

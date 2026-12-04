@@ -202,7 +202,7 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.inp.wheel = 0;
     }
     ui.cr.save().ok();
-    ui.cr.rectangle(area.x - 4.0, area.y, area.w + 8.0, area.h);
+    ui.cr.rectangle(area.x - 16.0, area.y, area.w + 32.0, area.h);
     ui.cr.clip();
     let top = area.y - app.icons.scroll;
     let mut y = title(ui, R { y: top, ..area }, "Apps & icons", "Colours, icon themes and cursors for apps like Thunar and Firefox");
@@ -253,7 +253,7 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             continue;
         }
         let (xh, x_clicked) = if deletable { ui.hit(ui::id(&format!("del/{}", t.id)), x_r) } else { (false, false) };
-        let (hov, clicked) = ui.hit(ui::id(&format!("theme/{}", t.id)), r);
+        let (hov, clicked) = ui.press(&format!("theme/{}", t.id), r);
         ui.rect(r, 10.0, if hov || xh { ui.p.surface1 } else { ui.p.surface0 });
         if sel {
             ui.stroke(r, 10.0, ui.p.accent, 2.0);
@@ -297,7 +297,7 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             y += 36.0;
         }
         let r = R::new(cx, y, w, 28.0);
-        let (hov, clicked) = ui.hit(ui::id(&format!("cursor/{c}")), r);
+        let (hov, clicked) = ui.press(&format!("cursor/{c}"), r);
         let sel = *c == cur_cursor;
         ui.rect(r, 8.0, if sel { ui.p.accent } else if hov { ui.p.surface1 } else { ui.p.surface0 });
         ui.text(&ui.f.body, c, r.x + 13.0, r.y + 14.0, if sel { ui.p.base } else { ui.p.text });
@@ -322,6 +322,7 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         let installed = e.provides.iter().any(|p| app.icons.installed.iter().any(|t| t.id == *p));
         let r = R::new(area.x, y, area.w, 44.0);
         ui.rect(r, 8.0, ui.p.mantle);
+        ui.index_row(e.name, e.desc, r);
         let glyph = if e.kind == Kind::Cursor { "\u{f01bf}" } else { "\u{f02e9}" };
         ui.text(&ui.f.icon, glyph, r.x + 12.0, r.y + 22.0, if e.kind == Kind::Cursor { ui.p.peach } else { ui.p.sky });
         ui.text(&ui.f.bold, e.name, r.x + 40.0, r.y + 15.0, ui.p.text);
@@ -381,6 +382,23 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         y += 24.0;
     }
     ui.cr.restore().ok();
+    // the keyboard focus moved off screen: scroll to it (and draw again)
+    if ui.st.reveal {
+        if let Some(k) = ui.kbd_r {
+            let (lo, hi) = (area.y + 8.0, area.y + area.h - 8.0);
+            let d = if k.y < lo {
+                k.y - lo
+            } else if k.y + k.h > hi {
+                (k.y + k.h - hi).min(k.y - lo)
+            } else {
+                0.0
+            };
+            if d.abs() > 0.5 {
+                app.icons.scroll = (app.icons.scroll + d).max(0.0);
+                ui.again = true;
+            }
+        }
+    }
     // clamp scroll to content
     let content = y - top;
     let max = (content - area.h + 20.0).max(0.0);

@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.13.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.14.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -93,6 +93,18 @@ reloads in place.
   xsettingsd.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
+
+Everything works from the keyboard too:
+
+| Key | Does |
+|---|---|
+| `j` / `k` (or arrows) | move between settings; `Ctrl+d` / `Ctrl+u` five at a time, `g` / `G` first and last |
+| `h` / `l` (or arrows) | change the focused setting: off/on, less/more, previous/next option |
+| `Enter` / `Space` | toggle, press, or start typing in a text field (`Enter` / `Esc` finishes) |
+| `Tab` / `Shift+Tab`, `J` / `K`, `1`–`9`, `0` | change page |
+| `/` | search every setting on every page; `↑ ↓` (or `Ctrl+j` / `Ctrl+k`) choose, `Enter` goes there with it focused, `Esc` closes |
+| `q` / `Esc` | close (with unsaved changes it asks once; press again to close without applying) |
+| `Ctrl+S` | apply |
 
 ## Quick settings
 
@@ -340,6 +352,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.14.0 | Dusk Settings: vim keys (j k move, h l change, Tab pages), / search over every setting, q / Esc close, new tiled look |
 | 0.13.0 | New clipboard history picker (cards, thumbnails, full preview, vim keys, `/` search, `x` / `dd` to forget) |
 | 0.12.0 | New emoji picker (grid, category tabs, vim keys, `/` search); shortcuts popup scrolls with vim keys and searches with `/` |
 | 0.11.0 | Keyboard shortcuts popup (mod+slash, read from the running i3 config); Dusk Settings shows in the window switcher |
