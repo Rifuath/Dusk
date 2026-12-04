@@ -159,8 +159,8 @@ pub struct I3Config {
     pub border: u16,
     /// Run picom (xrender, vsync) so windows don't tear.
     pub compositor: bool,
-    /// Round application window corners (needs the compositor). Currently ignored: app
-    /// windows are always square. dusk's own popups are rounded either way.
+    /// Round the corners of tiled and floating windows (needs the compositor); a window alone
+    /// on its workspace stays square. dusk's own popups are rounded either way.
     pub rounded: bool,
     pub radius: u16,
 }

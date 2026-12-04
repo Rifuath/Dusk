@@ -328,6 +328,8 @@ modkey = "auto"      # auto | super | alt
 gaps = 6
 border = 2
 compositor = true    # picom for vsync, xrender backend, no shadows/blur
+rounded = false      # round tiled windows' corners (a lone window stays square; uses glx)
+radius = 8
 
 [panels]
 weather_location = ""   # "" = from your IP
@@ -397,7 +399,8 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
 - **No GPU rendering.** The bar and pickers draw with cairo on the CPU, and only when a value
   changes. picom runs only for vsync (no tearing) in its cheapest mode: CPU backend,
   damage-only repaints, no shadows/fading/blur, and fullscreen apps bypass it. Turn it off in
-  Settings → Appearance for zero compositor cost.
+  Settings → Appearance for zero compositor cost. Rounded window corners (off by default)
+  switch picom to its GPU backend, the only one that draws the border round the corner.
 - **Wallpapers are decoded once, one frame at a time.** Only the frames that fit `max_fps` and
   `budget_mb` are kept, pre-scaled to the screen. Videos and huge GIFs can be turned into a
   light GIF in Settings → Wallpaper (“Make light GIF”, needs ffmpeg).

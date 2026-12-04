@@ -39,6 +39,11 @@ pub fn lock_cmd(cfg: &Config) -> String {
     }
 }
 
+/// Do windows get rounded corners? (Needs the compositor.)
+fn rounded(cfg: &Config, hw: &Hw) -> bool {
+    cfg.i3.rounded && cfg.i3.radius > 0 && cfg.i3.compositor && !hw.is_virtualbox()
+}
+
 pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
     let (family, size) = cfg.font_parts();
     let (idle, cycle, dpms) = dusk_core::sys::idle_timers(cfg.lock.idle_minutes, cfg.power.dim_before_lock);
@@ -58,9 +63,10 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{dpms_secs}}", &dpms.to_string())
         .replace("{{lock_cmd}}", &lock_cmd(cfg))
         .replace("{{vm_lines}}", vm)
-        // Rounded application corners are off for now (they glitched); picom still runs for
-        // tear-free vsync. `i3.rounded` stays in the config so corners can come back later.
-        .replace("{{radius}}", "0")
+        // Rounded window corners need the glx backend (xrender cuts the border off at the
+        // corners); square ones keep the cheaper xrender. Not in VirtualBox (its GL is shaky).
+        .replace("{{radius}}", &(if rounded(cfg, hw) { cfg.i3.radius } else { 0 }).to_string())
+        .replace("{{picom_backend}}", if rounded(cfg, hw) { "glx" } else { "xrender" })
         .replace("{{gsettings}}", &gsettings_cmd(cfg))
         .replace("{{gtk_env}}", &gtk_env(cfg))
         .replace(
@@ -379,6 +385,23 @@ mod tests {
         assert!(!t.contains("{{"), "unrendered token in btop theme");
         assert!(t.contains(MARK));
     }
+    #[test]
+    fn rounded_corners_use_glx() {
+        let hw = Hw::empty();
+        let mut cfg = Config::default();
+        cfg.i3.compositor = true;
+        cfg.i3.rounded = false;
+        let square = render(T_PICOM, &cfg, &hw);
+        assert!(square.contains("backend = \"xrender\"") && square.contains("corner-radius = 0;"));
+        cfg.i3.rounded = true;
+        cfg.i3.radius = 8;
+        let round = render(T_PICOM, &cfg, &hw);
+        assert!(round.contains("backend = \"glx\"") && round.contains("corner-radius = 8;"));
+        assert!(round.contains("_NET_FRAME_EXTENTS[0] = 0"), "lone windows stay square");
+        cfg.i3.compositor = false;
+        assert!(render(T_PICOM, &cfg, &hw).contains("corner-radius = 0;"));
+    }
+
     #[test]
     fn templates_fully_rendered() {
         let hw = Hw::empty();

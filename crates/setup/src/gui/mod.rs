@@ -1118,6 +1118,15 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     }
     let cy = row(ui, area, &mut y, "Compositor (picom)", "Stops tearing (vsync). Cheapest mode: no blur or shadows");
     ui.toggle("compositor", right(area), cy, &mut app.cfg.i3.compositor);
+    let desc = if app.cfg.i3.compositor { "Tiled windows; one alone stays square. Uses the GPU (glx)" } else { "Needs the compositor" };
+    let cy = row(ui, area, &mut y, "Rounded corners", desc);
+    let mut r = if app.cfg.i3.rounded { app.cfg.i3.radius as f64 } else { 0.0 };
+    if ui.stepper("corners", right(area), cy, &mut r, 0.0, 16.0, 2.0, &|v| if v == 0.0 { "Off".into() } else { format!("{v} px") }) {
+        app.cfg.i3.rounded = r > 0.0;
+        if r > 0.0 {
+            app.cfg.i3.radius = r as u16;
+        }
+    }
 }
 
 /// Miniature desktop drawn with the current settings.
