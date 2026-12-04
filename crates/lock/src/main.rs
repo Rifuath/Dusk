@@ -321,7 +321,8 @@ fn authenticate(service: &str, user: &str, pass: &str) -> bool {
 fn load_avatar() -> Option<cairo::ImageSurface> {
     let home = dusk_core::config::home();
     let p = [".face", ".face.icon"].iter().map(|f| home.join(f)).find(|p| p.exists())?;
-    let img = image::open(p).ok()?.to_rgba8();
+    // ~/.face has no extension: tell the format from the bytes
+    let img = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
     let size = 64u32;
     let img = image::imageops::resize(&img, size, size, image::imageops::FilterType::CatmullRom);
     rgba_to_surface(&img, Rgb(0, 0, 0))

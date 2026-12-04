@@ -71,7 +71,10 @@ reloads in place.
 
 - **Appearance:** theme (Manhattan / Catppuccin Mocha), accent colour, background darkness,
   gaps, borders, and a live preview.
-- **Top bar:** which modules sit on the left, centre and right, and in what order.
+- **Top bar:** the bar as three columns (left, centre, right) and a tray of unused modules:
+  drag a module where you want it (or `h` / `l` to move it, Enter to take it off or put it
+  back). The clock format is picked from a list that shows each one as it reads now, or
+  written by hand under Custom… with the codes explained.
 - **Top bar** also has position, height and clock format.
 - **Wallpaper:** pick a GIF/PNG/JPG (or drop one on the window), fill or fit, frame-rate cap, pause
   rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
@@ -225,8 +228,9 @@ already cover every monitor.
 Both use the same layout: one panel in the middle with **Welcome!**, a big clock, the date, a
 user pill and a password pill.
 
-- **dusk-lock** blurs the whole wallpaper and floats a frosted panel over it. Your `~/.face`
-  picture sits in the user pill, the password pill shows calm dots (blue while typing, yellow
+- **dusk-lock** blurs the whole wallpaper and floats a frosted panel over it. Your profile
+  picture (Settings → Lock screen → Choose…: cropped to a square, made round, saved as
+  `~/.face`) sits in the user pill, the password pill shows calm dots (blue while typing, yellow
   while checking, red when wrong), and a **now playing** card shows the cover, player, song and
   artist from Spotify, browsers, mpv… Starts on idle, before suspend, and with `mod+Shift+x`.
   `dusk-lock --preview` shows it with any password unlocking.
@@ -288,7 +292,7 @@ scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is play
 
 Plug in a USB stick or SD card and its icon appears on the bar (before the status modules),
 with a notification when it's plugged in, mounted and unmounted. Click it to open it in the
-file manager, mounting it first if needed; right-click ejects it, so it's safe to unplug.
+file manager, mounting it first if needed; right-click asks, then ejects it so it's safe to unplug.
 Mounting and ejecting from the bar use `udisks2` (installed by `dusk install`). The `drives`
 module is added on its own; list it in a section to put it somewhere else.
 

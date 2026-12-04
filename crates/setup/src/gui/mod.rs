@@ -6,6 +6,7 @@
 //! Keyboard: j / k move between settings, h / l change one, Enter toggles or presses, Tab (or
 //! J / K, or 1–9, 0) changes page, / searches every setting, q or Esc closes.
 
+mod barmods;
 mod find;
 mod fonts;
 mod icons;
@@ -157,8 +158,15 @@ pub(super) struct App {
     pub(super) conv_line: String,
     /// Is ffmpeg installed? Checked once, when first needed.
     ffmpeg: Option<bool>,
-    module_scroll: usize,
-    bar_section: String,
+    /// Top bar → Modules: the module being dragged.
+    mod_drag: Option<barmods::Drag>,
+    /// The file browser is choosing a profile picture (not a wallpaper).
+    browse_avatar: bool,
+    /// ~/.face as drawn in Settings (None = not loaded yet; Some(None) = there isn't one).
+    avatar: Option<Option<cairo::ImageSurface>>,
+    /// Top bar → Clock format: the list of formats is open; "Custom" was picked.
+    clock_open: bool,
+    clock_custom: bool,
     pub(super) icons: icons::IconState,
     /// The "/" search over every setting.
     search: Option<Search>,
@@ -308,8 +316,11 @@ pub fn run() -> Res<()> {
         conv_ctl: job::Job::default(),
         conv_line: String::new(),
         ffmpeg: None,
-        module_scroll: 0,
-        bar_section: "right".into(),
+        mod_drag: None,
+        browse_avatar: false,
+        avatar: None,
+        clock_open: false,
+        clock_custom: false,
         icons: icons::IconState::default(),
         search: None,
         accent_before: None,
@@ -627,13 +638,12 @@ fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
     let Ok(cr) = cairo::Context::new(&surf) else { return vec![] };
     let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
     let mut st = Persist::default();
-    let keep = (app.page, app.icons.scroll, app.module_scroll, app.fonts_scroll, app.status.clone());
+    let keep = (app.page, app.icons.scroll, app.fonts_scroll, app.status.clone());
     let mut out = vec![];
     for (i, (pg, _, label)) in PAGES.iter().enumerate() {
         out.push(find::Entry { page: i, page_label: label.to_string(), label: label.to_string(), desc: String::new(), id: None, is_page: true });
         app.page = *pg;
         app.icons.scroll = 0.0;
-        app.module_scroll = 0;
         app.fonts_scroll = 0;
         let mut ui = Ui::new(&cr, &pal, &fonts, &mut inp, &mut st);
         ui.index = Some(vec![]);
@@ -643,7 +653,7 @@ fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
             out.push(find::Entry { page: i, page_label: label.to_string(), label: r.label, desc: r.desc, id: r.id, is_page: false });
         }
     }
-    (app.page, app.icons.scroll, app.module_scroll, app.fonts_scroll, app.status) = keep;
+    (app.page, app.icons.scroll, app.fonts_scroll, app.status) = keep;
     out
 }
 
@@ -1189,103 +1199,91 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
         app.cfg.bar.opacity = (o * 100.0).round() / 100.0;
     }
     ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.bar.opacity.clamp(0.3, 1.0) * 100.0), right(area), cy, ui.p.text);
-    let cy = row(ui, area, &mut y, "Clock format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
-    ui.text_input("clock", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
+    clock_format(ui, app, area, &mut y);
+    y += 12.0;
+    barmods::arrange(ui, app, area, y);
+}
 
-    y += 8.0;
+/// Ready-made clock formats: (strftime, what to call it).
+const CLOCK_FORMATS: [(&str, &str); 8] = [
+    ("%-I:%M %p", "12-hour"),
+    ("%I:%M %p", "12-hour, padded"),
+    ("%-I:%M:%S %p", "12-hour with seconds"),
+    ("%H:%M", "24-hour"),
+    ("%H:%M:%S", "24-hour with seconds"),
+    ("%a %-I:%M %p", "Day and 12-hour"),
+    ("%a %H:%M", "Day and 24-hour"),
+    ("%a %-d %b  %H:%M", "Date and 24-hour"),
+];
+
+/// Clock format: a button with the current one that opens the list (each with how it looks
+/// now), and "Custom…" with a text box and the codes explained.
+fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
+    let fmt = app.cfg.bar.clock_format.clone();
+    let preset = CLOCK_FORMATS.iter().find(|(f, _)| *f == fmt);
+    let custom = app.clock_custom || preset.is_none();
+    let name = if custom { "Custom".to_string() } else { preset.map(|p| p.1.to_string()).unwrap_or_default() };
+    let desc = if app.cfg.bar.style == "colourful" { "How the clock on the bar reads" } else { "The calm style shows the date before it" };
+    let cy = row(ui, area, y, "Clock format", desc);
+    let br = R::new(right(area) - 300.0, cy - 15.0, 300.0, 30.0);
+    let (hov, pressed) = ui.press("clockfmt", br);
     let p = ui.p;
-    ui.text(&ui.f.small, "MODULES", area.x, y + 14.0, p.accent);
-    ui.segmented("barsec", right(area), y + 14.0, &mut app.bar_section, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]);
-    y += 36.0;
-
-    // modules in this section (in order), then modules used nowhere (off)
-    let used: Vec<String> = app.cfg.bar.left.iter().chain(&app.cfg.bar.center).chain(&app.cfg.bar.right).cloned().collect();
-    let sec = app.bar_section.clone();
-    let list = match sec.as_str() {
-        "left" => app.cfg.bar.left.clone(),
-        "center" => app.cfg.bar.center.clone(),
-        _ => app.cfg.bar.right.clone(),
-    };
-    let mut rows: Vec<(String, bool)> = list.iter().map(|m| (m.clone(), true)).collect();
-    for (m, _) in MODULES {
-        if !used.iter().any(|u| u == m) {
-            rows.push((m.to_string(), false));
+    ui.rect(br, 8.0, if hov || app.clock_open { p.surface1 } else { p.surface0 });
+    ui.f.body.draw_clipped(ui.cr, &format!("{}  ·  {}", chrono_now(&fmt), name), br.x + 12.0, cy, br.w - 40.0, p.text);
+    ui.text(&ui.f.body, if app.clock_open { "\u{f0143}" } else { "\u{f0140}" }, br.x + br.w - 24.0, cy, p.subtext0);
+    if pressed {
+        app.clock_open = !app.clock_open;
+    }
+    if !app.clock_open {
+        return;
+    }
+    // the list, under the row
+    let n = CLOCK_FORMATS.len() + 1;
+    let lr = R::new(area.x, *y + 2.0, area.w, n as f64 * 32.0 + 12.0);
+    ui.rect(lr, 10.0, p.mantle);
+    let mut ry = lr.y + 6.0;
+    let mut pick = None;
+    for (i, (f, label)) in CLOCK_FORMATS.iter().enumerate() {
+        let r = R::new(lr.x + 6.0, ry, lr.w - 12.0, 30.0);
+        let on = !custom && *f == fmt;
+        let (h, c) = ui.press(&format!("clockfmt/{i}"), r);
+        if on || h {
+            ui.rect(r, 7.0, if on { p.surface1 } else { p.surface0 });
         }
-    }
-    let rows_avail = (((area.y + area.h) - y) / 32.0).floor().max(1.0) as usize;
-    if ui.inp.wheel != 0 && R::new(area.x, y, area.w, rows_avail as f64 * 32.0).contains(ui.inp.mouse) {
-        app.module_scroll = (app.module_scroll as i32 + ui.inp.wheel).clamp(0, rows.len().saturating_sub(rows_avail) as i32) as usize;
-        ui.inp.wheel = 0;
-    }
-    // the keyboard focus went to a module row that's scrolled away: bring it in
-    let mod_id = |m: &str| ui::id(&format!("mod/{m}"));
-    if ui.st.reveal {
-        if let Some(i) = ui.st.kbd.and_then(|k| rows.iter().position(|(m, _)| mod_id(m) == k)) {
-            if i < app.module_scroll {
-                app.module_scroll = i;
-            } else if i >= app.module_scroll + rows_avail {
-                app.module_scroll = i + 1 - rows_avail;
-            }
+        ui.text(&ui.f.body, if on { "\u{f012c}" } else { " " }, r.x + 10.0, r.y + 15.0, p.accent);
+        ui.text(&ui.f.bold, &chrono_now(f), r.x + 34.0, r.y + 15.0, p.text);
+        ui.text_right(&ui.f.small, &format!("{label}   {f}"), r.x + r.w - 10.0, r.y + 15.0, p.overlay1);
+        if c {
+            pick = Some(f.to_string());
         }
+        ry += 32.0;
     }
-    app.module_scroll = app.module_scroll.min(rows.len().saturating_sub(rows_avail));
-    for (m, _) in rows.iter().take(app.module_scroll) {
-        ui.virtual_focus(mod_id(m));
+    let r = R::new(lr.x + 6.0, ry, lr.w - 12.0, 30.0);
+    let (h, c) = ui.press("clockfmt/custom", r);
+    if custom || h {
+        ui.rect(r, 7.0, if custom { p.surface1 } else { p.surface0 });
     }
-    let n_on = list.len();
-    let mut new_list = list.clone();
-    let mut changed = false;
-    for (i, (m, on0)) in rows.iter().enumerate().skip(app.module_scroll).take(rows_avail) {
-        let cy = y + 16.0;
-        let label = MODULES.iter().find(|(k, _)| k == m).map(|x| x.1).unwrap_or(m);
-        let mut on = *on0;
-        let rr = R::new(area.x - 14.0, y + 2.0, area.w + 28.0, 28.0);
-        ui.rect(rr, 7.0, p.mantle);
-        ui.row_r = Some(rr);
-        ui.index_row(label, "Bar module", rr);
-        if ui.toggle(&format!("mod/{m}"), area.x + 44.0, cy, &mut on) {
-            if on {
-                new_list.push(m.clone());
-            } else {
-                new_list.retain(|x| x != m);
-            }
-            changed = true;
-        }
-        ui.text(&ui.f.body, label, area.x + 56.0, cy, if on { p.text } else { p.overlay1 });
-        if *on0 {
-            let up = R::new(right(area) - 60.0, y + 4.0, 26.0, 24.0);
-            let dn = R::new(right(area) - 30.0, y + 4.0, 26.0, 24.0);
-            let (hu, cu) = ui.hit(ui::id(&format!("up/{m}")), up);
-            let (hd, cd) = ui.hit(ui::id(&format!("dn/{m}")), dn);
-            if hu {
-                ui.rect(up, 5.0, p.surface0);
-            }
-            if hd {
-                ui.rect(dn, 5.0, p.surface0);
-            }
-            ui.text(&ui.f.body, "\u{f0143}", up.x + 6.0, up.y + 12.0, if i == 0 { p.surface2 } else { p.subtext0 });
-            ui.text(&ui.f.body, "\u{f0140}", dn.x + 6.0, dn.y + 12.0, if i + 1 >= n_on { p.surface2 } else { p.subtext0 });
-            if cu && i > 0 {
-                new_list.swap(i, i - 1);
-                changed = true;
-            }
-            if cd && i + 1 < n_on {
-                new_list.swap(i, i + 1);
-                changed = true;
-            }
-        }
-        y += 32.0;
+    ui.text(&ui.f.body, if custom { "\u{f012c}" } else { " " }, r.x + 10.0, r.y + 15.0, p.accent);
+    ui.text(&ui.f.bold, "Custom…", r.x + 34.0, r.y + 15.0, p.text);
+    ui.text_right(&ui.f.small, "write your own", r.x + r.w - 10.0, r.y + 15.0, p.overlay1);
+    if c {
+        app.clock_custom = true;
+        ui.st.focus = Some(ui::id("clock"));
     }
-    for (m, _) in rows.iter().skip(app.module_scroll + rows_avail) {
-        ui.virtual_focus(mod_id(m));
-    }
-    if changed {
-        match sec.as_str() {
-            "left" => app.cfg.bar.left = new_list,
-            "center" => app.cfg.bar.center = new_list,
-            _ => app.cfg.bar.right = new_list,
-        }
+    if let Some(f) = pick {
+        app.cfg.bar.clock_format = f;
+        app.clock_custom = false;
+        app.clock_open = false;
         ui.changed = true;
+    }
+    *y = lr.y + lr.h + 8.0;
+    if custom {
+        let cy = row(ui, area, y, "Custom format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
+        ui.text_input("clock", R::new(right(area) - 240.0, cy - 15.0, 240.0, 30.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
+        for line in ["%H hour (00–23) · %I hour (01–12) · %-I without the 0 · %M minutes · %S seconds · %p AM/PM", "%a Sat · %A Saturday · %-d 5 · %b Dec · %B December · %Y 2026 · anything else is shown as is"] {
+            ui.text(&ui.f.small, line, area.x, *y + 8.0, p.overlay1);
+            *y += 18.0;
+        }
     }
 }
 
@@ -1337,6 +1335,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.text(&ui.f.small, "FILE", bx, y + 8.0, ui.p.overlay1);
     ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) - bx, 30.0), &mut app.wall_text, "~/Pictures/night.gif  (empty = solid colour)", false);
     if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
+        app.browse_avatar = false;
         open_browser(app);
         ui.st.kbd = None;
     }
@@ -1441,9 +1440,7 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
         let cy = row(ui, area, &mut y, "Now playing", "Song, artist and cover from Spotify, browsers, mpv…");
         ui.toggle("lockmedia", right(area), cy, &mut app.cfg.lock.show_media);
-        let cy = row(ui, area, &mut y, "Profile picture", "Put a square image at ~/.face");
-        let has = dusk_core::config::home().join(".face").exists();
-        ui.text_right(&ui.f.small, if has { "found ~/.face" } else { "none — shows your initial" }, right(area), cy, ui.p.overlay1);
+        profile_picture(ui, app, area, &mut y);
     }
     y += 16.0;
     if ui.button("preview-lock", R::new(area.x, y, 170.0, 32.0), "Preview lock screen", false) {
@@ -1452,6 +1449,89 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         dusk_core::sys::spawn("dusk-lock --preview");
     }
     ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
+}
+
+/// Profile picture: a round preview of ~/.face, Choose… (the file browser) and Remove.
+fn profile_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
+    let face = dusk_core::config::home().join(".face");
+    if app.avatar.is_none() {
+        app.avatar = Some(load_avatar(&face));
+    }
+    let has = matches!(app.avatar, Some(Some(_)));
+    let cy = row(ui, area, y, "Profile picture", if has { "On the lock screen (~/.face)" } else { "None yet: the lock screen shows a person icon" });
+    let p = ui.p;
+    let rem = R::new(right(area) - 84.0, cy - 15.0, 84.0, 30.0);
+    let choose = R::new(if has { rem.x - 104.0 } else { right(area) - 96.0 }, cy - 15.0, 96.0, 30.0);
+    // the picture, round, left of the buttons
+    let (ax, r) = (choose.x - 26.0, 17.0);
+    match app.avatar.as_ref().and_then(|a| a.as_ref()) {
+        Some(a) => {
+            ui.cr.save().ok();
+            ui.cr.arc(ax, cy, r, 0.0, std::f64::consts::TAU);
+            ui.cr.clip();
+            let s = r * 2.0 / a.width() as f64;
+            ui.cr.translate(ax - r, cy - r);
+            ui.cr.scale(s, s);
+            let _ = ui.cr.set_source_surface(a, 0.0, 0.0);
+            ui.cr.source().set_filter(cairo::Filter::Good);
+            let _ = ui.cr.paint();
+            ui.cr.restore().ok();
+        }
+        None => {
+            ui.cr.arc(ax, cy, r, 0.0, std::f64::consts::TAU);
+            x::set(ui.cr, p.surface1);
+            let _ = ui.cr.fill();
+            let w = ui.measure(&ui.f.icon, "\u{f0004}");
+            ui.text(&ui.f.icon, "\u{f0004}", ax - w / 2.0, cy, p.overlay1);
+        }
+    }
+    if ui.button("avatar-choose", choose, "Choose…", false) {
+        app.browse_avatar = true;
+        open_browser(app);
+    }
+    if has && ui.button("avatar-remove", rem, "Remove", false) {
+        let home = dusk_core::config::home();
+        let _ = std::fs::remove_file(&face);
+        if std::fs::read_link(home.join(".face.icon")).is_ok() {
+            let _ = std::fs::remove_file(home.join(".face.icon"));
+        }
+        app.avatar = None;
+        app.status = ("Profile picture removed".into(), false);
+    }
+}
+
+fn load_avatar(face: &std::path::Path) -> Option<cairo::ImageSurface> {
+    let img = image::ImageReader::open(face).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
+    let img = image::imageops::resize(&img, 96, 96, image::imageops::FilterType::CatmullRom);
+    dusk_core::icons::from_rgba_rows(img.as_raw(), 96, 96, 96 * 4, 4)
+}
+
+/// Make `src` the profile picture: the middle square, 256 px, round (soft transparent edge),
+/// saved as ~/.face (PNG) with ~/.face.icon pointing at it (LightDM, SDDM and KDE read that).
+fn save_avatar(src: &std::path::Path) -> Result<(), String> {
+    save_avatar_in(src, &dusk_core::config::home())
+}
+
+fn save_avatar_in(src: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    let img = image::ImageReader::open(src).and_then(|r| r.with_guessed_format()).map_err(|e| format!("Can't open that picture: {e}"))?.decode().map_err(|e| format!("Can't open that picture: {e}"))?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let side = w.min(h);
+    let square = image::imageops::crop_imm(&img, (w - side) / 2, (h - side) / 2, side, side).to_image();
+    let mut out = image::imageops::resize(&square, 256, 256, image::imageops::FilterType::Lanczos3);
+    for (x, y, px) in out.enumerate_pixels_mut() {
+        let d = ((x as f64 + 0.5 - 128.0).powi(2) + (y as f64 + 0.5 - 128.0).powi(2)).sqrt();
+        px[3] = (px[3] as f64 * (128.0 - d).clamp(0.0, 1.0)) as u8;
+    }
+    let face = home.join(".face");
+    let tmp = home.join(".face.dusk-new");
+    out.save_with_format(&tmp, image::ImageFormat::Png).map_err(|e| format!("Couldn't save it: {e}"))?;
+    std::fs::rename(&tmp, &face).map_err(|e| format!("Couldn't save it: {e}"))?;
+    let icon = home.join(".face.icon");
+    if !icon.exists() || std::fs::read_link(&icon).is_ok() {
+        let _ = std::fs::remove_file(&icon);
+        let _ = std::os::unix::fs::symlink(".face", &icon);
+    }
+    Ok(())
 }
 
 fn page_power(ui: &mut Ui, app: &mut App, area: R) {
@@ -2032,14 +2112,19 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     let pr = R::new(app.side + 30.0, 30.0, fw - app.side - 60.0, fh - 60.0);
     ui.rect(pr, 12.0, p.surface0);
     ui.rect(R::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, pr.h - 2.0), 11.0, p.base);
-    ui.text(&ui.f.bold, "Choose a wallpaper", pr.x + 18.0, pr.y + 24.0, p.text);
+    let avatar = app.browse_avatar;
+    ui.text(&ui.f.bold, if avatar { "Choose a profile picture" } else { "Choose a wallpaper" }, pr.x + 18.0, pr.y + 24.0, p.text);
     ui.text(&ui.f.small, "~/Pictures, ~/Wallpapers, ~/Downloads, ~/Desktop", pr.x + 18.0, pr.y + 44.0, p.overlay1);
     let close = R::new(pr.x + pr.w - 90.0, pr.y + 12.0, 74.0, 28.0);
     if ui.button("browser-close", close, "Close", false) {
         app.browser = None;
         return;
     }
-    let files = app.browser.clone().unwrap_or_default();
+    let mut files = app.browser.clone().unwrap_or_default();
+    if avatar {
+        // pictures only (it's cropped to the middle square and made round)
+        files.retain(|f| f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_lowercase().as_str())));
+    }
     let list = R::new(pr.x + 10.0, pr.y + 60.0, pr.w - 20.0, pr.h - 70.0);
     let rows = (list.h / 30.0) as usize;
     if ui.inp.wheel != 0 {
@@ -2085,6 +2170,23 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         if is_gif {
             ui.text_right(&ui.f.small, "animated", r.x + r.w - 10.0, r.y + 14.0, p.overlay1);
         }
+        if clicked && avatar {
+            app.browser = None;
+            ui.st.kbd = None;
+            let src = f.clone();
+            app.status = ("Making the profile picture…".into(), false);
+            app.queue.push(move || {
+                let r = save_avatar(&src);
+                Box::new(move |app: &mut App| {
+                    app.avatar = None;
+                    app.status = match r {
+                        Ok(()) => ("Profile picture set: ~/.face".into(), false),
+                        Err(e) => (e, true),
+                    };
+                })
+            });
+            return;
+        }
         if clicked {
             app.wall_text = shown;
             app.browser = None;
@@ -2108,4 +2210,22 @@ fn installed_nerd_fonts() -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    #[test]
+    fn avatar_is_square_and_round() {
+        let dir = std::env::temp_dir().join(format!("dusk-avatar-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("wide.png");
+        image::RgbaImage::from_pixel(300, 200, image::Rgba([200, 100, 50, 255])).save(&src).unwrap();
+        super::save_avatar_in(&src, &dir).unwrap();
+        let out = image::ImageReader::open(dir.join(".face")).unwrap().with_guessed_format().unwrap().decode().unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (256, 256));
+        assert_eq!(out.get_pixel(0, 0)[3], 0, "corners are transparent");
+        assert_eq!(out.get_pixel(128, 128)[3], 255);
+        assert_eq!(std::fs::read_link(dir.join(".face.icon")).unwrap(), std::path::PathBuf::from(".face"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1237,7 +1237,8 @@ impl Bar {
             (Action::Run(c), 1) => sys::spawn(c),
             (Action::Media(c), 1) => sys::spawn(&format!("playerctl {c}")),
             (Action::Drive(dev), 1) => drive_open(st, dev),
-            (Action::Drive(dev), 3) => drive_eject(st, dev),
+            // ask first (a popup under the drive), then eject
+            (Action::Drive(dev), 3) => self.ask_eject(st, dev, hit),
             (Action::Status, 1) => self.picker("quick", hit),
             (Action::Status | Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
             (Action::Status, 4) => sys::spawn("dusk-osd volume up"),
@@ -1268,6 +1269,23 @@ impl Bar {
         false
     }
 
+    /// "Eject MY STICK?" under the drive's icon; Eject runs the eject script.
+    fn ask_eject(&self, st: &State, dev: &str, hit: &Hit) {
+        let (Some(d), Some(script)) = (st.drives.iter().find(|d| d.dev == dev), eject_script(st, dev)) else { return };
+        let text = if d.mount().is_some() { "Unmounts it so it's safe to unplug" } else { "Powers it off so it's safe to unplug" }.to_string();
+        let anchor = self.mon_x as f64 + (hit.x0 + hit.x1) / 2.0;
+        let gap = 6;
+        let bottom = self.cfg.bar.position == "bottom";
+        let y = if bottom { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.h as i32 + gap };
+        let mut cmd = std::process::Command::new("dusk-pick");
+        cmd.args(["confirm", "--x", &(anchor.round() as i32).to_string(), "--y", &y.to_string()]);
+        if bottom {
+            cmd.arg("--up");
+        }
+        cmd.args(["--title", &format!("Eject {}?", d.label()), "--text", &text, "--ok", "Eject", "--icon", icons::USB, "--cmd", &script]);
+        let _ = cmd.spawn();
+    }
+
     fn picker(&self, name: &str, hit: &Hit) {
         let anchor = self.mon_x as f64 + (hit.x0 + hit.x1) / 2.0;
         let gap = 6;
@@ -1296,9 +1314,10 @@ fn drive_open(st: &State, dev: &str) {
     let _ = std::process::Command::new("sh").args(["-c", &script]).spawn();
 }
 
-/// Unmount every partition of a drive and power it off, so it's safe to unplug.
-fn drive_eject(st: &State, dev: &str) {
-    let Some(d) = st.drives.iter().find(|d| d.dev == dev) else { return };
+/// The shell script that unmounts every partition of a drive and powers it off, so it's safe
+/// to unplug (and says so, or why not). None if the drive is gone.
+fn eject_script(st: &State, dev: &str) -> Option<String> {
+    let d = st.drives.iter().find(|d| d.dev == dev)?;
     let label = d.label().replace('\'', "");
     let unmounts: String = d.parts.iter().filter(|p| p.mount.is_some()).map(|p| format!("udisksctl unmount --no-user-interaction -b /dev/{} >/tmp/dusk-eject.$$ 2>&1 || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t eject {label}' \"$(cat /tmp/dusk-eject.$$)\"; rm -f /tmp/dusk-eject.$$; exit; }}; ", p.name)).collect();
     let script = format!(
@@ -1306,7 +1325,7 @@ fn drive_eject(st: &State, dev: &str) {
          {unmounts}rm -f /tmp/dusk-eject.$$; udisksctl power-off --no-user-interaction -b /dev/{dev} >/dev/null 2>&1; \
          notify-send -a Drives -i drive-removable-media '{label} ejected' 'Safe to unplug.'"
     );
-    let _ = std::process::Command::new("sh").args(["-c", &script]).spawn();
+    Some(script)
 }
 
 fn i3_cmd(c: &str) {

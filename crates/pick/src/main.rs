@@ -9,6 +9,7 @@
 
 mod calc;
 mod calendar;
+mod confirm;
 mod color;
 mod drop;
 mod clip;
@@ -38,25 +39,36 @@ pub struct Args {
     pub up: bool,
     /// screenshot: skip the panel and capture right away.
     pub mode: Option<String>,
+    /// confirm: what it asks, the action button, its icon, and the command it runs.
+    pub title: Option<String>,
+    pub text: Option<String>,
+    pub ok: Option<String>,
+    pub icon: Option<String>,
+    pub cmd: Option<String>,
 }
 
 fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let kind = it.next()?;
-    let mut a = Args { kind, x: None, y: None, up: false, mode: None };
+    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None };
     while let Some(s) = it.next() {
         match s.as_str() {
             "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
             "--y" => a.y = it.next().and_then(|v| v.parse().ok()),
             "--up" => a.up = true,
             "--mode" => a.mode = it.next(),
+            "--title" => a.title = it.next(),
+            "--text" => a.text = it.next(),
+            "--ok" => a.ok = it.next(),
+            "--icon" => a.icon = it.next(),
+            "--cmd" => a.cmd = it.next(),
             _ => {}
         }
     }
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -92,6 +104,7 @@ fn run(args: Args) -> Res<()> {
         "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
         "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
         "power" => power::run(xc, &cfg, &args),
+        "confirm" => confirm::run(xc, &cfg, &args),
         "emoji" => emoji::run(xc, &cfg),
         "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),
