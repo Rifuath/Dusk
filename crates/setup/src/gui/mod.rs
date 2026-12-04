@@ -164,6 +164,25 @@ pub(super) struct App {
     quit_armed: bool,
 }
 
+/// Only one Dusk Settings at a time. The open one owns this X selection; the X server drops
+/// it when that process exits (crash included), so there's no lock file to go stale.
+/// Claimed before the window is mapped, and checked after, so two quick launches can't both win.
+fn claim_single_instance(xc: &Xc, win: Window) -> Res<bool> {
+    let sel = xc.conn.intern_atom(false, b"_DUSK_SETTINGS")?.reply()?.atom;
+    if xc.conn.get_selection_owner(sel)?.reply()?.owner != x11rb::NONE {
+        return Ok(false);
+    }
+    xc.conn.set_selection_owner(win, sel, x11rb::CURRENT_TIME)?;
+    Ok(xc.conn.get_selection_owner(sel)?.reply()?.owner == win)
+}
+
+/// Focus the Dusk Settings that's already open (i3 switches to its workspace).
+fn focus_running() {
+    if let Ok(mut i3) = dusk_core::i3::I3::connect() {
+        let _ = i3.command(r#"[class="dusk-settings"] focus"#);
+    }
+}
+
 impl App {
     /// Hardware facts; waits for the background check if it isn't back yet (rare: it's quick).
     fn hw(&mut self) -> &Hw {
@@ -230,6 +249,11 @@ pub fn run() -> Res<()> {
     xc.conn.change_property32(PropMode::REPLACE, win, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &hints)?;
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    if !claim_single_instance(&xc, win)? {
+        // already open: bring that window up instead of opening a second one
+        focus_running();
+        return Ok(());
+    }
     xc.conn.map_window(win)?;
     xc.conn.flush()?;
     let keymap = Keymap::load(&xc)?;
