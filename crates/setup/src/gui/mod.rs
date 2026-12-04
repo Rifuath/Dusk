@@ -11,13 +11,14 @@ mod fonts;
 mod icons;
 mod job;
 mod ui;
+mod wallaccent;
 mod wallconv;
 
 use crate::detect::{detect, Hw};
 use crate::render;
 use dusk_core::theme::ACCENTS;
 use dusk_core::x::{self, Keymap, Res, Xc};
-use dusk_core::{Config, Palette};
+use dusk_core::{Config, Palette, Rgb};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
@@ -134,6 +135,10 @@ pub(super) struct App {
     pub(super) icons: icons::IconState,
     /// The "/" search over every setting.
     search: Option<Search>,
+    /// The wallpaper's accent colour, for the path it was worked out from.
+    wall_accent: Option<(PathBuf, Option<Rgb>)>,
+    /// The accent before "Accent from wallpaper" was switched on (switching off brings it back).
+    accent_before: Option<String>,
     /// q / Esc was pressed once with unsaved changes; the next one closes anyway.
     quit_armed: bool,
 }
@@ -227,6 +232,8 @@ pub fn run() -> Res<()> {
         bar_section: "right".into(),
         icons: icons::IconState::default(),
         search: None,
+        wall_accent: None,
+        accent_before: None,
         quit_armed: false,
     };
     let mut inp = Input::default();
@@ -657,11 +664,17 @@ fn search_overlay(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
 
 #[allow(clippy::too_many_arguments)]
 fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) -> Res<bool> {
+    let before = app.cfg.to_toml();
+    // "Wallpaper" accent: follow the wallpaper as it changes
+    if app.cfg.accent_from_wallpaper {
+        if let Some(c) = wallpaper_accent(app) {
+            app.cfg.accent = c.to_hex();
+        }
+    }
     let pal = app.cfg.palette();
     let (family, _) = app.cfg.font_parts();
     let fonts = Fonts::new(&family);
     let surf = x::new_surface(w, h);
-    let before = app.cfg.to_toml();
     let had_click = inp.click.is_some();
     let again;
     {
@@ -815,6 +828,27 @@ pub(super) fn apply(app: &mut App) {
     }
 }
 
+/// The accent colour of the current wallpaper (worked out once per file).
+fn wallpaper_accent(app: &mut App) -> Option<Rgb> {
+    let text = app.wall_text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let path = expand(text);
+    if let Some((p, c)) = &app.wall_accent {
+        if *p == path {
+            return *c;
+        }
+    }
+    let c = image::open(&path).ok().and_then(|img| {
+        let small = img.thumbnail(96, 96).to_rgba8();
+        let px = small.pixels().filter(|p| p[3] > 127).map(|p| [p[0], p[1], p[2]]);
+        wallaccent::pick(px).map(|[r, g, b]| Rgb(r, g, b))
+    });
+    app.wall_accent = Some((path, c));
+    c
+}
+
 fn expand(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(r) => dusk_core::config::home().join(r),
@@ -888,9 +922,13 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
         }
     }
 
-    let cy = row(ui, area, &mut y, "Accent colour", "Highlights");
+    let auto = app.cfg.accent_from_wallpaper;
+    let cy = row(ui, area, &mut y, "Accent colour", if auto { "From the wallpaper (switch it off on the Wallpaper page)" } else { "Highlights" });
     let sw_x = right(area) - ACCENTS.len() as f64 * 23.0;
-    ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS);
+    if ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS) {
+        app.cfg.accent_from_wallpaper = false;
+        app.accent_before = None;
+    }
 
     let cy = row(ui, area, &mut y, "Background darkness", "0% = the theme as designed");
     let mut d = app.cfg.darken;
@@ -1116,6 +1154,35 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     if ui.button("clearwall", R::new(bx + 120.0, y + 60.0, 110.0, 30.0), "Use colour", false) {
         app.wall_text.clear();
     }
+    // the accent colour can follow the wallpaper
+    let acy = y + 118.0;
+    let wall_c = wallpaper_accent(app);
+    let ar = R::new(bx - 12.0, acy - 16.0, right(area) - bx + 24.0, 32.0);
+    ui.rect(ar, 8.0, ui.p.mantle);
+    ui.row_r = Some(ar);
+    ui.index_row("Accent from wallpaper", "Bar, borders and pickers take the wallpaper's colour", ar);
+    ui.f.body.draw_clipped(ui.cr, "Accent from wallpaper", bx, acy, right(area) - bx - 80.0, ui.p.text);
+    let dot = wall_c.unwrap_or(ui.p.overlay0);
+    ui.cr.arc(right(area) - 54.0, acy, 6.0, 0.0, std::f64::consts::TAU);
+    x::set(ui.cr, dot);
+    let _ = ui.cr.fill();
+    let mut on = app.cfg.accent_from_wallpaper;
+    if ui.toggle("accentwall", right(area), acy, &mut on) {
+        if !on {
+            app.cfg.accent_from_wallpaper = false;
+            // back to the colour from before (or the theme's own)
+            app.cfg.accent = app.accent_before.take().unwrap_or_else(|| {
+                dusk_core::theme::THEMES.iter().find(|t| t.0 == app.cfg.theme).map(|t| t.2.to_string()).unwrap_or_else(|| "pink".into())
+            });
+        } else if let Some(c) = wall_c {
+            app.accent_before = Some(app.cfg.accent.clone());
+            app.cfg.accent_from_wallpaper = true;
+            app.cfg.accent = c.to_hex();
+        } else {
+            ui.changed = false;
+            app.status = ("This wallpaper has no clear colour to use (or there's no wallpaper)".into(), true);
+        }
+    }
     let new_path = if app.wall_text.trim().is_empty() { None } else { Some(expand(app.wall_text.trim())) };
     if new_path != app.cfg.wallpaper.path {
         app.cfg.wallpaper.path = new_path;
@@ -1237,6 +1304,8 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+o", "quick settings"),
         ("mod+Tab", "switch windows"),
         ("mod+Shift+v", "clipboard history"),
+        ("mod+n", "notifications"),
+        ("mod+grave", "dropdown terminal"),
         ("mod+period", "emoji"),
         ("mod+Shift+n", "Wi-Fi"),
         ("mod+Shift+b", "Bluetooth"),
@@ -1463,6 +1532,9 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     section(ui, area, &mut y, "Notifications");
     let cy = row(ui, area, &mut y, "Show notifications", "dusk-notify popups under the bar");
     ui.toggle("notif", right(area), cy, &mut app.cfg.panels.notifications);
+    if ui.button("testnote", R::new(right(area) - 60.0 - 104.0, cy - 14.0, 104.0, 28.0), "Send a test", false) {
+        dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
+    }
     let cy = row(ui, area, &mut y, "Stay on screen", "Critical ones stay until clicked");
     let mut t = app.cfg.panels.notify_timeout as f64;
     if ui.stepper("ntime", right(area), cy, &mut t, 2.0, 30.0, 1.0, &|v| format!("{v} s")) {
@@ -1480,13 +1552,10 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
         }
         ui.changed = false; // not a config change
     }
+    let cy = row(ui, area, &mut y, "Keep a history", "Missed ones too, for mod+n; apps can opt out");
+    ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys");
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
-    y += 14.0;
-    if ui.button("testnote", R::new(area.x, y, 170.0, 32.0), "Send a test", false) {
-        dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
-    }
-
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

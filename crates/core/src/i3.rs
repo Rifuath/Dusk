@@ -21,6 +21,17 @@ pub struct Workspace {
     pub focused: bool,
     pub urgent: bool,
     pub output: String,
+    /// Where windows go (the output minus docks such as the bar).
+    #[serde(default)]
+    pub rect: WsRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+pub struct WsRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 pub struct I3 {

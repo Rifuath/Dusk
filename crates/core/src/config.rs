@@ -13,8 +13,11 @@ pub struct Config {
     /// Pango font description used by the bar and pickers.
     pub font: String,
     pub terminal: String,
-    /// Accent colour name from the Mocha palette (mauve, blue, lavender, pink, peach, …).
+    /// Accent colour name from the Mocha palette (mauve, blue, lavender, pink, peach, …), or a
+    /// "#rrggbb" colour.
     pub accent: String,
+    /// Take the accent from the wallpaper's colours (Settings keeps `accent` in step).
+    pub accent_from_wallpaper: bool,
     pub i3: I3Config,
     pub bar: BarConfig,
     pub wallpaper: WallConfig,
@@ -102,11 +105,13 @@ pub struct PanelsConfig {
     pub osd: bool,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
     pub clipboard: bool,
+    /// Keep notifications for the history picker (mod+n).
+    pub notify_history: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, clipboard: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, clipboard: true, notify_history: true }
     }
 }
 
@@ -201,6 +206,7 @@ impl Default for Config {
             font: "JetBrainsMono Nerd Font 9".into(),
             terminal: "kitty".into(),
             accent: "pink".into(),
+            accent_from_wallpaper: false,
             i3: I3Config::default(),
             bar: BarConfig::default(),
             wallpaper: WallConfig::default(),

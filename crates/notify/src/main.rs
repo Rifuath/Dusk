@@ -8,6 +8,9 @@
 //! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a track
 //!   starts or changes, a card with cover art and ⏮ ⏯ ⏭ buttons appears.
 //! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
+//! * History: every notification (also the ones Do-Not-Disturb hid) goes to
+//!   ~/.cache/dusk/notes for `dusk-pick notes` (mod+n). Apps can opt out with the
+//!   "transient" hint; Settings → Panels & alerts turns it off.
 //!
 //! Idle cost: zero wake-ups — it sleeps until a message, a player change or an expiry.
 
@@ -76,6 +79,10 @@ struct Server {
     tx: Sender<Cmd>,
     next: Arc<AtomicU32>,
     default_timeout: u32,
+    /// Keep a history (Settings → Panels & alerts).
+    history: bool,
+    /// This run's id in the history (notification ids restart every run).
+    sid: u64,
 }
 
 fn pixels(v: &OwnedValue) -> Option<Pixels> {
@@ -122,6 +129,21 @@ impl Server {
             .or_else(|| hint_str(&hints, "image_path"))
             .or_else(|| (!app_icon.is_empty()).then(|| app_icon.clone()))
             .or_else(|| hint_str(&hints, "desktop-entry").and_then(|d| icons::desktop_icon(&d)));
+        let transient = hints.get("transient").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+        if self.history && !transient && !(summary.is_empty() && body.is_empty()) {
+            let n = dusk_core::notes::Note {
+                ms: now_ms(),
+                sid: self.sid,
+                id,
+                urgency,
+                missed: urgency < 2 && dnd(),
+                app: app_name.clone(),
+                summary: summary.clone(),
+                body: body.clone(),
+                icon: icon.clone().unwrap_or_default(),
+            };
+            let _ = dusk_core::notes::append(&sys::cache_dir().join("notes"), &n);
+        }
         let actions = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect();
         let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image })));
         id
@@ -164,6 +186,10 @@ fn escape(s: &str) -> String {
     // decode the entities apps send, then re-escape for pango
     let s = s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'");
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 fn dnd() -> bool {
@@ -226,10 +252,11 @@ fn run() -> Res<()> {
     let (tx, rx) = channel::<Cmd>();
     let next = Arc::new(AtomicU32::new(1));
     let default_timeout = cfg.panels.notify_timeout.max(1);
+    let (history, sid) = (cfg.panels.notify_history, now_ms());
     // The instance we just replaced may still hold the bus name for a moment.
     let mut conn = None;
     for _ in 0..30 {
-        let server = Server { tx: tx.clone(), next: next.clone(), default_timeout };
+        let server = Server { tx: tx.clone(), next: next.clone(), default_timeout, history, sid };
         match zbus::blocking::connection::Builder::session()?.name(IFACE)?.serve_at(PATH, server)?.build() {
             Ok(c) => {
                 conn = Some(c);

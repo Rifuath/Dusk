@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.14.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.15.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -22,8 +22,8 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power — two-tone module pills |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
-| `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, type to search, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`) |
+| `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
@@ -74,6 +74,11 @@ reloads in place.
 - **Top bar** also has position, height and clock format.
 - **Wallpaper:** pick a GIF/PNG/JPG (or drop one on the window), fill or fit, frame-rate cap, pause
   rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
+  **Accent from wallpaper** is a switch next to the picture: it takes the accent from the
+  wallpaper (its most common vivid colour, made light enough to read; the dot shows it) and
+  keeps following it when you change the wallpaper, so the bar, borders, pickers, GTK apps and
+  lock screen re-tint on Apply. Switch it off and your previous accent comes back; picking a
+  swatch on the Appearance page turns it off too.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, now-playing
   card, preview button.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
@@ -81,8 +86,9 @@ reloads in place.
 - **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
-- **Panels & alerts:** weather city and units, notifications on/off, how long they stay,
-  Do-Not-Disturb, the volume/brightness popup on/off, and a test button.
+- **Panels & alerts:** weather city and units, notifications on/off (with a test button), how
+  long they stay, Do-Not-Disturb, notification history on/off, the volume/brightness popup
+  on/off.
 - **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
   a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
   are kept); your installed icon themes as cards with sample icons; click one to use it.
@@ -148,6 +154,18 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   (every word must match; "image" finds pictures); Enter keeps the results, Esc clears. `q` or
   Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
   secret are never kept. Turn it off in Settings → Night & power.
+- **Notification history** (`mod+n`): every notification, including the ones Do-not-disturb
+  kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
+  one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
+  last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`
+  copies. `x`, `dd` or Delete dismisses one, `D` twice clears them all. `/` searches; Enter keeps
+  the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
+  apps can opt out of history by marking a notification transient. Turn it off in Settings →
+  Panels & alerts.
+- **Dropdown terminal** (`mod+grave`, the key above Tab): your terminal across the top of the
+  screen, under the bar. Press again to hide it; whatever runs in it keeps running, and it comes
+  back on whichever workspace you're on. Works with kitty, alacritty, wezterm, xterm, urxvt
+  and st.
 - **Emoji** (`mod+period`): a grid of big emoji with category tabs, the ones you use most in
   "Frequently used" at the top. `h j k l` move, `Tab` / `Shift+Tab` jump between categories,
   `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and last; Enter or Space copies it. `/`
@@ -195,6 +213,8 @@ user pill and a password pill.
 | `mod+o` | quick settings panel (right edge) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
+| `mod+n` | notification history |
+| `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |
 | `mod+Escape` / `mod+Shift+e` | power menu (press Enter twice for log out, reboot, shut down) |
@@ -231,7 +251,8 @@ You can edit it by hand too:
 ```toml
 theme = "manhattan"  # or "mocha"
 darken = 0.0
-accent = "pink"
+accent = "pink"            # a colour name, or "#rrggbb"
+accent_from_wallpaper = false
 font = "JetBrainsMono Nerd Font 9"
 terminal = "kitty"
 
@@ -249,6 +270,7 @@ notify_timeout = 6
 media_card = true
 osd = true              # volume / brightness popup
 clipboard = true        # clipboard history (dusk-clip)
+notify_history = true   # notification history (mod+n)
 
 [gtk]
 icon_theme = "Papirus-Dark"
@@ -352,6 +374,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.15.0 | Notification history picker (mod+n), dropdown terminal (mod+grave), accent colour from the wallpaper (switch on the Wallpaper page) |
 | 0.14.0 | Dusk Settings: vim keys (j k move, h l change, Tab pages), / search over every setting, q / Esc close, new tiled look |
 | 0.13.0 | New clipboard history picker (cards, thumbnails, full preview, vim keys, `/` search, `x` / `dd` to forget) |
 | 0.12.0 | New emoji picker (grid, category tabs, vim keys, `/` search); shortcuts popup scrolls with vim keys and searches with `/` |

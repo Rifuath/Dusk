@@ -4,6 +4,7 @@ pub mod config;
 pub mod gamma;
 pub mod i3;
 pub mod icons;
+pub mod notes;
 pub mod sys;
 pub mod theme;
 pub mod x;

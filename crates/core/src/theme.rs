@@ -13,6 +13,14 @@ impl Rgb {
         let f = |c: u8| (c as f64 * k).round() as u8;
         Rgb(f(self.0), f(self.1), f(self.2))
     }
+    /// "#rrggbb" (or "rrggbb").
+    pub fn parse_hex(s: &str) -> Option<Rgb> {
+        let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(h, 16).ok().map(Rgb::hex)
+    }
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
@@ -121,6 +129,8 @@ impl Palette {
 
     pub fn with_accent(mut self, name: &str) -> Self {
         if let Some((_, c)) = self.named().into_iter().find(|(n, _)| *n == name) {
+            self.accent = c;
+        } else if let Some(c) = Rgb::parse_hex(name) {
             self.accent = c;
         }
         self

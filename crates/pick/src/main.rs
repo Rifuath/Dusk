@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys
+//!             | emoji | clip | windows | color | keys | notes | drop
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -10,6 +10,7 @@
 mod calc;
 mod calendar;
 mod color;
+mod drop;
 mod clip;
 mod clipdata;
 mod emoji;
@@ -17,6 +18,7 @@ mod emojidata;
 mod keyparse;
 mod keys;
 mod list;
+mod notes;
 mod panels;
 mod quick;
 mod shot;
@@ -51,7 +53,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -65,6 +67,10 @@ fn main() {
 }
 
 fn run(args: Args) -> Res<()> {
+    // not a popup: just shows or hides the dropdown terminal
+    if args.kind == "drop" || args.kind == "dropdown" {
+        return drop::run(&Config::load());
+    }
     // Only one picker at a time: a second invocation closes the first (toggle behaviour).
     if single_instance_toggle(&args.kind) {
         return Ok(());
@@ -86,6 +92,7 @@ fn run(args: Args) -> Res<()> {
         "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),
         "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),
+        "notes" | "notifications" | "history" => notes::run(xc, &cfg),
         _ => {
             eprintln!("{USAGE}");
             Ok(())
