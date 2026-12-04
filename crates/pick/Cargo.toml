@@ -10,3 +10,4 @@ dusk-core.workspace = true
 cairo-rs.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
+qrcode = { version = "0.14", default-features = false }

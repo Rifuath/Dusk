@@ -20,6 +20,8 @@ mod keys;
 mod list;
 mod notes;
 mod panels;
+mod hotspot;
+mod qr;
 mod quick;
 mod shot;
 mod sources;

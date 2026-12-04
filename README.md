@@ -119,17 +119,32 @@ Everything works from the keyboard too:
 
 `mod+o`, or the sliders button on the bar, opens a panel on the right edge of the screen:
 
-- **Tiles:** Wi-Fi, Bluetooth, Do not disturb, Keep awake, Night light, Power saver, Microphone,
-  Screenshot (area).
+- **Tiles:** Wi-Fi, Bluetooth, Hotspot, Microphone, Do not disturb, Keep awake, Night light,
+  Power saver.
 - **Sliders:** volume and brightness (brightness only when there's a backlight).
 - **Now playing** with ⏮ ⏯ ⏭, when something is playing.
-- **Settings, Lock, Power** buttons.
+- **Screenshot, Settings, Lock, Power** buttons.
+
+Wi-Fi, Bluetooth and Hotspot have a **details page** inside the panel (the › on the tile):
+
+- **Wi-Fi:** networks to join (asks for the password when needed), and **Share** shows the
+  connected network as a QR code that a phone camera can join.
+- **Bluetooth:** devices to connect, disconnect or pair (it searches while the page is open).
+- **Hotspot:** shares your Wi-Fi connection with other devices. Change its name and password,
+  or show a QR code to join. It runs beside your Wi-Fi on a second, virtual interface, so it
+  stays on the same channel as your network. Creating that interface needs root once per boot:
+  the panel asks for your password and passes it to `sudo`. It needs `dnsmasq` (installed by
+  Dusk; on older installs run `sudo pacman -S dnsmasq`).
 
 It's driven with vim keys: `h` `j` `k` `l` move (arrows work too), and on a slider `h` / `l`
-change it by 5 and `H` / `L` by 1. `Enter` or `Space` toggles or presses, `m` mutes, `o` opens
-the full Wi-Fi / Bluetooth / audio picker, `g` / `G` jump to the top / bottom, and `q` or
-`Esc` closes it. With the mouse you can click tiles, drag or scroll the sliders, and
-right-click a tile for its picker. The bar updates right away when you switch something.
+change it by 5 and `H` / `L` by 1. `Enter` or `Space` toggles or presses, `o` opens a tile's
+details page (or the audio picker from the mic and volume), `m` mutes, `g` / `G` jump to the
+top / bottom, and `q` or `Esc` closes it. On a details page, `j` / `k` (`Ctrl-d` / `Ctrl-u` for
+half a page) move, `Enter` or `l` connects or edits, `h` or `Esc` goes back, `t` switches it on
+or off, `s` shows the QR code, `r` scans again, `dd` forgets a network or device, and `y` copies
+the password from the QR view. With the mouse you can click tiles, drag or scroll the sliders,
+and click a tile's › (or right-click it) for its details page. The bar updates right away when
+you switch something.
 
 Older configs don't have the bar button yet: add **Quick settings** in Settings → Top bar.
 

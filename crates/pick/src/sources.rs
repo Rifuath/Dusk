@@ -240,7 +240,7 @@ pub fn volume_step(up: bool) {
 
 // ---------------------------------------------------------------- wifi
 
-fn wifi(p: &Palette) -> Vec<Item> {
+pub fn wifi(p: &Palette) -> Vec<Item> {
     let raw = output("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"]);
     let mut best: HashMap<String, (bool, u8, String)> = HashMap::new();
     for l in raw.lines() {
@@ -282,7 +282,7 @@ fn wifi(p: &Palette) -> Vec<Item> {
 
 // ---------------------------------------------------------------- bluetooth
 
-fn bt_powered() -> bool {
+pub fn bt_powered() -> bool {
     output("bluetoothctl", &["show"]).lines().any(|l| l.trim() == "Powered: yes")
 }
 
@@ -299,7 +299,7 @@ fn bt_list(args: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn bluetooth(p: &Palette) -> Vec<Item> {
+pub fn bluetooth(p: &Palette) -> Vec<Item> {
     if !bt_powered() {
         return vec![];
     }
