@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.16.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.16.1** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -388,6 +388,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.16.1 | Dusk Settings opens faster and never freezes: slow work (hardware check, fonts, wallpaper preview, picture scan) runs on a background queue with loading spinners; wallpaper thumbnails are cached; the GPU is found without waking it; sidebar, row text and footer no longer get cut off or overlap |
 | 0.16.0 | Mouse & touchpad page in Dusk Settings (tap to click with 1/2/3 fingers = left/right/middle, disable while typing, natural scrolling, pointer speed); quick settings button moved to the right of the bar |
 | 0.15.0 | Notification history picker (mod+n), dropdown terminal (mod+grave), accent colour from the wallpaper (switch on the Wallpaper page) |
 | 0.14.0 | Dusk Settings: vim keys (j k move, h l change, Tab pages), / search over every setting, q / Esc close, new tiled look |
