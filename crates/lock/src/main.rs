@@ -419,7 +419,7 @@ fn rgba(cr: &cairo::Context, c: Rgb, a: f64) {
 // you (avatar, name, password) a little below the middle, the music card near the bottom.
 const AVATAR_R: f64 = 50.0;
 /// Date line to the bottom of the password pill: one group, centred (a little high) on screen.
-const STACK_H: f64 = 66.0 + 44.0 + 64.0 + 2.0 * AVATAR_R + 28.0 + 24.0 + 44.0;
+const STACK_H: f64 = 66.0 + 44.0 + 64.0 + 2.0 * AVATAR_R + 30.0 + 42.0 + 44.0;
 const PILL_W: f64 = 300.0;
 const CARD_W: f64 = 360.0;
 
@@ -491,11 +491,11 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         cr.set_line_width(2.0);
         cr.arc(cx, ay, AVATAR_R + 1.0, 0.0, std::f64::consts::TAU);
         cr.stroke()?;
-        let ny = ay + AVATAR_R + 28.0;
+        let ny = ay + AVATAR_R + 30.0;
         ui.name.draw_centered(&cr, &ui.display_name, cx, ny, p.text);
 
         // the password pill: lock icon, dots or a hint, and a round ⏎ button
-        let (px, py, ph) = (cx - PILL_W / 2.0, ny + 24.0, 44.0);
+        let (px, py, ph) = (cx - PILL_W / 2.0, ny + 42.0, 44.0);
         let edge = match ui.status {
             Status::Wrong(_) => Some(p.red),
             Status::Checking => Some(p.yellow),
