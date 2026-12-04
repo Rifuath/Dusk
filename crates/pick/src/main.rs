@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color
+//!             | emoji | clip | windows | color | keys
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -11,6 +11,8 @@ mod calc;
 mod calendar;
 mod color;
 mod extra;
+mod keyparse;
+mod keys;
 mod list;
 mod panels;
 mod quick;
@@ -46,7 +48,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -80,6 +82,7 @@ fn run(args: Args) -> Res<()> {
         "emoji" => list::run(xc, &cfg, &args, sources::Kind::Emoji),
         "clip" | "clipboard" => list::run(xc, &cfg, &args, sources::Kind::Clip),
         "windows" | "switch" => switch::run(xc, &cfg),
+        "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),
         _ => {
             eprintln!("{USAGE}");
             Ok(())

@@ -923,6 +923,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Shift+s", "screenshot area"),
         ("mod+p", "eyedropper"),
         ("mod+comma", "these settings"),
+        ("mod+slash", "all shortcuts"),
         ("mod+q", "close window"),
         ("mod+r", "resize mode"),
     ];

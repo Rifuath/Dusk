@@ -11,6 +11,7 @@ pub const RUN_COMMAND: u32 = 0;
 pub const GET_WORKSPACES: u32 = 1;
 pub const SUBSCRIBE: u32 = 2;
 pub const GET_TREE: u32 = 4;
+pub const GET_CONFIG: u32 = 9;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Workspace {
@@ -88,6 +89,12 @@ impl I3 {
 
     pub fn tree(&mut self) -> io::Result<Value> {
         self.request(GET_TREE, "")
+    }
+
+    /// The config i3 is running right now (as it was last loaded or reloaded).
+    pub fn config(&mut self) -> io::Result<String> {
+        let v = self.request(GET_CONFIG, "")?;
+        v.get("config").and_then(Value::as_str).map(str::to_string).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no config in reply"))
     }
 
     /// Subscribe this connection to events, e.g. `["workspace", "window"]`.
