@@ -204,8 +204,9 @@ pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
             return; // i3's scratchpad, and docks (the bar)
         }
         let class = n.get("window_properties").and_then(|p| p.get("class")).and_then(Value::as_str).unwrap_or("");
-        // outside a workspace = a dock; dusk's own popups and bars never count as windows
-        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) && !ws.is_empty() && !class.starts_with("dusk-") {
+        // outside a workspace = a dock; the bar never counts as a window (dusk's popups aren't
+        // managed by i3 at all, so they never get here; Dusk Settings is a normal window)
+        if n.get("window").map(|w| !w.is_null()).unwrap_or(false) && !ws.is_empty() && class != "dusk-bar" {
             let props = n.get("window_properties");
             let get = |k: &str| props.and_then(|p| p.get(k)).and_then(Value::as_str).unwrap_or("").to_string();
             out.push((

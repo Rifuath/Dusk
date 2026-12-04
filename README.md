@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.10.1** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.11.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -140,7 +140,7 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   Alt and press Tab to move along (Shift+Tab goes back), let go to switch. `h j k l` and the
   arrows move too, Enter switches, Esc closes, and you can click a tile. A quick Alt+Tab tap
   switches straight back without drawing anything. Icons come from the windows themselves, so
-  it opens instantly; the bar and dusk's own popups are never listed.
+  it opens instantly. Dusk Settings is listed like any window; the bar never is.
 
 ## More than one monitor
 
@@ -333,6 +333,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.11.0 | Keyboard shortcuts popup (mod+slash, read from the running i3 config); Dusk Settings shows in the window switcher |
 | 0.10.1 | Quick settings panel opens on the right edge |
 | 0.10.0 | Eyedropper (mod+p), real screenshot icon, new fast window switcher (icon strip, bar hidden) |
 | 0.9.0 | Night light, battery warnings, power saver, dim before lock, launcher calculator, clipboard history, emoji picker, window switcher, a bar per monitor |

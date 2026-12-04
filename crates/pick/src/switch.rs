@@ -158,7 +158,13 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     if wins.iter().any(|w| w.icon.is_none()) {
         let theme = if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() };
         for wn in wins.iter_mut().filter(|w| w.icon.is_none() && !w.info.class.is_empty()) {
-            wn.icon = dusk_core::icons::lookup(&wn.info.class.to_lowercase(), ICON, &theme).and_then(|f| dusk_core::icons::load(&f, ICON));
+            // Dusk Settings has no icon of its own: use the theme's settings icon
+            let names: &[&str] = if wn.info.class == "dusk-settings" { &["preferences-system", "preferences-desktop", "settings"] } else { &[] };
+            let class = wn.info.class.to_lowercase();
+            wn.icon = std::iter::once(class.as_str())
+                .chain(names.iter().copied())
+                .find_map(|n| dusk_core::icons::lookup(n, ICON, &theme))
+                .and_then(|f| dusk_core::icons::load(&f, ICON));
         }
         draw(&wins, sel, None)?;
     }
@@ -221,6 +227,9 @@ fn focus(i3c: &mut i3::I3, w: &WinInfo) -> Res<()> {
 
 /// "firefox" / "org.gnome.Nautilus" → "Firefox" / "Nautilus"
 fn app_name(w: &WinInfo) -> String {
+    if w.class == "dusk-settings" {
+        return "Dusk Settings".into();
+    }
     let c = w.class.rsplit('.').next().unwrap_or("");
     if c.is_empty() {
         return if w.title.is_empty() { "Window".into() } else { w.title.clone() };
@@ -337,6 +346,7 @@ mod tests {
         assert_eq!(app_name(&wi("firefox", "x")), "Firefox");
         assert_eq!(app_name(&wi("org.gnome.Nautilus", "x")), "Nautilus");
         assert_eq!(app_name(&wi("", "Untitled")), "Untitled");
+        assert_eq!(app_name(&wi("dusk-settings", "Dusk Settings")), "Dusk Settings");
     }
 
     #[test]
