@@ -397,6 +397,11 @@ pub enum Key {
     Other,
 }
 
+/// A keypad keysym (KP_Space ..= KP_Equal).
+fn is_keypad(sym: u32) -> bool {
+    (0xff80..=0xffbd).contains(&sym)
+}
+
 pub struct Keymap {
     min: u8,
     per: u8,
@@ -418,7 +423,10 @@ impl Keymap {
         let ctrl = state.contains(KeyButMask::CONTROL);
         let base = (code.saturating_sub(self.min)) as usize * self.per as usize;
         let get = |i: usize| self.syms.get(base + i).copied().unwrap_or(0);
-        let mut sym = if shift { get(1) } else { get(0) };
+        // Num Lock (Mod2) flips Shift on keypad keys, so the keypad types digits.
+        let numlock = state.contains(KeyButMask::MOD2);
+        let level1 = if numlock && is_keypad(get(1)) { !shift } else { shift };
+        let mut sym = if level1 { get(1) } else { get(0) };
         if sym == 0 {
             sym = get(0);
         }
@@ -438,6 +446,17 @@ impl Keymap {
             0xff56 => Key::PageDown,
             0xff50 => Key::Home,
             0xff57 => Key::End,
+            // keypad: KP_Space, KP_Equal and KP_Multiply..KP_9 are ASCII + 0xff80
+            0xff80 | 0xffbd | 0xffaa..=0xffb9 => Key::Char((sym - 0xff80) as u8 as char),
+            0xff95 => Key::Home,
+            0xff96 => Key::Left,
+            0xff97 => Key::Up,
+            0xff98 => Key::Right,
+            0xff99 => Key::Down,
+            0xff9a => Key::PageUp,
+            0xff9b => Key::PageDown,
+            0xff9c => Key::End,
+            0xff9f => Key::Delete,
             0x20..=0x7e | 0xa0..=0xff => {
                 let mut c = char::from_u32(sym).unwrap_or('?');
                 if caps && !shift {

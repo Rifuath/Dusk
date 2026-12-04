@@ -6,9 +6,10 @@
 //! dnsmasq) and NATs to the uplink. The card can run only one channel, so the hotspot follows
 //! the channel of the network it's on.
 //!
-//! Creating the interface needs root, once per boot: `sudo iw`, with the password typed in the
-//! quick settings panel (no polkit agent needed). Stopping the hotspot doesn't remove it, only
-//! tells NetworkManager to leave it alone, so turning it back on asks nothing.
+//! Creating the interface needs root, once per boot: `sudo iw`. The first time, sudo wants the
+//! password typed in the quick settings panel (no polkit agent needed); with it we also install
+//! a sudoers rule allowing just that `iw` command, so it never asks again. Stopping the hotspot
+//! doesn't remove the interface, only tells NetworkManager to leave it alone.
 
 use dusk_core::sys::{nmcli_fields, output};
 use std::io::Write;
@@ -17,6 +18,7 @@ use std::process::{Command, Stdio};
 
 pub const IFACE: &str = "dusk-ap";
 pub const CON: &str = "dusk-hotspot";
+pub const SUDOERS: &str = "/etc/sudoers.d/dusk-hotspot";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hotspot {
@@ -156,34 +158,81 @@ fn ap_mac(card: &str) -> Option<String> {
     Some(b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":"))
 }
 
-/// Create the virtual interface as root. `password` None = try without asking (sudo may
-/// still remember it).
-fn add_iface(card: &str, mac: &str, password: Option<&str>) -> Result<(), StartErr> {
-    let mut args = vec![];
+/// Run `sudo ARGS`; `password` None = don't ask (`-n`), else feed it on stdin.
+/// Ok(()) or Err(lower-cased stderr).
+fn sudo(args: &[&str], password: Option<&str>) -> Result<(), String> {
+    let mut a = vec![];
     match password {
-        Some(_) => args.extend(["-S", "-p", ""]),
-        None => args.push("-n"),
+        Some(_) => a.extend(["-S", "-p", ""]),
+        None => a.push("-n"),
     }
-    args.extend(["/usr/bin/iw", "dev", card, "interface", "add", IFACE, "type", "__ap", "addr", mac]);
+    a.extend_from_slice(args);
     let mut child = Command::new("sudo")
-        .args(&args)
+        .args(&a)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| StartErr::Msg(format!("sudo: {e}")))?;
-    if let (Some(pw), Some(mut i)) = (password, child.stdin.take()) {
-        let _ = writeln!(i, "{pw}");
+        .map_err(|e| format!("sudo: {e}"))?;
+    if let Some(mut i) = child.stdin.take() {
+        if let Some(pw) = password {
+            let _ = writeln!(i, "{pw}");
+        }
     }
-    let out = child.wait_with_output().map_err(|e| StartErr::Msg(e.to_string()))?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
-        return Ok(());
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).to_lowercase())
     }
-    let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
-    if password.is_none() && err.contains("password") {
+}
+
+/// The sudoers rule letting `user` create the hotspot interface without a password.
+pub fn sudoers_rule(user: &str) -> Option<String> {
+    let ok = !user.is_empty() && user.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)) && !user.starts_with('-');
+    ok.then(|| {
+        format!(
+            "# Written by Dusk: lets the quick settings hotspot create its interface without a password.\n\
+             {user} ALL=(root) NOPASSWD: /usr/bin/iw dev * interface add {IFACE} type __ap addr *\n"
+        )
+    })
+}
+
+/// Install the sudoers rule (checked by visudo first, so a bad file can't break sudo).
+fn install_rule(password: &str) {
+    let user = std::env::var("USER").unwrap_or_default();
+    let Some(rule) = sudoers_rule(&user) else { return };
+    let tmp = std::env::temp_dir().join(format!("dusk-sudoers-{}", std::process::id()));
+    if std::fs::write(&tmp, rule).is_err() {
+        return;
+    }
+    // sudo skips dotted names in sudoers.d, so the file only counts once visudo approves it
+    let script = format!(
+        "t=/etc/sudoers.d/.dusk-hotspot.tmp; install -m 0440 -o root -g root \"$1\" $t && visudo -cqf $t && mv $t {SUDOERS} || {{ rm -f $t; exit 1; }}"
+    );
+    let _ = sudo(&["sh", "-c", &script, "sh", tmp.to_str().unwrap_or_default()], Some(password));
+    let _ = std::fs::remove_file(&tmp);
+}
+
+/// Create the virtual interface as root. `password` None = try without asking (the sudoers
+/// rule, or sudo still remembering the password).
+fn add_iface(card: &str, mac: &str, password: Option<&str>) -> Result<(), StartErr> {
+    let r = sudo(&["/usr/bin/iw", "dev", card, "interface", "add", IFACE, "type", "__ap", "addr", mac], password);
+    let err = match r {
+        Ok(()) => {
+            if let Some(pw) = password {
+                install_rule(pw);
+            }
+            return Ok(());
+        }
+        Err(e) => e,
+    };
+    if err.contains("locked") || err.contains("failed login") {
+        Err(StartErr::Msg("Too many wrong tries: sudo is locked for ~10 minutes".into()))
+    } else if password.is_none() && err.contains("password") {
         Err(StartErr::NeedPassword)
     } else if err.contains("incorrect password") || err.contains("sorry, try again") {
-        Err(StartErr::Msg("Wrong password".into()))
+        Err(StartErr::Msg("Wrong password (3 wrong tries lock sudo for 10 min)".into()))
     } else if err.contains("not in the sudoers") || err.contains("not allowed") {
         Err(StartErr::Msg("Your account can't use sudo".into()))
     } else {

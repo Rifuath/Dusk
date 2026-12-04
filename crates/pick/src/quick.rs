@@ -221,7 +221,7 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     }
     let quarter = (inner - 3.0 * 8.0) / 4.0;
     rows.push([Item::Shot, Item::Settings, Item::Lock, Item::Power].iter().enumerate().map(|(i, it)| (*it, r(PAD + i as f64 * (quarter + 8.0), y, quarter, FOOT_H))).collect());
-    y += FOOT_H + PAD;
+    y += FOOT_H + HINT_H + PAD; // a line of key hints under the footer
     (rows, y)
 }
 
@@ -1404,10 +1404,27 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(It
                 }
             }
         }
+
+        // the keys for whatever has focus
+        if let Some((it, _)) = rows.get(focus.0).and_then(|r| r.get(focus.1)) {
+            let sy = fh - PAD - HINT_H / 2.0 + 2.0;
+            ui.small.draw_clipped(&cr, main_hint(*it), PAD + 2.0, sy, fw - PAD * 2.0, p.overlay0);
+        }
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
+}
+
+/// Key hints for the main page, by the focused item.
+fn main_hint(it: Item) -> &'static str {
+    match it {
+        Item::Vol => "h/l volume · H/L fine · m mute · o devices",
+        Item::Light => "h/l brightness · H/L fine · jk move · q close",
+        Item::Mic => "hjkl move · ⏎ mute · o devices · q close",
+        _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
+        _ => "hjkl move · ⏎ select · q close",
+    }
 }
 
 /// Panel background and outline.
@@ -1627,7 +1644,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                 Input::NetPassword(it) => (format!("Password for {}", it.label), true),
                 Input::HsName => ("Hotspot name".to_string(), false),
                 Input::HsPassword => ("Hotspot password (8–63 characters)".to_string(), false),
-                Input::Sudo => ("Your password — sudo creates the hotspot interface".to_string(), true),
+                Input::Sudo => ("Your password (asked only once) — sudo creates the hotspot".to_string(), true),
             };
             ui.small.draw_clipped(&cr, &label, PAD + 2.0, y0 + 7.0, fw - PAD * 2.0, p.subtext0);
             let (bx, by, bw, bh) = (PAD, y0 + 18.0, fw - PAD * 2.0, 32.0);
