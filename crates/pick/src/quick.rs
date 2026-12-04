@@ -1,4 +1,4 @@
-//! Quick settings: a panel on the left edge with toggle tiles (Wi-Fi, Bluetooth, Do not
+//! Quick settings: a panel on the right edge with toggle tiles (Wi-Fi, Bluetooth, Do not
 //! disturb, keep awake, night light, power saver, microphone, screenshot), volume and
 //! brightness sliders, what's
 //! playing with ⏮ ⏯ ⏭, and Settings / Lock / Power.
@@ -167,12 +167,12 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     (rows, y)
 }
 
-/// Left edge of the primary monitor, just under (or above) the bar, lined up with the window gaps.
-fn place_left(xc: &Xc, cfg: &Config, h: u16) -> Rect {
+/// Right edge of the primary monitor, just under (or above) the bar, lined up with the window gaps.
+fn place_right(xc: &Xc, cfg: &Config, h: u16) -> Rect {
     let mon = xc.primary_monitor();
     let gap = (cfg.i3.gaps as i32).max(6);
     let bar = cfg.bar.height as i32;
-    let x = mon.x as i32 + gap;
+    let x = mon.x as i32 + mon.w as i32 - gap - W as i32;
     let y = if cfg.bar.position == "bottom" { mon.y as i32 + mon.h as i32 - bar - gap - h as i32 } else { mon.y as i32 + bar + gap };
     Rect { x: x as i16, y: y as i16, w: W as u16, h }
 }
@@ -196,7 +196,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args) -> Res<()> {
     let mut st = State::read();
     let (mut rows, h) = layout(&st);
     // the panel keeps its size while open (media can't appear mid-way and shift things)
-    let rect = place_left(&xc, cfg, h as u16);
+    let rect = place_right(&xc, cfg, h as u16);
     let (win, gc) = xc.popup(rect, "dusk quick settings")?;
     let keymap = Keymap::load(&xc)?;
     let (mut row, mut col) = (0usize, 0usize);

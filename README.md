@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.10.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.10.1** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.png)
 
@@ -96,7 +96,7 @@ reloads in place.
 
 ## Quick settings
 
-`mod+o`, or the sliders button on the bar, opens a panel on the left edge of the screen:
+`mod+o`, or the sliders button on the bar, opens a panel on the right edge of the screen:
 
 - **Tiles:** Wi-Fi, Bluetooth, Do not disturb, Keep awake, Night light, Power saver, Microphone,
   Screenshot (area).
@@ -172,7 +172,7 @@ user pill and a password pill.
 | `mod+Shift+b` | Bluetooth picker |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
-| `mod+o` | quick settings panel (left edge) |
+| `mod+o` | quick settings panel (right edge) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+period` | emoji |
@@ -332,6 +332,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.10.1 | Quick settings panel opens on the right edge |
 | 0.10.0 | Eyedropper (mod+p), real screenshot icon, new fast window switcher (icon strip, bar hidden) |
 | 0.9.0 | Night light, battery warnings, power saver, dim before lock, launcher calculator, clipboard history, emoji picker, window switcher, a bar per monitor |
 | 0.8.0 | Quick settings panel on the left edge (tiles, sliders, now playing, vim keys) |
