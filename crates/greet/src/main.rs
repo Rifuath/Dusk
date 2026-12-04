@@ -18,9 +18,9 @@ use std::io::{stdout, Write};
 use std::time::Duration;
 
 const CACHE: &str = "/var/cache/dusk-greet/last";
-/// Panel size in cells (fits an 80x25 console).
-const PANEL_W: u16 = 46;
-const PANEL_H: u16 = 19;
+/// The login card, in cells (fits an 80x25 console).
+const CARD_W: u16 = 52;
+const CARD_H: u16 = 10;
 const PAD: u16 = 4;
 /// Boot messages (`[ OK ] Finished …`) can still land on the console after we start;
 /// redraw every couple of seconds for this long, then only on the minute and on keys.
@@ -393,25 +393,37 @@ const DIGITS: [[&str; 5]; 11] = [
     [" ", "█", " ", "█", " "],
 ];
 
-fn big_clock(t: &str) -> Vec<String> {
-    let mut rows = vec![String::new(); 5];
+/// The time in block digits; `scale` 2 makes every block twice as big (when there's room).
+fn big_clock(t: &str, scale: usize) -> Vec<String> {
+    let mut rows = vec![String::new(); 5 * scale];
     for (i, ch) in t.chars().enumerate() {
         let g = match ch {
             '0'..='9' => &DIGITS[ch as usize - '0' as usize],
             ':' => &DIGITS[10],
             _ => continue,
         };
-        for r in 0..5 {
+        for r in 0..5 * scale {
             if i > 0 {
-                rows[r].push(' ');
+                rows[r].push_str(&" ".repeat(scale));
             }
-            // double each block horizontally so digits look square on a terminal
-            rows[r].push_str(&g[r].chars().flat_map(|c| [c, c]).collect::<String>());
+            // each block 2 cells wide (cells are twice as tall as wide), times the scale
+            rows[r].push_str(&g[r / scale].chars().flat_map(|c| std::iter::repeat_n(c, 2 * scale)).collect::<String>());
         }
     }
     rows
 }
 
+/// "Good morning" / "Good afternoon" / "Good evening".
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+/// The screen: a big clock and the date, the login card under them, and a bar along the
+/// bottom with the keys. Everything is centred and scales with the console.
 fn draw(st: &St, p: &Paint) -> std::io::Result<()> {
     let mut o = stdout();
     let (cols, rows) = terminal::size()?;
@@ -421,51 +433,70 @@ fn draw(st: &St, p: &Paint) -> std::io::Result<()> {
     let at = |o: &mut std::io::Stdout, x: u16, y: u16, fg: C, bg: C, s: &str| -> std::io::Result<()> {
         queue!(o, cursor::MoveTo(x, y), SetForegroundColor(p.c(fg)), SetBackgroundColor(p.c(bg)), Print(s))
     };
+    let cx = |w: usize| cols.saturating_sub(w as u16) / 2;
 
-    // ---- the panel: a filled card whose top/bottom are half-block rows inset by one cell,
-    // which reads as rounded corners on a text console (only CP437 glyphs, so it works on a VT).
-    let pw: u16 = PANEL_W.min(cols);
-    let x0 = cols.saturating_sub(pw) / 2;
-    let y0 = rows.saturating_sub(PANEL_H + 2) / 2;
-    let edge = "▄".repeat(pw.saturating_sub(2) as usize);
+    // ---- how big: the clock doubles when the console has room for it
+    let scale = if rows >= 56 && cols >= 100 { 2 } else { 1 };
+    let clock = big_clock(&now.format("%H:%M").to_string(), scale);
+    let clock_h = clock.len() as u16;
+    // clock, a gap, the date, a gap, the card, the message line
+    let stack = clock_h + 1 + 1 + 2 + CARD_H + 2;
+    let mut y = rows.saturating_sub(stack + 1) / 2;
+
+    for line in &clock {
+        at(&mut o, cx(line.chars().count()), y, C::Accent, C::Bg, line)?;
+        y += 1;
+    }
+    y += 1;
+    let date = now.format("%A, %-d %B").to_string();
+    at(&mut o, cx(date.chars().count()), y, C::Dim, C::Bg, &date)?;
+    y += 3;
+
+    // ---- the card: a filled panel whose top/bottom rows are half blocks inset by one cell,
+    // which reads as rounded corners on a text console (CP437 glyphs, so it works on a VT)
+    let cw = CARD_W.min(cols.saturating_sub(2));
+    let x0 = cx(cw as usize);
+    let y0 = y;
+    let edge = "▄".repeat(cw.saturating_sub(2) as usize);
     at(&mut o, x0 + 1, y0, C::Panel, C::Bg, &edge)?;
-    for r in 1..PANEL_H - 1 {
-        at(&mut o, x0, y0 + r, C::Text, C::Panel, &" ".repeat(pw as usize))?;
+    for r in 1..CARD_H - 1 {
+        at(&mut o, x0, y0 + r, C::Text, C::Panel, &" ".repeat(cw as usize))?;
     }
-    at(&mut o, x0 + 1, y0 + PANEL_H - 1, C::Panel, C::Bg, &edge.replace('▄', "▀"))?;
+    at(&mut o, x0 + 1, y0 + CARD_H - 1, C::Panel, C::Bg, &edge.replace('▄', "▀"))?;
 
-    let lx = x0 + PAD;
-    let iw = pw.saturating_sub(2 * PAD) as usize; // content width
-
+    let pad = PAD.min(cw / 8);
+    let lx = x0 + pad;
+    let iw = cw.saturating_sub(2 * pad) as usize; // content width
+    // greeting on the left, the machine's name on the right
     queue!(o, SetAttribute(Attribute::Bold))?;
-    at(&mut o, lx, y0 + 2, C::Text, C::Panel, "Welcome!")?;
+    let hello = greeting(now.hour());
+    at(&mut o, lx, y0 + 2, C::Text, C::Panel, hello)?;
     queue!(o, SetAttribute(Attribute::NormalIntensity))?;
-
-    for (i, line) in big_clock(&now.format("%H:%M").to_string()).iter().enumerate() {
-        at(&mut o, lx, y0 + 4 + i as u16, C::Accent, C::Panel, line)?;
-    }
-    at(&mut o, lx, y0 + 10, C::Dim, C::Panel, &now.format("%A, %B %-d").to_string())?;
+    let host: String = st.host.chars().take(iw.saturating_sub(hello.len() + 2)).collect();
+    at(&mut o, lx + (iw - host.chars().count()) as u16, y0 + 2, C::Dim, C::Panel, &host)?;
 
     let dots = "•".repeat(st.pass.chars().count());
-    pill(&mut o, p, lx, y0 + 12, iw, "user", &st.user, "username", st.field == Field::User)?;
-    pill(&mut o, p, lx, y0 + 14, iw, "pass", &dots, "password", st.field == Field::Pass)?;
+    pill(&mut o, p, lx, y0 + 4, iw, "user", &st.user, "username", st.field == Field::User)?;
+    pill(&mut o, p, lx, y0 + 6, iw, "pass", &dots, "password", st.field == Field::Pass)?;
 
-    let sess = st.sessions.get(st.sess).map(|s| s.name.as_str()).unwrap_or("i3");
-    let (l, r) = if p.vt { ("<", ">") } else { ("‹", "›") };
-    let left = format!("{l} {sess} {r}");
-    at(&mut o, lx, y0 + 16, C::Dim, C::Panel, &left)?;
-    let host: String = st.host.chars().take(iw.saturating_sub(left.chars().count() + 2)).collect();
-    at(&mut o, lx + (iw - host.chars().count()) as u16, y0 + 16, C::Dim, C::Panel, &host)?;
-
-    // ---- under the panel
-    let cx = |w: usize| cols.saturating_sub(w as u16) / 2;
+    // ---- under the card: what happened (wrong password, shutting down…)
     if !st.msg.is_empty() {
         let c = if st.msg_err { C::Red } else { C::Green };
-        at(&mut o, cx(st.msg.chars().count()), y0 + PANEL_H + 1, c, C::Bg, &st.msg)?;
+        let m: String = st.msg.chars().take(cols as usize).collect();
+        at(&mut o, cx(m.chars().count()), y0 + CARD_H + 1, c, C::Bg, &m)?;
     }
-    let help = "tab switch · ←/→ session · F2 user · F11 off · F12 reboot";
-    let help = if (help.chars().count() as u16) < cols { help } else { "F11 off · F12 reboot" };
-    at(&mut o, cx(help.chars().count()), rows.saturating_sub(1), C::Dim, C::Bg, help)?;
+
+    // ---- the bottom bar: session on the left, keys on the right
+    let by = rows.saturating_sub(1);
+    at(&mut o, 0, by, C::Text, C::Panel, &" ".repeat(cols as usize))?;
+    let sess = st.sessions.get(st.sess).map(|s| s.name.as_str()).unwrap_or("i3");
+    let (l, r) = if p.vt { ("<", ">") } else { ("‹", "›") };
+    let left = format!(" {l} {sess} {r}");
+    at(&mut o, 0, by, C::Accent, C::Panel, &left)?;
+    let keys = [" Tab switch · ←/→ session · F2 user · F11 shut down · F12 restart ", " F11 shut down · F12 restart "];
+    if let Some(k) = keys.iter().find(|k| k.chars().count() + left.chars().count() + 2 <= cols as usize) {
+        at(&mut o, cols - k.chars().count() as u16, by, C::Dim, C::Panel, k)?;
+    }
     o.flush()
 }
 
@@ -509,9 +540,11 @@ mod tests {
     use super::*;
     #[test]
     fn clock_width() {
-        let r = big_clock("12:34");
-        assert_eq!(r.len(), 5);
-        assert!(r.iter().all(|l| l.chars().count() == r[0].chars().count()));
+        for scale in [1, 2] {
+            let r = big_clock("12:34", scale);
+            assert_eq!(r.len(), 5 * scale);
+            assert!(r.iter().all(|l| l.chars().count() == r[0].chars().count()));
+        }
     }
     #[test]
     fn x_session_uses_startx() {

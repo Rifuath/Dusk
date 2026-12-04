@@ -234,9 +234,12 @@ user pill and a password pill.
   while checking, red when wrong), and a **now playing** card shows the cover, player, song and
   artist from Spotify, browsers, mpv… Starts on idle, before suspend, and with `mod+Shift+x`.
   `dusk-lock --preview` shows it with any password unlocking.
-- **dusk-greet** draws the same panel on the text console with half-block edges and pill rows,
-  in the dusk palette. Tab switches field, ←/→ picks the session, F2 changes user, F11/F12 shut
-  down / reboot (press twice). Boot messages that land on the screen are cleaned up.
+- **dusk-greet** is drawn on the text console in the dusk palette: a big block clock and the
+  date, a card with a greeting, the machine's name and the user / password pills, and a bar
+  along the bottom with the session and the keys. It scales with the console (the clock doubles
+  on a tall one), and `dusk install` sets a sharp Terminus console font sized for your screen.
+  Tab switches field, ←/→ picks the session, F2 changes user, F11/F12 shut down / restart
+  (press twice). Boot messages that land on the screen are cleaned up.
 
 ## Keys
 

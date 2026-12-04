@@ -145,7 +145,8 @@ impl<'a> Ctx<'a> {
             "cairo", "pango", "pam",
         ];
         if !self.o.no_greeter {
-            p.push("greetd");
+            // terminus-font: a sharp console font for the login screen (see setup_greeter)
+            p.extend(["greetd", "terminus-font"]);
         }
         if self.hw.bluetooth {
             p.extend(["bluez", "bluez-utils"]);
@@ -218,6 +219,15 @@ impl<'a> Ctx<'a> {
         }
         self.write_root("/etc/greetd/config.toml", T_GREETD, "644")?;
         self.update_greeter_theme()?;
+        // The login screen is drawn on the text console: the stock 8x16 VGA font is tiny and
+        // blocky on a big screen, so use Terminus at a size that suits it (from the next boot)
+        let font = console_font(screen_width());
+        let old = std::fs::read_to_string("/etc/vconsole.conf").unwrap_or_default();
+        let new = with_console_font(&old, font);
+        if new != old {
+            info(&format!("console font: {font} (Terminus), from the next boot"));
+            self.write_root("/etc/vconsole.conf", &new, "644")?;
+        }
         self.sudo(&["install", "-d", "-m", "755", "-o", "greeter", "-g", "greeter", "/var/cache/dusk-greet"])?;
         self.sudo(&["systemctl", "enable", "greetd.service"])?;
         info("takes effect on next boot (or: sudo systemctl restart greetd)");
@@ -306,4 +316,42 @@ fn absolute(p: &str) -> String {
         return home().join(rest).display().to_string();
     }
     std::fs::canonicalize(p).map(|x| x.display().to_string()).unwrap_or_else(|_| p.to_string())
+}
+
+/// The screen's width in pixels (the console's framebuffer), if known.
+fn screen_width() -> Option<u32> {
+    let s = std::fs::read_to_string("/sys/class/graphics/fb0/virtual_size").ok()?;
+    s.trim().split(',').next()?.parse().ok()
+}
+
+/// A Terminus console font for a screen this wide: 160 columns or so on 1080p.
+fn console_font(width: Option<u32>) -> &'static str {
+    match width {
+        Some(w) if w >= 3200 => "ter-v32b",
+        Some(w) if w >= 2400 => "ter-v28b",
+        Some(w) if w >= 1800 => "ter-v24b",
+        Some(w) if w >= 1300 => "ter-v20b",
+        _ => "ter-v16b",
+    }
+}
+
+/// /etc/vconsole.conf with FONT= set to `font` (the other lines kept).
+fn with_console_font(old: &str, font: &str) -> String {
+    let mut lines: Vec<String> = old.lines().filter(|l| !l.trim_start().starts_with("FONT=")).map(String::from).collect();
+    lines.push(format!("FONT={font}"));
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod console_font_tests {
+    use super::*;
+
+    #[test]
+    fn font_line_is_replaced() {
+        let old = "# hi\nFONT=default8x16\nKEYMAP=us\n";
+        assert_eq!(with_console_font(old, "ter-v24b"), "# hi\nKEYMAP=us\nFONT=ter-v24b\n");
+        assert_eq!(with_console_font("", "ter-v16b"), "FONT=ter-v16b\n");
+        assert_eq!(console_font(Some(1920)), "ter-v24b");
+        assert_eq!(console_font(None), "ter-v16b");
+    }
 }

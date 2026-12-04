@@ -18,12 +18,14 @@ use dusk_core::{sys, Config, Palette};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const PAD: f64 = 14.0;
-const HEAD: f64 = 34.0;
-const BTN_W: f64 = 86.0;
-const BTN_H: f64 = 62.0;
-const GAP: f64 = 10.0;
-const DIR_H: f64 = 34.0;
+// The panel: a header (what it does, where pictures go), five tiles, a line of hints.
+const W: f64 = 480.0;
+const PAD: f64 = 16.0;
+const HEAD: f64 = 44.0;
+const TILE_Y: f64 = PAD + HEAD + 14.0;
+const TILE_H: f64 = 96.0;
+const TGAP: f64 = 8.0;
+const H: f64 = TILE_Y + TILE_H + 38.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -33,13 +35,18 @@ pub enum Mode {
     Color,
 }
 
-const MODES: [(Mode, &str, &str); 5] = [
-    (Mode::Screen, "\u{f0379}", "Whole screen"),
-    (Mode::Area, "\u{f019e}", "Select an area"),
-    (Mode::Delay(5), "\u{f051b}", "Screen in 5 s"),
-    (Mode::Delay(10), "\u{f0150}", "Screen in 10 s"),
-    (Mode::Color, "\u{f020a}", "Pick a colour"),
+/// (mode, icon, tile label, what it does)
+const MODES: [(Mode, &str, &str, &str); 5] = [
+    (Mode::Screen, "\u{f0379}", "Screen", "The whole screen, now"),
+    (Mode::Area, "\u{f019e}", "Area", "Drag a box (a click takes that monitor)"),
+    (Mode::Delay(5), "\u{f051b}", "In 5 s", "The whole screen in 5 seconds"),
+    (Mode::Delay(10), "\u{f0150}", "In 10 s", "The whole screen in 10 seconds"),
+    (Mode::Color, "\u{f020a}", "Colour", "Pick a colour: its hex code is copied"),
 ];
+
+fn tile_w() -> f64 {
+    (W - PAD * 2.0 - TGAP * 4.0) / 5.0
+}
 
 fn parse_mode(s: &str) -> Option<Mode> {
     match s {
@@ -90,50 +97,72 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let p = cfg.palette();
     let font = Font::new(&cfg.font);
+    let bold = font.bold();
+    let small = font.sized(0.85);
     let big = font.sized(1.9);
-    let small = font.sized(0.95);
-    let n = MODES.len() as f64;
-    let w = (PAD * 2.0 + BTN_W * n + GAP * (n - 1.0)) as u16;
-    let h = (PAD * 2.0 + HEAD + GAP + BTN_H + GAP + DIR_H) as u16;
+    let (w, h) = (W as u16, H as u16);
     let rect = place(xc, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk screenshot")?;
     let keymap = Keymap::load(xc)?;
     let dir = tilde(&shots_dir());
-    let btn = |i: usize| -> (f64, f64) { (PAD + i as f64 * (BTN_W + GAP), PAD + HEAD + GAP) };
+    let colours = [p.sky, p.lavender, p.peach, p.yellow, p.pink];
+    let btn = |i: usize| -> (f64, f64) { (PAD + i as f64 * (tile_w() + TGAP), TILE_Y) };
 
     let draw = |hover: Option<usize>, sel: usize| -> Res<()> {
         let surf = x::new_surface(w, h);
         {
             let cr = cairo::Context::new(&surf)?;
-            let (fw, fh) = (w as f64, h as f64);
-            x::panel_bg(&cr, fw, fh, p.base, p.surface1);
+            x::panel_bg(&cr, W, H, p.base, p.surface1);
             x::set(&cr, p.lavender.mix(p.base, 0.35));
             cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, fw - 1.5, fh - 1.5, 12.0);
+            x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
             cr.stroke()?;
             let lit = hover.unwrap_or(sel);
 
-            // header: icon cell on the left, what the highlighted button does on the right
-            fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.accent);
-            font.draw_centered(&cr, "\u{f0e51}", PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
-            let label = if hover.is_some() { MODES[lit].2 } else { "Screenshot" };
-            let (tw, _) = font.measure(&cr, label);
-            let cw = tw + 24.0;
-            fill_rounded(&cr, fw - PAD - cw, PAD, cw, HEAD, 6.0, p.surface0);
-            font.draw(&cr, label, fw - PAD - cw + 12.0, PAD + HEAD / 2.0, p.text);
+            // header: the camera in an accent circle, the title, where pictures go; Esc on the right
+            let (ax, ay, ar) = (PAD + 20.0, PAD + HEAD / 2.0, 20.0);
+            x::set(&cr, p.accent);
+            cr.arc(ax, ay, ar, 0.0, std::f64::consts::TAU);
+            cr.fill()?;
+            font.sized(1.3).draw_centered(&cr, "\u{f0e51}", ax, ay, p.crust);
+            bold.draw(&cr, "Screenshot", ax + ar + 12.0, ay - 9.0, p.text);
+            small.draw_clipped(&cr, &format!("Saved to {dir} and copied"), ax + ar + 12.0, ay + 10.0, W - ax - ar - 110.0, p.overlay1);
+            let (kw, _) = small.measure(&cr, "Esc");
+            let (cw, _) = small.measure(&cr, "close");
+            let kx = W - PAD - cw - 6.0 - kw - 10.0;
+            fill_rounded(&cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
+            small.draw(&cr, "Esc", kx + 5.0, ay, p.subtext1);
+            small.draw(&cr, "close", kx + kw + 16.0, ay, p.overlay1);
 
-            // the buttons
-            for (i, (_, icon, _)) in MODES.iter().enumerate() {
-                let (bx, by) = btn(i);
+            // the tiles: icon in a soft circle of its colour, a label, its number key
+            let tw = tile_w();
+            for (i, (_, icon, label, _)) in MODES.iter().enumerate() {
+                let (tx, ty) = btn(i);
+                let c = colours[i];
                 let on = i == lit;
-                fill_rounded(&cr, bx, by, BTN_W, BTN_H, 6.0, if on { p.accent } else { p.surface0 });
-                big.draw_centered(&cr, icon, bx + BTN_W / 2.0, by + BTN_H / 2.0, if on { p.crust } else { p.text });
+                let bg = if on { p.surface0 } else { p.mantle };
+                fill_rounded(&cr, tx, ty, tw, TILE_H, 14.0, bg);
+                if on {
+                    x::set(&cr, c.mix(p.base, 0.35));
+                    cr.set_line_width(1.5);
+                    x::rounded(&cr, tx + 0.75, ty + 0.75, tw - 1.5, TILE_H - 1.5, 14.0);
+                    cr.stroke()?;
+                }
+                let (icx, icy) = (tx + tw / 2.0, ty + 38.0);
+                x::set(&cr, c.mix(bg, if on { 0.78 } else { 0.85 }));
+                cr.arc(icx, icy, 22.0, 0.0, std::f64::consts::TAU);
+                cr.fill()?;
+                big.draw_centered(&cr, icon, icx, icy, if on { c } else { c.mix(p.overlay2, 0.35) });
+                let lf = if on { &bold } else { &font };
+                let (lw, _) = lf.measure(&cr, label);
+                lf.draw(&cr, label, tx + (tw - lw) / 2.0, ty + 76.0, if on { p.text } else { p.subtext0 });
+                small.draw(&cr, &(i + 1).to_string(), tx + tw - 14.0, ty + 12.0, p.overlay0);
             }
 
-            // where they go
-            let dy = PAD + HEAD + GAP + BTN_H + GAP;
-            fill_rounded(&cr, PAD, dy, fw - PAD * 2.0, DIR_H, 6.0, p.surface0);
-            small.draw_clipped(&cr, &format!("Directory :: {dir}"), PAD + 12.0, dy + DIR_H / 2.0, fw - PAD * 2.0 - 24.0, p.subtext1);
+            // what the lit tile does
+            let line = MODES[lit].3;
+            let (lw, _) = small.measure(&cr, line);
+            small.draw(&cr, line, (W - lw) / 2.0, H - PAD - 4.0, colours[lit].mix(p.overlay1, 0.4));
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -142,7 +171,7 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let at = |x: f64, y: f64| -> Option<usize> {
         (0..MODES.len()).find(|&i| {
             let (bx, by) = btn(i);
-            x >= bx && x < bx + BTN_W && y >= by && y < by + BTN_H
+            x >= bx && x < bx + tile_w() && y >= by && y < by + TILE_H
         })
     };
 
