@@ -481,6 +481,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.25.1 | Redesigned screenshot popup (labelled tiles); new login screen layout that fills the console, with a Terminus console font sized for the screen |
 | 0.25.0 | Eject asks first; clock format from a list (or custom, explained); choose a round profile picture; drag-and-drop bar modules; the lock screen shows ~/.face again |
 | 0.24.0 | Rounded corners for tiled windows (Settings → Appearance), with the outline drawn round them; a lone window stays square |
 | 0.23.1 | Quick settings corners all match (and the focus ring follows them); calmer date popup; redesigned notifications and now-playing card |
