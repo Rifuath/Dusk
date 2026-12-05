@@ -20,7 +20,7 @@ ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x0300
 ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="on"
 "#;
 
-pub const BINARIES: [&str; 10] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send"];
+pub const BINARIES: [&str; 11] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send", "dusk-auth"];
 
 pub struct Ctx<'a> {
     o: &'a Opts,

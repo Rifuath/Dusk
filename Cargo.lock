@@ -531,6 +531,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dusk-auth"
+version = "0.26.1"
+dependencies = [
+ "async-channel",
+ "cairo-rs",
+ "dusk-core",
+ "zbus",
+]
+
+[[package]]
 name = "dusk-bar"
 version = "0.26.1"
 dependencies = [

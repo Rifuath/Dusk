@@ -26,6 +26,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
+| `dusk-auth` | The password prompt when an app needs admin rights (a polkit agent): what's asking, the command, your password |
 | `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: date, block clock, greeting, password field |
@@ -243,6 +244,16 @@ near the top, then a greeting or your picture, your name and a password field.
   console to a sharp Terminus font sized for your screen (about 190 columns on 1080p), so it
   looks like text, not a poster. Tab changes user, ←/→ picks the session, F11/F12 shut down /
   restart (press twice). Boot messages that land on the screen are cleaned up.
+
+## Admin password prompt
+
+Some apps ask for admin rights through polkit instead of `sudo` (`pkexec`, installers,
+GParted, mounting internal disks, …). Without a polkit agent those requests just fail
+("no polkit authentication agent", pkexec's error 127). `dusk-auth` is that agent: it starts
+with i3 and, when an app asks, shows a popup over everything with what's asking, the command it
+wants to run, and a password field (⏎ Allow, Esc Cancel). The keyboard is grabbed while it's
+open. polkit checks the password itself; Dusk never stores it. Wrong passwords say so and let
+you try again (after 3 in a row, Arch locks the account for 10 minutes).
 
 ## LocalSend (share with phones)
 

@@ -1,0 +1,16 @@
+[package]
+name = "dusk-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Polkit agent for Dusk: asks for your password when an app needs admin rights"
+
+[[bin]]
+name = "dusk-auth"
+path = "src/main.rs"
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+zbus = "5"
+async-channel = "2"
