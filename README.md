@@ -21,8 +21,8 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup |
+| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -245,6 +245,24 @@ near the top, then a greeting or your picture, your name and a password field.
   looks like text, not a poster. Tab changes user, ←/→ picks the session, F11/F12 shut down /
   restart (press twice). Boot messages that land on the screen are cleaned up.
 
+## Tray
+
+Apps that keep running in the background (launchers, chat apps, Steam, Nextcloud, …) don't
+crowd the bar: it shows **one icon** (stacked layers) with how many there are, peach when one
+wants your attention, and nothing at all when none are running. Click it, or press `mod+t`,
+for a popup at the top right listing them with their icons:
+
+- `j k` move, `⏎` (or click) opens the app
+- `m` (or `l`, `→`, right-click) shows the app's own menu right there: Show, Settings,
+  Quit…, submenus and checkboxes included (`h` / Esc back)
+- `x` twice quits it (through its own Quit)
+- middle-click does its second action, `q` / Esc closes
+
+The bar is the tray host (StatusNotifierItem / AppIndicator, the kind KDE, GNOME and waybar
+use), so apps built with libappindicator, ksni, Electron or Qt all work; very old apps that
+only know the X11 "XEmbed" tray don't show. Move or remove the icon with the bar arranger
+("Tray") like any other module.
+
 ## Admin password prompt
 
 Some apps ask for admin rights through polkit instead of `sudo` (`pkexec`, installers,
@@ -298,6 +316,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
+| `mod+t` | apps running in the background (tray): open, their menu, quit |
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |

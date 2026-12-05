@@ -53,6 +53,8 @@ pub const NEXT: &str = "\u{f04ad}";
 pub const PLAY: &str = "\u{f040a}";
 pub const PAUSE: &str = "\u{f03e4}";
 pub const RESIZE: &str = "\u{f0a4a}";
+/// Apps running in the background (the tray): stacked layers.
+pub const TRAY: &str = "\u{f0328}";
 pub const USB: &str = "\u{f129e}"; // usb-flash-drive
 
 /// Icon + colour for a window class in the taskbar.

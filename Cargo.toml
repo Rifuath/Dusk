@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup", "crates/lock", "crates/notify", "crates/osd", "crates/clip", "crates/send", "crates/auth"]
+members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup", "crates/lock", "crates/notify", "crates/osd", "crates/clip", "crates/send", "crates/auth", "crates/tray"]
 
 [workspace.package]
 version = "0.27.0"
@@ -10,6 +10,7 @@ repository = "https://github.com/Rifuath/Dusk"
 
 [workspace.dependencies]
 dusk-core = { path = "crates/core" }
+dusk-tray = { path = "crates/tray" }
 x11rb = { version = "0.14", features = ["randr", "render", "shape"] }
 cairo-rs = { version = "0.22", features = ["png"] }
 pango = "0.22"

@@ -19,6 +19,7 @@
 
 mod drives;
 mod icons;
+mod tray;
 
 use chrono::Local;
 use dusk_core::i3::{self, WinInfo, Workspace, I3};
@@ -48,6 +49,8 @@ enum Msg {
     Compositor(bool),
     /// Removable drives plugged in (and where they're mounted).
     Drives(Vec<drives::Drive>),
+    /// Apps in the system tray.
+    Tray(Vec<tray::Item>),
     XGone,
 }
 
@@ -98,6 +101,7 @@ struct State {
     media: Option<Media>,
     caffeine: bool,
     drives: Vec<drives::Drive>,
+    tray: Vec<tray::Item>,
 }
 
 fn main() {
@@ -213,6 +217,10 @@ fn run() -> Res<()> {
     }
     // the main bar says when a drive comes and goes; the others only show it
     spawn_drives(tx.clone(), child_of.is_none());
+    // the tray host lives on the main bar (one app per session can be it)
+    if child_of.is_none() {
+        tray::spawn(tx.clone());
+    }
 
     let (fam, size) = cfg.font_parts();
     let mut st = State { caffeine: sys::caffeine_file().exists(), ..Default::default() };
@@ -300,6 +308,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Media(m) => replace(&mut st.media, m),
         Msg::Compositor(on) => replace(&mut bar.composited, on),
         Msg::Drives(d) => replace(&mut st.drives, d),
+        Msg::Tray(t) => replace(&mut st.tray, t),
     })
 }
 
@@ -726,9 +735,12 @@ impl Bar {
         // modules (or the clock) on the right
         let mut names = names.to_vec();
         let all = || self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right);
-        if !all().any(|n| n == "drives") && names == self.cfg.bar.right {
-            let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock").unwrap_or(names.len());
-            names.insert(at, "drives".into());
+        // (and so does the tray, just before the drives)
+        for extra in ["tray", "drives"] {
+            if !all().any(|n| n == extra) && names == self.cfg.bar.right {
+                let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock" || (extra == "tray" && n == "drives")).unwrap_or(names.len());
+                names.insert(at, extra.into());
+            }
         }
         if !self.calm() {
             return names;
@@ -809,6 +821,16 @@ impl Bar {
             "media" => {
                 st.media.as_ref()?;
                 (Look::Media, None)
+            }
+            // one icon for the apps running in the background, with how many; peach when one
+            // wants attention. The list (and their menus) is a popup.
+            "tray" => {
+                let n = st.tray.iter().filter(|t| t.status != "Passive").count();
+                if n == 0 {
+                    return None;
+                }
+                let attention = st.tray.iter().any(|t| t.status == "NeedsAttention");
+                (pill(icons::TRAY, if attention { p.peach } else { tint(p.lavender, None) }, n.to_string()), Some(Action::Picker("tray")))
             }
             "workspaces" => {
                 if st.ws.is_empty() {

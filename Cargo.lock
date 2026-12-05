@@ -547,8 +547,10 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "dusk-core",
+ "dusk-tray",
  "libc",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]
@@ -629,6 +631,7 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "dusk-core",
+ "dusk-tray",
  "qrcode",
  "serde",
  "serde_json",
@@ -658,6 +661,16 @@ dependencies = [
  "dusk-core",
  "image",
  "x11rb",
+]
+
+[[package]]
+name = "dusk-tray"
+version = "0.27.0"
+dependencies = [
+ "cairo-rs",
+ "dusk-core",
+ "serde",
+ "zbus",
 ]
 
 [[package]]

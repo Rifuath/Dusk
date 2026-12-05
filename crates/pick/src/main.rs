@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…]
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -29,6 +29,7 @@ mod quick;
 mod shot;
 mod sources;
 mod switch;
+mod tray;
 
 use dusk_core::x::{Rect, Res, Xc};
 use dusk_core::Config;
@@ -72,7 +73,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -110,6 +111,8 @@ fn run(args: Args) -> Res<()> {
         "power" => power::run(xc, &cfg, &args),
         "confirm" => confirm::run(xc, &cfg, &args),
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
+        // the apps running in the background, with their menus
+        "tray" | "background" => tray::run(xc, &cfg, &args),
         "emoji" => emoji::run(xc, &cfg),
         "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),

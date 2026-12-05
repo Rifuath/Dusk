@@ -1,0 +1,16 @@
+[package]
+name = "dusk-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tray apps (StatusNotifierItem): read them, their icons and menus, open and quit them"
+
+[lib]
+name = "dusk_tray"
+path = "src/lib.rs"
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+serde.workspace = true
+zbus = "5"
