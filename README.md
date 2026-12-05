@@ -523,6 +523,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.27.0 | **Admin password prompt** (dusk-auth): a polkit agent, so pkexec, installers and other apps that ask for admin rights get a Dusk popup showing the app, the command and a password field, instead of failing with "no polkit authentication agent" |
 | 0.26.1 | LocalSend: sending to phones works (newer LocalSend apps want the sender's certificate); send popup gets favourites (starred devices stay on top, even before they're seen), typing a message, and more vim keys |
 | 0.26.0 | **LocalSend** (dusk-send): phones and PCs nearby can send you files, each offer asks first in a notification (Accept / Decline), files land in Downloads sorted into Pictures, Videos, Music, Documents, Archives, Apps, Other; send from a popup (file chooser or clipboard text), the quick settings tile or Thunar's right-click menu; on/off in quick settings and Settings |
 | 0.25.4 | Lock screen: more room between the profile picture and name and the password field |
