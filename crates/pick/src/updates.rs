@@ -2,8 +2,9 @@
 //! upgrade, read first. Update opens a terminal running the upgrade, so you see and answer
 //! every question; nothing is ever updated behind your back.
 //!
-//!   j k / ↑ ↓   move      g G   first / last      Ctrl+D / Ctrl+U   page
-//!   ⏎ l         open the news post, or the package's page
+//!   j k / ↑ ↓   move (past the last row: the Update button)   g G   first / the button
+//!   Tab         the list ⇄ the button      Ctrl+D / Ctrl+U   page
+//!   ⏎ l         open the news post or the package's page; on the button, update
 //!   u           update now (a terminal: yay -Syu)      r   check again      q Esc   close
 
 use crate::{place, Args};
@@ -107,6 +108,8 @@ struct St {
     hover: Option<usize>,
     checking: bool,
     hot_btn: bool,
+    /// The keyboard is on the button (Update / Check again) instead of the list.
+    on_btn: bool,
 }
 
 /// The rows that fit, from `top`.
@@ -171,7 +174,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             let _ = tx.send(Msg::Checked(r));
         });
     };
-    let mut st = St { r: updates::load().unwrap_or_default(), sel: 0, top: 0, hover: None, checking: false, hot_btn: false };
+    let mut st = St { r: updates::load().unwrap_or_default(), sel: 0, top: 0, hover: None, checking: false, hot_btn: false, on_btn: false };
     // nothing known yet, or it's old: look now (the list shows what we had meanwhile)
     let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(st.r.checked);
     if st.r.checked == 0 || age > 3 * 3600 {
@@ -180,6 +183,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     let mut ls = lines(&st.r);
     st.sel = ls.iter().position(selectable).unwrap_or(0);
+    // nothing to list: the keyboard starts on the button
+    st.on_btn = !ls.iter().any(selectable);
 
     let draw = |st: &St, ls: &[Line]| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
@@ -212,25 +217,46 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 ls = lines(&st.r);
                 st.sel = ls.iter().position(selectable).unwrap_or(0);
                 st.top = 0;
+                st.on_btn = !ls.iter().any(selectable);
             }
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => match keymap.lookup(e.detail, e.state) {
                 (Key::Escape | Key::Char('q'), _) => break,
                 (Key::Char('c' | '['), true) => break,
-                (Key::Down | Key::Char('j') | Key::Tab, _) => {
-                    if let Some(n) = (st.sel + 1..ls.len()).find(|&i| selectable(&ls[i])) {
-                        st.sel = n;
-                    }
-                }
+                // the list, then the button below it
+                (Key::Down | Key::Char('j'), _) if !st.on_btn => match (st.sel + 1..ls.len()).find(|&i| selectable(&ls[i])) {
+                    Some(n) => st.sel = n,
+                    None => st.on_btn = true,
+                },
+                (Key::Down | Key::Char('j'), _) => {}
+                (Key::Tab, _) => st.on_btn = !st.on_btn || !ls.iter().any(selectable),
+                (Key::Up | Key::Char('k'), _) if st.on_btn => st.on_btn = !ls.iter().any(selectable),
                 (Key::Up | Key::Char('k'), _) => {
                     if let Some(n) = (0..st.sel).rev().find(|&i| selectable(&ls[i])) {
                         st.sel = n;
                     }
                 }
+                // on the button: press it
+                (Key::Enter | Key::Char(' '), _) if st.on_btn => {
+                    if !st.r.pkgs.is_empty() {
+                        go_update = true;
+                        break;
+                    }
+                    if !st.checking {
+                        st.checking = true;
+                        check(&tx);
+                    }
+                }
                 (Key::Char('d'), true) => st.sel = (st.sel + 8).min(last),
                 (Key::Char('u'), true) => st.sel = st.sel.saturating_sub(8),
-                (Key::Char('g') | Key::Home, _) => st.sel = ls.iter().position(selectable).unwrap_or(0),
-                (Key::Char('G') | Key::End, _) => st.sel = last,
+                (Key::Char('g') | Key::Home, _) => {
+                    st.sel = ls.iter().position(selectable).unwrap_or(0);
+                    st.on_btn = !ls.iter().any(selectable);
+                }
+                (Key::Char('G') | Key::End, _) => {
+                    st.sel = (0..ls.len()).rev().find(|&i| selectable(&ls[i])).unwrap_or(last);
+                    st.on_btn = true;
+                }
                 (Key::Enter | Key::Char('l' | ' ' | 'o'), _) => match ls.get(st.sel) {
                     Some(Line::News(i)) => {
                         open(&st.r.news[*i].link);
@@ -306,7 +332,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             _ => continue,
         }
-        follow(&mut st, &ls);
+        if !st.on_btn {
+            follow(&mut st, &ls);
+        }
         draw(&st, &ls)?;
     }
     let _ = xc.conn.destroy_window(win);
@@ -381,7 +409,7 @@ fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, ls: &[Line]) -> Res
                 ui.small.bold().draw(cr, t, PAD + 2.0, y + CAP / 2.0 + 2.0, if *warn { p.peach } else { p.overlay1 });
             }
             line => {
-                let (sel, hot) = (i == st.sel, st.hover == Some(i));
+                let (sel, hot) = (i == st.sel && !st.on_btn, st.hover == Some(i));
                 if sel || hot {
                     fill_rounded(cr, PAD - 4.0, y + 1.0, W - PAD * 2.0 + 8.0, ROW - 2.0, 8.0, if sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
                 }
@@ -427,12 +455,24 @@ fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, ls: &[Line]) -> Res
         (if st.checking { "Checking…".to_string() } else { "Check again".to_string() }, if st.hot_btn { p.surface1 } else { p.surface0 }, p.text)
     };
     fill_rounded(cr, b.0, b.1, b.2, b.3, 10.0, bg);
+    if st.on_btn {
+        // the keyboard is here: a ring 3 px outside, corners parallel
+        x::set(cr, p.accent);
+        cr.set_line_width(1.5);
+        x::rounded(cr, b.0 - 3.0, b.1 - 3.0, b.2 + 6.0, b.3 + 6.0, 13.0);
+        cr.stroke()?;
+    }
     let f = if n > 0 { &ui.bold } else { &ui.font };
     let (lw, _) = f.measure(cr, &label);
     f.draw(cr, &label, b.0 + (b.2 - lw) / 2.0, b.1 + b.3 / 2.0, fg);
 
     // ---- footer
-    let line = if n > 0 { "u update (in a terminal) · ⏎ open · r check again · j/k · q" } else { "r check again · q close" };
+    let line = match (n > 0, st.on_btn) {
+        (true, true) => "⏎ update (in a terminal) · k back to the list · q close",
+        (true, false) => "⏎ open · j past the end or Tab: Update · u update · r · q",
+        (false, true) => "⏎ check again · q close",
+        (false, false) => "r check again · q close",
+    };
     let (lw, _) = ui.small.measure(cr, line);
     ui.small.draw(cr, line, (W - lw) / 2.0, H - PAD - FOOT / 2.0 + 4.0, p.overlay0);
     Ok(())
