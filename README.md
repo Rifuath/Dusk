@@ -564,6 +564,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.29.0 | **Passwords**: your Bitwarden vault through rbw, from `mod+Shift+p` or quick settings: search, copy the password, username or two-step code (marked secret, cleared after 30 s, kept out of clipboard history), type them into any window, details; unlocks with a Dusk prompt (dusk-pinentry) and locks with the screen. Browsers autofill with the Bitwarden extension |
 | 0.28.0 | **Tray**: apps running in the background (StatusNotifierItem / AppIndicator) show as one icon on the bar with how many; click it or press `mod+t` for a popup listing them: open one, go through its own menu, or quit it (`x` twice) |
 | 0.27.0 | **Admin password prompt** (dusk-auth): a polkit agent, so pkexec, installers and other apps that ask for admin rights get a Dusk popup showing the app, the command and a password field, instead of failing with "no polkit authentication agent" |
 | 0.26.1 | LocalSend: sending to phones works (newer LocalSend apps want the sender's certificate); send popup gets favourites (starred devices stay on top, even before they're seen), typing a message, and more vim keys |
