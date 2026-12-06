@@ -138,7 +138,7 @@ impl<'a> Ctx<'a> {
             // terminal, fonts
             "kitty", "ttf-jetbrains-mono-nerd", "noto-fonts", "noto-fonts-emoji",
             // runtime for bar/pickers
-            "networkmanager", "dnsmasq", "hostapd", "iw", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip", "udisks2", "rbw",
+            "networkmanager", "dnsmasq", "hostapd", "iw", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip", "udisks2", "rbw", "pacman-contrib",
             // vsync compositor, files, weather, notifications test tool
             "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop", "unicode-emoji",
             // libraries the binaries link against
@@ -239,6 +239,67 @@ impl<'a> Ctx<'a> {
         self.write_root("/etc/dusk/config.toml", &self.cfg.to_toml(), "644")
     }
 
+    /// yay, for the AUR: built from the AUR's yay-bin (prebuilt, no Go toolchain needed).
+    fn install_yay(&self) -> Res {
+        if crate::detect::has("yay") {
+            return Ok(());
+        }
+        step("AUR helper (yay)");
+        info("for software that isn't in the official repos; Dusk never installs from the AUR by itself");
+        let dir = std::env::temp_dir().join(format!("dusk-yay-{}", std::process::id()));
+        let d = dir.to_string_lossy().to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        self.run("git", &["clone", "--depth", "1", "https://aur.archlinux.org/yay-bin.git", &d])?;
+        let mut args = vec!["-si", "--needed"];
+        if self.o.yes {
+            args.push("--noconfirm");
+        }
+        let r = if self.o.dry_run {
+            self.run("makepkg", &args)
+        } else {
+            println!("    \x1b[2m$ (cd {d} && makepkg {})\x1b[0m", args.join(" "));
+            let st = std::process::Command::new("makepkg").args(&args).current_dir(&dir).status()?;
+            if st.success() { Ok(()) } else { Err("building yay failed".into()) }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+
+    /// MSI laptops: the newer msi-ec driver (fans, performance modes, battery limit) from the
+    /// AUR, when the kernel's own copy doesn't know this laptop.
+    fn setup_msi(&self) -> Res {
+        if !dusk_core::msi::is_msi() || dusk_core::msi::driver_loaded() {
+            return Ok(());
+        }
+        step("MSI fan and performance control");
+        info(&format!("{}: the kernel's msi-ec driver doesn't know this laptop; the AUR's {} does", dusk_core::msi::model(), dusk_core::msi::DRIVER_PKG));
+        info("a third-party driver that talks to the laptop's embedded controller (the chip that runs the fans); Fans & power in quick settings uses it");
+        if !crate::detect::has("yay") && !self.o.dry_run {
+            info("skipped: yay isn't installed");
+            return Ok(());
+        }
+        if !self.confirm("Install it?") {
+            info("skipped (Fans & power can install it later)");
+            return Ok(());
+        }
+        // DKMS builds it for each installed kernel, which needs that kernel's headers
+        let kernels = dusk_core::sys::output("pacman", &["-Qq", "linux", "linux-lts", "linux-zen", "linux-hardened"]);
+        let headers: Vec<String> = kernels.lines().map(|k| format!("{}-headers", k.trim())).collect();
+        let mut args = vec!["-S", "--needed"];
+        if self.o.yes {
+            args.push("--noconfirm");
+        }
+        args.extend(headers.iter().map(String::as_str));
+        args.push(dusk_core::msi::DRIVER_PKG);
+        self.run("yay", &args)?;
+        let _ = self.sudo(&["modprobe", "-r", "msi_ec"]);
+        self.sudo(&["modprobe", "msi_ec"])?;
+        if !self.o.dry_run && !dusk_core::msi::driver_loaded() {
+            info("\x1b[33mthe driver didn't load\x1b[0m: see `journalctl -k | grep msi_ec`");
+        }
+        Ok(())
+    }
+
     fn setup_services(&self) -> Res {
         step("Services");
         self.sudo(&["systemctl", "enable", "NetworkManager.service"])?;
@@ -303,6 +364,8 @@ pub fn install(o: &Opts) -> Res {
     }
     if !o.no_packages {
         ctx.install_packages()?;
+        ctx.install_yay()?;
+        ctx.setup_msi()?;
     }
     ctx.install_binaries()?;
     ctx.write_user_configs()?;

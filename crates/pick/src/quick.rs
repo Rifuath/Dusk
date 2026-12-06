@@ -30,7 +30,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{gpu, sys, Config, Palette, Rgb};
+use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,6 +89,11 @@ const G_GPU: &str = "\u{f08ae}";
 const G_SEND: &str = "\u{f048a}";
 const G_VAULT: &str = "\u{f0306}";
 const G_INFO: &str = "\u{f02fc}";
+const G_FAN: &str = "\u{f0210}";
+const G_TEMP: &str = "\u{f050f}";
+const G_SPEED: &str = "\u{f04c5}";
+const G_BATT: &str = "\u{f0079}";
+const G_ROCKET: &str = "\u{f0463}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
@@ -106,6 +111,8 @@ enum Item {
     Send,
     /// The password vault (Bitwarden): unlocked or locked; opens it.
     Vault,
+    /// MSI laptops: performance mode, fans, temperatures (Enter: Eco on / off; › the page).
+    Fans,
     Vol,
     Light,
     Prev,
@@ -154,6 +161,13 @@ struct State {
     send_on: bool,
     /// The password vault: None = rbw isn't installed / set up, Some(unlocked).
     vault: Option<bool>,
+    /// An MSI laptop (the Fans tile shows), and what msi-ec says (None: no driver yet).
+    msi_laptop: bool,
+    msi: Option<msi::State>,
+    /// CPU temperature, from msi-ec or the kernel's sensors.
+    cpu_temp: Option<u32>,
+    /// The last change asked for (redone with the password the first time).
+    msi_pending: Option<(String, String)>,
 }
 
 impl State {
@@ -180,6 +194,10 @@ impl State {
             gpu_busy: false,
             send_on: send_running(),
             vault: vault_state(),
+            msi_laptop: msi::is_msi(),
+            msi: msi::state(),
+            cpu_temp: msi::state().and_then(|m| m.cpu_temp).or_else(msi::cpu_temp),
+            msi_pending: None,
         }
     }
 }
@@ -220,6 +238,8 @@ enum Msg {
     NeedSudo(Page),
     /// The NVIDIA card's state after turning it on or off.
     Gpu(gpu::State),
+    /// msi-ec's state (every couple of seconds while the Fans page is open).
+    Msi(Option<msi::State>),
 }
 
 /// Focusable things, row by row (rows drive j / k; columns drive h / l).
@@ -235,8 +255,14 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     }
     rows.push(vec![(Item::Send, r(PAD, y, half, TILE_H)), (Item::Vault, r(PAD + half + GAP, y, half, TILE_H))]);
     y += TILE_H + GAP;
-    if st.gpu != gpu::State::None {
-        rows.push(vec![(Item::Gpu, r(PAD, y, inner, TILE_H))]);
+    // the NVIDIA card and the MSI fans share a row (whichever this laptop has)
+    let extra: Vec<Item> = [(st.gpu != gpu::State::None, Item::Gpu), (st.msi_laptop, Item::Fans)].iter().filter(|(on, _)| *on).map(|(_, it)| *it).collect();
+    match extra.as_slice() {
+        [a, b] => rows.push(vec![(*a, r(PAD, y, half, TILE_H)), (*b, r(PAD + half + GAP, y, half, TILE_H))]),
+        [a] => rows.push(vec![(*a, r(PAD, y, inner, TILE_H))]),
+        _ => {}
+    }
+    if !extra.is_empty() {
         y += TILE_H + GAP;
     }
     y += 2.0;
@@ -541,6 +567,10 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             st.gpu = g;
             st.gpu_busy = false;
         }
+        Msg::Msi(m) => {
+            st.cpu_temp = m.as_ref().and_then(|m| m.cpu_temp).or_else(msi::cpu_temp);
+            st.msi = m;
+        }
         Msg::Done(r) => {
             st.hs_busy = false;
             st.gpu_busy = false;
@@ -607,6 +637,7 @@ fn page_for(it: Item) -> Option<Page> {
         Item::Bt => Some(Page::Bt),
         Item::Hotspot => Some(Page::Hotspot),
         Item::Gpu => Some(Page::Gpu),
+        Item::Fans => Some(Page::Fans),
         _ => None,
     }
 }
@@ -768,6 +799,14 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
         }
         // opens the vault (it asks for the master password when locked)
         Item::Vault => return Press::Run("dusk-pick vault".into()),
+        // Eco on / off (back to Comfort); without the driver, the page says how to get it
+        Item::Fans => match &st.msi {
+            Some(m) => {
+                let to = if m.mode == "eco" { "comfort" } else { "eco" };
+                msi_set(st, tx, "mode", to, None);
+            }
+            None => return Press::Open(Page::Fans),
+        },
         Item::Send => {
             let on = !st.send_on;
             let _ = std::process::Command::new("dusk-send").arg(if on { "on" } else { "off" }).status();
@@ -891,6 +930,7 @@ enum Page {
     Bt,
     Hotspot,
     Gpu,
+    Fans,
 }
 
 enum Input {
@@ -934,6 +974,14 @@ enum Flow {
 enum Act {
     None,
     Toggle,
+    /// Fans page: a performance mode, a fan mode, Cooler Boost, a charge limit, the
+    /// "Eco on battery" switch, installing the driver.
+    Mode(String),
+    Fan(String),
+    Boost,
+    Limit(u32),
+    EcoAuto,
+    InstallDriver,
     Share,
     Net(sources::Item),
     Dev(sources::Item),
@@ -984,6 +1032,12 @@ impl Row {
             Act::HsName => "name".into(),
             Act::HsPass => "pass".into(),
             Act::HsShare => "hsshare".into(),
+            Act::Mode(m) => format!("mode:{m}"),
+            Act::Fan(f) => format!("fan:{f}"),
+            Act::Boost => "boost".into(),
+            Act::Limit(n) => format!("limit:{n}"),
+            Act::EcoAuto => "ecoauto".into(),
+            Act::InstallDriver => "driver".into(),
         }
     }
 }
@@ -994,6 +1048,13 @@ fn open_page(page: Page, st: &mut State, tx: &Sender<Msg>, p: &Palette) -> Detai
         Page::Bt if st.bt.as_ref().map(|b| b.0).unwrap_or(false) => scan_bt(st, tx, p),
         Page::Hotspot => bg(tx, |tx| {
             let _ = tx.send(Msg::Hs(hotspot::read()));
+        }),
+        // live temperatures and fan speeds while the panel is open
+        Page::Fans => bg(tx, |tx| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if tx.send(Msg::Msi(msi::state())).is_err() {
+                break;
+            }
         }),
         _ => {}
     }
@@ -1126,8 +1187,94 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
                 }
             }
         }
+        Page::Fans => fans_rows(&mut v, st, p),
     }
     v
+}
+
+/// The Fans & power page: readings, then performance mode, fans, battery.
+fn fans_rows(v: &mut Vec<Row>, st: &State, p: &Palette) {
+    let temp_colour = |t: Option<u32>| match t {
+        Some(t) if t >= 85 => p.red,
+        Some(t) if t >= 70 => p.peach,
+        _ => p.green,
+    };
+    let Some(m) = &st.msi else {
+        if let Some(t) = st.cpu_temp {
+            v.push(Row::note(G_TEMP, temp_colour(Some(t)), format!("CPU {t} °C")));
+        }
+        v.push(Row::note(G_INFO, p.overlay1, "Fan and mode control needs"));
+        v.push(Row::note("", p.overlay1, "the newer msi-ec driver (AUR)"));
+        v.push(Row::item(G_FAN, p.sky, "Install it", "in a terminal", Act::InstallDriver));
+        return;
+    };
+    let cpu = match (m.cpu_temp, m.cpu_fan) {
+        (Some(t), Some(f)) => format!("CPU {t} °C · fan {f} %"),
+        (Some(t), None) => format!("CPU {t} °C"),
+        _ => "CPU".into(),
+    };
+    let gpu = match (m.gpu_temp, m.gpu_fan) {
+        (Some(t), Some(f)) => format!("GPU {t} °C · fan {f} %"),
+        (Some(t), None) => format!("GPU {t} °C"),
+        _ => "GPU asleep".into(),
+    };
+    v.push(Row::note(G_TEMP, temp_colour(m.cpu_temp), format!("{cpu}   {gpu}")));
+    v.push(Row::header("Performance", p));
+    let icons = [("eco", G_SAVER, p.green), ("comfort", G_SPEED, p.sky), ("sport", G_SPEED, p.peach), ("turbo", G_ROCKET, p.red)];
+    for mode in &m.modes {
+        let (g, c) = icons.iter().find(|(n, _, _)| n == mode).map(|(_, g, c)| (*g, *c)).unwrap_or((G_SPEED, p.sky));
+        v.push(Row { active: &m.mode == mode, ..Row::item(g, c, msi::title(mode), msi::describe_mode(mode), Act::Mode(mode.clone())) });
+    }
+    let auto = Config::load().power.eco_on_battery;
+    v.push(Row { active: auto, ..Row::item(G_BATT, p.green, "Eco on battery", if auto { "On" } else { "Off" }, Act::EcoAuto) });
+    v.push(Row::header("Fans", p));
+    for f in &m.fans {
+        v.push(Row { active: &m.fan == f && !m.boost, ..Row::item(G_FAN, p.sky, msi::title(f), msi::describe_fan(f), Act::Fan(f.clone())) });
+    }
+    v.push(Row { active: m.boost, ..Row::item(G_FAN, p.peach, "Cooler Boost", if m.boost { "On (loud)" } else { "Full speed" }, Act::Boost) });
+    if let Some(limit) = m.limit {
+        v.push(Row::header("Battery", p));
+        for (n, what) in [(100u32, "Charge to 100 %"), (80, "Kinder to it"), (60, "Always plugged in")] {
+            let label = if n == 100 { "Full".to_string() } else { format!("{n} %") };
+            v.push(Row { active: limit == n || (n == 100 && limit > 95), ..Row::item(G_BATT, p.yellow, label, what, Act::Limit(n)) });
+        }
+    }
+}
+
+/// Change an MSI setting (through the root helper; the first time it asks for the password).
+fn msi_set(st: &mut State, tx: &Sender<Msg>, what: &str, value: &str, password: Option<String>) {
+    st.msi_pending = Some((what.into(), value.into()));
+    let (w, v) = (what.to_string(), value.to_string());
+    bg(tx, move |tx| {
+        let r = match msi::set(&w, &v, password.as_deref()) {
+            Ok(m) => Ok(m),
+            Err(dusk_core::root::Err::NeedPassword) => {
+                let _ = tx.send(Msg::NeedSudo(Page::Fans));
+                return;
+            }
+            Err(dusk_core::root::Err::Msg(m)) => Err(m),
+        };
+        let _ = tx.send(Msg::Msi(msi::state()));
+        let _ = tx.send(Msg::Done(r));
+    });
+}
+
+/// Install the msi-ec driver in a terminal (yay asks for the password there), then load it.
+fn install_driver() -> Result<String, String> {
+    let has = |b: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(b).is_file()));
+    if !has("yay") {
+        return Err("yay isn't installed (dusk install sets it up)".into());
+    }
+    let script = sys::cache_dir().join("install-msi-ec.sh");
+    let body = format!(
+        "#!/bin/sh\necho 'Installing the msi-ec driver (fan and performance control) from the AUR.'\necho\nyay -S --needed {pkg} && sudo modprobe -r msi_ec; sudo modprobe msi_ec && [ -d /sys/devices/platform/msi-ec ] && echo && echo 'Done: open Fans & power in quick settings.' || echo 'It did not load: see the messages above.'\necho\nprintf 'Press Enter to close '\nread x\n",
+        pkg = msi::DRIVER_PKG
+    );
+    std::fs::create_dir_all(sys::cache_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(&script, body).map_err(|e| e.to_string())?;
+    let term = Config::load().terminal;
+    std::process::Command::new(&term).arg("-e").arg("sh").arg(&script).spawn().map_err(|e| format!("{term}: {e}"))?;
+    Ok("Installing in a terminal…".into())
 }
 
 /// Selectable rows that fit between the header and the bottom band.
@@ -1259,7 +1406,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
         Key::Char('s') => match d.page {
             Page::Wifi => press_row(d, st, Act::Share, tx, p),
             Page::Hotspot => press_row(d, st, Act::HsShare, tx, p),
-            Page::Bt | Page::Gpu => {}
+            Page::Bt | Page::Gpu | Page::Fans => {}
         },
         Key::Char('r') => match d.page {
             Page::Wifi if st.wifi.enabled => scan_wifi(st, tx, p, false),
@@ -1336,6 +1483,41 @@ fn press_row(d: &mut Detail, st: &mut State, act: Act, tx: &Sender<Msg>, p: &Pal
             }
             Page::Hotspot => toggle_hotspot(st, tx, None),
             Page::Gpu => toggle_gpu(st, tx, None),
+            Page::Fans => {}
+        },
+        Act::Mode(m) => {
+            (d.status, d.status_err) = (format!("Switching to {}…", msi::title(&m)), false);
+            d.busy = true;
+            msi_set(st, tx, "mode", &m, None);
+        }
+        Act::Fan(f) => {
+            d.busy = true;
+            msi_set(st, tx, "fan", &f, None);
+            if st.msi.as_ref().is_some_and(|m| m.boost) {
+                // a fan mode means "not full speed": Cooler Boost goes off too
+                msi_set(st, tx, "boost", "off", None);
+            }
+        }
+        Act::Boost => {
+            let on = !st.msi.as_ref().is_some_and(|m| m.boost);
+            d.busy = true;
+            msi_set(st, tx, "boost", if on { "on" } else { "off" }, None);
+        }
+        Act::Limit(n) => {
+            d.busy = true;
+            msi_set(st, tx, "limit", &n.to_string(), None);
+        }
+        Act::EcoAuto => {
+            let mut cfg = Config::load();
+            cfg.power.eco_on_battery = !cfg.power.eco_on_battery;
+            (d.status, d.status_err) = match cfg.save() {
+                Ok(_) => (if cfg.power.eco_on_battery { "Eco on battery: on".into() } else { "Eco on battery: off".into() }, false),
+                Err(e) => (e.to_string(), true),
+            };
+        }
+        Act::InstallDriver => (d.status, d.status_err) = match install_driver() {
+            Ok(m) => (m, false),
+            Err(e) => (e, true),
         },
         Act::Share => match hotspot::current_network() {
             Ok((ssid, password)) => d.share = Some(Share { title: "Share Wi-Fi", ssid, password }),
@@ -1405,7 +1587,12 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
             if buf.is_empty() {
                 return;
             }
-            if d.page == Page::Gpu {
+            if d.page == Page::Fans {
+                if let Some((w, v)) = st.msi_pending.clone() {
+                    msi_set(st, tx, &w, &v, Some(buf));
+                }
+                (d.status, d.status_err) = ("Setting it up…".into(), false);
+            } else if d.page == Page::Gpu {
                 toggle_gpu(st, tx, Some(buf));
                 (d.status, d.status_err) = ("Working… (about half a minute)".into(), false);
             } else {
@@ -1608,6 +1795,7 @@ fn main_hint(it: Item) -> &'static str {
         Item::Gpu => "hjkl move · ⏎ on/off page · q close",
         Item::Send => "hjkl move · ⏎ receive on/off · o send files · q close",
         Item::Vault => "hjkl move · ⏎ open passwords · q close",
+        Item::Fans => "hjkl move · ⏎ Eco on/off · o fans & power · q close",
         _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
         _ => "hjkl move · ⏎ select · q close",
     }
@@ -1652,6 +1840,13 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
         Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
         Item::Send => (st.send_on, G_SEND, "LocalSend", if st.send_on { "Receiving".into() } else { "Off".into() }),
+        Item::Fans => {
+            let t = st.cpu_temp.map(|t| format!(" · {t}°")).unwrap_or_default();
+            match &st.msi {
+                Some(m) => (m.mode == "eco", G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::title(&m.mode) })),
+                None => (false, G_FAN, "Fans", st.cpu_temp.map(|t| format!("{t} °C · set up")).unwrap_or_else(|| "Set up".into())),
+            }
+        }
         Item::Vault => (st.vault == Some(true), G_VAULT, "Passwords", match st.vault {
             Some(true) => "Unlocked".into(),
             Some(false) => "Locked".into(),
@@ -1762,6 +1957,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
             (None, Page::Bt) => "Bluetooth",
             (None, Page::Hotspot) => "Hotspot",
             (None, Page::Gpu) => "Graphics",
+            (None, Page::Fans) => "Fans & power",
         };
         fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.surface0);
         ui.icon.draw_centered(&cr, G_BACK, PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.text);
@@ -1846,7 +2042,12 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                 Input::HsName => ("Hotspot name".to_string(), false),
                 Input::HsPassword => ("Hotspot password (8–63 characters)".to_string(), false),
                 Input::Sudo => (
-                    if d.page == Page::Gpu { "Your password (asked only once) — sudo switches the card" } else { "Your password (asked only once) — sudo sets up the hotspot" }.to_string(),
+                    match d.page {
+                        Page::Gpu => "Your password (asked only once) — sudo switches the card",
+                        Page::Fans => "Your password (asked only once) — sudo sets the fans and modes",
+                        _ => "Your password (asked only once) — sudo sets up the hotspot",
+                    }
+                    .to_string(),
                     true,
                 ),
             };
@@ -1888,6 +2089,7 @@ fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Deta
                     Page::Bt => "⏎ connect · t on/off · r scan · dd forget · h back",
                     Page::Hotspot => "⏎ edit / switch · s QR code · h back",
                     Page::Gpu => "⏎ turn on / off · h back",
+                    Page::Fans => "⏎ choose · j/k move · h back",
                 }
             };
             ui.small.draw_clipped(&cr, hint, PAD + 2.0, sy, fw - PAD * 2.0, p.overlay0);
@@ -1941,6 +2143,10 @@ mod tests {
             gpu_busy: false,
             send_on: false,
             vault: None,
+            msi_laptop: false,
+            msi: None,
+            cpu_temp: None,
+            msi_pending: None,
         }
     }
 

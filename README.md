@@ -21,8 +21,8 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | Binary | What it is |
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
-| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden) |
+| `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **fans & power** (MSI) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -264,6 +264,44 @@ use), so apps built with libappindicator, ksni, Electron or Qt all work; very ol
 only know the X11 "XEmbed" tray don't show. Move or remove the icon with the bar arranger
 ("Tray") like any other module.
 
+## Updates
+
+A package icon with a number appears on the bar when updates are waiting (nothing when
+you're up to date). It turns peach when Arch has posted news since your last upgrade; that's
+where Arch says an update needs you to do something by hand, so read it first. Click it, or
+press `mod+u`:
+
+- the list: **Arch news** first, then **official** packages and **AUR** packages, each with
+  old → new version (`j k`, ⏎ opens the news post or the package's page)
+- **Update** (`u`) opens a terminal running `yay -Syu`, so you see and answer every question,
+  and says when a new kernel means you should restart; `r` checks again
+- **Never automatic.** The check uses `checkupdates` (pacman-contrib), which works on its own
+  copy of the package database, so it can't leave you with a partial upgrade. It runs a
+  minute and a half after login, every 3 hours, and right after anything is installed:
+  a few seconds of network, nothing in between.
+
+`dusk install` sets up **yay** (from the AUR's prebuilt `yay-bin`) for software that isn't in
+the official repos. AUR packages are made by other users, not checked by Arch: look at
+what yay shows you before saying yes, and Dusk never installs from the AUR by itself.
+
+## Fans and power (MSI laptops)
+
+On an MSI laptop quick settings has a **Fans** tile: Enter switches **Eco** mode on and off
+(cooler and quieter: no turbo boost), and its › opens **Fans & power**:
+
+- CPU and GPU temperature and fan speed, live
+- **Performance:** Eco, Comfort, Sport, Turbo, and **Eco on battery** (switches to Eco when
+  the charger comes out, back to your mode when it goes in)
+- **Fans:** Auto, Silent, Basic, and **Cooler Boost** (full speed)
+- **Battery:** charge to full, or stop at 80 % or 60 % (kinder to a battery that's
+  always plugged in)
+
+It works through [msi-ec](https://github.com/BeardOverflow/msi-ec). The kernel has a copy,
+but newer laptops (and firmware) are only in the AUR's `msi-ec-dkms-git`, which
+`dusk install` offers on MSI laptops (or Fans & power → Install it). It's a third-party
+driver that talks to the laptop's embedded controller. Changes go through a small root
+helper: the first one asks for your password, never again.
+
 ## Passwords
 
 Your **Bitwarden** vault, the Dusk way. Bitwarden does the hard parts: the encryption, the
@@ -338,6 +376,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
+| `mod+u` | updates waiting (and the Arch news to read first) |
 | `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |

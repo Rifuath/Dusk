@@ -51,6 +51,8 @@ enum Msg {
     Drives(Vec<drives::Drive>),
     /// Apps in the system tray.
     Tray(Vec<tray::Item>),
+    /// Waiting updates and whether there's Arch news to read first.
+    Updates(usize, bool),
     XGone,
 }
 
@@ -102,6 +104,8 @@ struct State {
     caffeine: bool,
     drives: Vec<drives::Drive>,
     tray: Vec<tray::Item>,
+    /// (updates waiting, unread Arch news)
+    updates: (usize, bool),
 }
 
 fn main() {
@@ -220,6 +224,10 @@ fn run() -> Res<()> {
     // the tray host lives on the main bar (one app per session can be it)
     if child_of.is_none() {
         tray::spawn(tx.clone());
+        spawn_updates(tx.clone());
+    } else {
+        // the other bars show what the main bar found
+        spawn_updates_follow(tx.clone());
     }
 
     let (fam, size) = cfg.font_parts();
@@ -309,6 +317,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Compositor(on) => replace(&mut bar.composited, on),
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
+        Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
     })
 }
 
@@ -431,7 +440,14 @@ fn spawn_power(cfg: Config, wake: Receiver<()>) {
         let mut temp: Option<u32> = None;
         let mut saver: Option<bool> = None;
         let mut warned = 101u8;
+        let mut on_battery: Option<bool> = None;
         loop {
+            // MSI laptops: Eco on battery, the earlier mode back on AC
+            let batt = sys::on_battery();
+            if on_battery != Some(batt) {
+                eco_on_battery(batt);
+                on_battery = Some(batt);
+            }
             let t = gamma::current_temp(&cfg.night);
             if temp != Some(t) {
                 let _ = gamma::set(t, 1.0);
@@ -474,6 +490,79 @@ fn spawn_power(cfg: Config, wake: Receiver<()>) {
             while wake.try_recv().is_ok() {}
         }
     });
+}
+
+/// Check for updates a minute and a half after login, then every 3 hours, and again soon
+/// after anything is installed or upgraded (the package database changes). Network for a few
+/// seconds each time; nothing in between.
+fn spawn_updates(tx: Sender<Msg>) {
+    use dusk_core::updates;
+    std::thread::spawn(move || {
+        let send = |tx: &Sender<Msg>, r: &updates::Report| tx.send(Msg::Updates(r.pkgs.len(), !r.news.is_empty())).is_ok();
+        // what we knew last time, right away
+        if let Some(r) = updates::load() {
+            if !send(&tx, &r) {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(90));
+        let mut stamp = updates::db_stamp();
+        let mut last = std::time::Instant::now() - Duration::from_secs(4 * 3600);
+        loop {
+            let changed = updates::db_stamp() != stamp;
+            if changed || last.elapsed() >= Duration::from_secs(3 * 3600) {
+                if changed {
+                    // let the upgrade finish
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+                stamp = updates::db_stamp();
+                let r = updates::check();
+                updates::save(&r);
+                last = std::time::Instant::now();
+                if !send(&tx, &r) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+/// Other bars: read the main bar's findings once a minute (a file read).
+fn spawn_updates_follow(tx: Sender<Msg>) {
+    std::thread::spawn(move || loop {
+        if let Some(r) = dusk_core::updates::load() {
+            if tx.send(Msg::Updates(r.pkgs.len(), !r.news.is_empty())).is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    });
+}
+
+/// MSI laptops with msi-ec ("Eco on battery" in Fans & power): switch to Eco when the
+/// charger comes out (remembering the mode), and back when it goes in. Quietly does nothing
+/// until the Fans page has set up its helper (the first change there asks for the password).
+fn eco_on_battery(battery: bool) {
+    use dusk_core::msi;
+    if !Config::load().power.eco_on_battery || !msi::driver_loaded() {
+        return;
+    }
+    let saved = sys::cache_dir().join("msi-mode-on-ac");
+    let mode = msi::state().map(|s| s.mode).unwrap_or_default();
+    if battery {
+        if !mode.is_empty() && mode != "eco" && msi::set("mode", "eco", None).is_ok() {
+            let _ = std::fs::create_dir_all(sys::cache_dir());
+            let _ = std::fs::write(&saved, &mode);
+            sys::spawn("notify-send -a 'Fans & power' -t 3000 -h boolean:transient:true -i battery 'Eco mode' 'On battery: cooler and longer-lasting.'");
+        }
+    } else if let Ok(prev) = std::fs::read_to_string(&saved) {
+        let _ = std::fs::remove_file(&saved);
+        let prev = prev.trim();
+        if mode == "eco" && ["comfort", "sport", "turbo"].contains(&prev) {
+            let _ = msi::set("mode", prev, None);
+        }
+    }
 }
 
 /// Power saver: no compositor, the system's power-saver profile, a dimmer screen.
@@ -736,9 +825,9 @@ impl Bar {
         let mut names = names.to_vec();
         let all = || self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right);
         // (and so does the tray, just before the drives)
-        for extra in ["tray", "drives"] {
+        for extra in ["updates", "tray", "drives"] {
             if !all().any(|n| n == extra) && names == self.cfg.bar.right {
-                let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock" || (extra == "tray" && n == "drives")).unwrap_or(names.len());
+                let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock" || (extra == "tray" && n == "drives") || (extra == "updates" && (n == "tray" || n == "drives"))).unwrap_or(names.len());
                 names.insert(at, extra.into());
             }
         }
@@ -821,6 +910,14 @@ impl Bar {
             "media" => {
                 st.media.as_ref()?;
                 (Look::Media, None)
+            }
+            // updates waiting: how many; peach when there's Arch news to read first
+            "updates" => {
+                let (n, news) = st.updates;
+                if n == 0 && !news {
+                    return None;
+                }
+                (pill(icons::UPDATES, if news { p.peach } else { tint(p.green, None) }, n.to_string()), Some(Action::Picker("updates")))
             }
             // one icon for the apps running in the background, with how many; peach when one
             // wants attention. The list (and their menus) is a popup.

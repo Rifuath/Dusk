@@ -3,6 +3,7 @@
 pub mod config;
 pub mod gamma;
 pub mod gpu;
+pub mod msi;
 pub mod i3;
 pub mod icons;
 pub mod input;
@@ -10,6 +11,7 @@ pub mod notes;
 pub mod root;
 pub mod sys;
 pub mod theme;
+pub mod updates;
 pub mod volume;
 pub mod x;
 

@@ -130,11 +130,13 @@ pub struct PowerConfig {
     pub saver_at: u8,
     /// Dim the screen for a few seconds before it locks (any key/mouse cancels).
     pub dim_before_lock: bool,
+    /// MSI laptops (msi-ec): Eco mode on battery, back to the mode you had on AC.
+    pub eco_on_battery: bool,
 }
 
 impl Default for PowerConfig {
     fn default() -> Self {
-        PowerConfig { battery_alerts: true, saver_auto: true, saver_at: 20, dim_before_lock: true }
+        PowerConfig { battery_alerts: true, saver_auto: true, saver_at: 20, dim_before_lock: true, eco_on_battery: true }
     }
 }
 

@@ -54,6 +54,8 @@ pub const PLAY: &str = "\u{f040a}";
 pub const PAUSE: &str = "\u{f03e4}";
 pub const RESIZE: &str = "\u{f0a4a}";
 /// Apps running in the background (the tray): stacked layers.
+/// Updates waiting: a package.
+pub const UPDATES: &str = "\u{f03d7}";
 pub const TRAY: &str = "\u{f0328}";
 pub const USB: &str = "\u{f129e}"; // usb-flash-drive
 
