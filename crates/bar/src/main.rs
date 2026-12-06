@@ -441,6 +441,8 @@ fn spawn_power(cfg: Config, wake: Receiver<()>) {
         let mut saver: Option<bool> = None;
         let mut warned = 101u8;
         let mut on_battery: Option<bool> = None;
+        // MSI laptops forget their mode when restarted: set the one you picked again
+        dusk_core::msi::restore();
         loop {
             // MSI laptops: Eco on battery, the earlier mode back on AC
             let batt = sys::on_battery();

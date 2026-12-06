@@ -122,6 +122,58 @@ pub fn describe_fan(f: &str) -> &'static str {
     }
 }
 
+/// After a restart the laptop starts with no mode set (msi-ec says "unspecified"): it runs
+/// MSI's built-in default. Dusk remembers the performance and fan modes you pick and sets them
+/// again at login (`~/.config/dusk/msi`, two lines: mode, fan).
+fn remembered_file() -> std::path::PathBuf {
+    crate::Config::path().with_file_name("msi")
+}
+
+/// Remember a mode you picked ("mode" or "fan"); the automatic Eco on battery doesn't count.
+pub fn remember(what: &str, value: &str) {
+    let (mut mode, mut fan) = remembered();
+    match what {
+        "mode" => mode = Some(value.to_string()),
+        "fan" => fan = Some(value.to_string()),
+        _ => return,
+    }
+    let _ = std::fs::write(remembered_file(), format!("{}\n{}\n", mode.unwrap_or_default(), fan.unwrap_or_default()));
+}
+
+/// (mode, fan) you picked last, if any.
+pub fn remembered() -> (Option<String>, Option<String>) {
+    let text = std::fs::read_to_string(remembered_file()).unwrap_or_default();
+    let mut l = text.lines().map(|s| s.trim().to_string());
+    let ok = |v: Option<String>, list: &[&str]| v.filter(|v| list.contains(&v.as_str()));
+    (ok(l.next(), &["eco", "comfort", "sport", "turbo"]), ok(l.next(), &["auto", "silent", "basic"]))
+}
+
+/// At login: set the modes you picked again if the laptop forgot them (after a restart).
+/// Needs the helper (set up by the first change in Fans & power); quietly does nothing before.
+pub fn restore() {
+    let Some(s) = state() else { return };
+    let (mode, fan) = remembered();
+    if let Some(m) = mode {
+        if !s.modes.contains(&s.mode) && s.modes.contains(&m) {
+            let _ = set("mode", &m, None);
+        }
+    }
+    if let Some(f) = fan {
+        if s.fan != f && s.fans.contains(&f) && !s.fans.contains(&s.fan) {
+            let _ = set("fan", &f, None);
+        }
+    }
+}
+
+/// The mode's name for showing; "Default" when none is set (after a restart).
+pub fn mode_label(m: &str) -> String {
+    if ["eco", "comfort", "sport", "turbo"].contains(&m) {
+        title(m)
+    } else {
+        "Default".into()
+    }
+}
+
 pub fn title(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()

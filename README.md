@@ -295,6 +295,8 @@ On an MSI laptop quick settings has a **Fans** tile: Enter switches **Eco** mode
 - **Fans:** Auto, Silent, Basic, and **Cooler Boost** (full speed)
 - **Battery:** charge to full, or stop at 80 % or 60 % (kinder to a battery that's
   always plugged in)
+- The laptop forgets its mode when restarted (it starts on MSI's default): Dusk remembers
+  the performance and fan modes you pick and sets them again when you log in
 
 It works through [msi-ec](https://github.com/BeardOverflow/msi-ec). The kernel has a copy,
 but newer laptops (and firmware) are only in the AUR's `msi-ec-dkms-git`, which

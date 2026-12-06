@@ -1220,6 +1220,10 @@ fn fans_rows(v: &mut Vec<Row>, st: &State, p: &Palette) {
     };
     v.push(Row::note(G_TEMP, temp_colour(m.cpu_temp), format!("{cpu}   {gpu}")));
     v.push(Row::header("Performance", p));
+    if !m.modes.contains(&m.mode) {
+        // after a restart, until a mode is picked (Dusk sets yours again at login)
+        v.push(Row::note(G_INFO, p.overlay1, "Now: MSI default (not set)"));
+    }
     let icons = [("eco", G_SAVER, p.green), ("comfort", G_SPEED, p.sky), ("sport", G_SPEED, p.peach), ("turbo", G_ROCKET, p.red)];
     for mode in &m.modes {
         let (g, c) = icons.iter().find(|(n, _, _)| n == mode).map(|(_, g, c)| (*g, *c)).unwrap_or((G_SPEED, p.sky));
@@ -1247,7 +1251,11 @@ fn msi_set(st: &mut State, tx: &Sender<Msg>, what: &str, value: &str, password: 
     let (w, v) = (what.to_string(), value.to_string());
     bg(tx, move |tx| {
         let r = match msi::set(&w, &v, password.as_deref()) {
-            Ok(m) => Ok(m),
+            Ok(m) => {
+                // set again at login if the laptop forgets it (it does after a restart)
+                msi::remember(&w, &v);
+                Ok(m)
+            }
             Err(dusk_core::root::Err::NeedPassword) => {
                 let _ = tx.send(Msg::NeedSudo(Page::Fans));
                 return;
@@ -1843,7 +1851,7 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         Item::Fans => {
             let t = st.cpu_temp.map(|t| format!(" · {t}°")).unwrap_or_default();
             match &st.msi {
-                Some(m) => (m.mode == "eco", G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::title(&m.mode) })),
+                Some(m) => (m.mode == "eco", G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::mode_label(&m.mode) })),
                 None => (false, G_FAN, "Fans", st.cpu_temp.map(|t| format!("{t} °C · set up")).unwrap_or_else(|| "Set up".into())),
             }
         }
