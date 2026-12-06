@@ -605,6 +605,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.30.2 | Updates popup: the Update button can be reached with the keyboard (`j` past the last update, `G` or `Tab`, then Enter) |
 | 0.30.1 | Fans & power: the performance and fan modes you pick come back after a restart (the laptop forgets them); "MSI default (not set)" shows when no mode is set |
 | 0.30.0 | **Updates**: a bar icon when updates are waiting (peach when there is Arch news to read first); `mod+u` lists official and AUR updates and the news, and Update runs `yay -Syu` in a terminal; never automatic. **yay** set up by `dusk install`. **Fans & power** for MSI laptops (msi-ec from the AUR): Eco / Comfort / Sport / Turbo, fan modes, Cooler Boost, live temperatures, battery charge limit, Eco on battery |
 | 0.29.0 | **Passwords**: your Bitwarden vault through rbw, from `mod+Shift+p` or quick settings: search, copy the password, username or two-step code (marked secret, cleared after 30 s, kept out of clipboard history), type them into any window, details; unlocks with a Dusk prompt (dusk-pinentry) and locks with the screen. Browsers autofill with the Bitwarden extension |
