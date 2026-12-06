@@ -635,6 +635,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.31.0 | **Packages** (`mod+i`): search the official repos and the AUR, install (AUR: read the PKGBUILD first) and uninstall; jobs run in the background with progress on the bar and in the popup, questions from pacman or yay pop up, one password per job. Fixes: the tray and USB drive icons show on the bar again; password and question prompts get the keyboard even over another popup; tray apps without a name get their real one |
 | 0.30.2 | Updates popup: the Update button can be reached with the keyboard (`j` past the last update, `G` or `Tab`, then Enter) |
 | 0.30.1 | Fans & power: the performance and fan modes you pick come back after a restart (the laptop forgets them); "MSI default (not set)" shows when no mode is set |
 | 0.30.0 | **Updates**: a bar icon when updates are waiting (peach when there is Arch news to read first); `mod+u` lists official and AUR updates and the news, and Update runs `yay -Syu` in a terminal; never automatic. **yay** set up by `dusk install`. **Fans & power** for MSI laptops (msi-ec from the AUR): Eco / Comfort / Sport / Turbo, fan modes, Cooler Boost, live temperatures, battery charge limit, Eco on battery |
