@@ -909,6 +909,7 @@ fn set_level(st: &mut State, it: Item, v: u8) -> bool {
                 return false;
             }
             sys::run_ok("brightnessctl", &["-q", "set", &format!("{v}%")]);
+            dusk_core::volume::click();
             st.light = Some(v);
             sys::poke_bar();
             true

@@ -1899,8 +1899,10 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys");
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
-    let cy = row(ui, area, &mut y, "Volume sound", "A short beep at the new level when it changes");
+    let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
     ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
+    let cy = row(ui, area, &mut y, "Click sound", "A short sound file (wav, ogg, flac); empty = the gear click");
+    ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.cfg.panels.click_sound, "built-in", false);
     y += 8.0;
     section(ui, area, &mut y, "LocalSend (share with phones)");
     let cy = row(ui, area, &mut y, "Receive files", "Nearby phones and PCs see this one; you Accept each time");

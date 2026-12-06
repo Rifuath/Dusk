@@ -424,9 +424,11 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows
 "Over 100% · press again". Press again within a few seconds to go louder. Above 100 % the
 popup, bar pill and quick settings slider turn peach, because amplifying past 100 % can
-distort or strain your speakers. Every change plays a short beep at the new level, so you hear
-how loud it is (turn it off with `volume_sound = false`, or in Settings → Panels & alerts). The
-keys, scrolling on the bar, quick settings and the audio picker all behave this way.
+distort or strain your speakers. Every step of the volume (and of the brightness) plays a
+small gear click at the new level, so you hear how loud it is, and dragging a slider sounds like
+a ratchet. Turn it off with `volume_sound = false` (Settings → Panels & alerts → Slider sounds),
+or use your own short sound file with `click_sound = "~/path/to/click.wav"`. The keys, scrolling
+on the bar, quick settings and the audio picker all behave this way.
 | `mod+comma` | Dusk Settings |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
@@ -499,7 +501,8 @@ notifications = true
 notify_timeout = 6
 media_card = true
 osd = true              # volume / brightness popup
-volume_sound = true     # beep at the new level when the volume changes
+volume_sound = true     # a click for each volume / brightness step
+click_sound = ""        # your own click (wav, ogg, flac); empty = the built-in gear click
 clipboard = true        # clipboard history (dusk-clip)
 notify_history = true   # notification history (mod+n)
 

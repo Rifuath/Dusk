@@ -105,9 +105,15 @@ enum Sound {
     Warn,
 }
 
+/// The step click for brightness (volume clicks by itself when it changes).
+pub fn click() {
+    play(Sound::Tick);
+}
+
 /// Play the beep in the background (on the default sink, so at the new volume).
 fn play(s: Sound) {
-    if !crate::Config::load().panels.volume_sound {
+    let cfg = crate::Config::load();
+    if !cfg.panels.volume_sound {
         return;
     }
     // a held key: one beep per ~70 ms is plenty
@@ -117,7 +123,9 @@ fn play(s: Sound) {
         return;
     }
     let _ = std::fs::write(&stamp, "");
-    let Some(file) = sound_file(s) else { return };
+    // your own click sound (Settings → Panels & alerts), if there's one
+    let own = matches!(s, Sound::Tick).then(|| own_sound(&cfg.panels.click_sound)).flatten();
+    let Some(file) = own.or_else(|| sound_file(s)) else { return };
     let child = Command::new("paplay").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     if let Ok(mut c) = child {
         // reap it; a short-lived caller (dusk-osd) just leaves it to init
@@ -125,21 +133,37 @@ fn play(s: Sound) {
     }
 }
 
+/// A sound file you chose ("~/" allowed), if it's there.
+fn own_sound(path: &str) -> Option<PathBuf> {
+    let p = path.trim();
+    if p.is_empty() {
+        return None;
+    }
+    let p = match p.strip_prefix("~/") {
+        Some(r) => crate::config::home().join(r),
+        None => PathBuf::from(p),
+    };
+    p.is_file().then_some(p)
+}
+
+/// The step click: one gear click (see assets/sounds/), built into the program.
+const CLICK: &[u8] = include_bytes!("../../../assets/sounds/gear-click.wav");
+
 /// The sound as a WAV in the cache, written the first time.
 fn sound_file(s: Sound) -> Option<PathBuf> {
     let name = match s {
-        Sound::Tick => "volume-tick-1.wav",
+        Sound::Tick => "click-gear-1.wav",
         Sound::Warn => "volume-warn-1.wav",
     };
     let path = sys::cache_dir().join(name);
     if !path.exists() {
         std::fs::create_dir_all(sys::cache_dir()).ok()?;
-        let samples = match s {
-            Sound::Tick => tick(),
-            Sound::Warn => warn(),
+        let bytes = match s {
+            Sound::Tick => CLICK.to_vec(),
+            Sound::Warn => wav(&warn()),
         };
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, wav(&samples)).ok()?;
+        std::fs::write(&tmp, bytes).ok()?;
         std::fs::rename(&tmp, &path).ok()?;
     }
     Some(path)
@@ -161,11 +185,6 @@ fn tone(ms: u32, f0: f64, f1: f64, decay: f64, amp: f64) -> Vec<f64> {
             phase.sin() * env * amp
         })
         .collect()
-}
-
-/// A short, soft "pop", like the desktop volume-change sound.
-fn tick() -> Vec<i16> {
-    pcm(&tone(80, 1100.0, 820.0, 0.022, 0.45))
 }
 
 /// Two low beeps: "this is the limit".
@@ -207,6 +226,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_click_is_a_short_wav() {
+        assert_eq!(&CLICK[..4], b"RIFF");
+        assert_eq!(&CLICK[8..12], b"WAVE");
+        assert!(CLICK.len() < 64 * 1024);
+    }
+
+    #[test]
     fn stops_once_at_100() {
         assert_eq!(next(95, true, 5, false), Some(100));
         assert_eq!(next(98, true, 5, false), Some(100)); // never skips past 100
@@ -221,7 +247,7 @@ mod tests {
 
     #[test]
     fn wav_header() {
-        let w = wav(&tick());
+        let w = wav(&warn());
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(&w[8..16], b"WAVEfmt ");
         assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);

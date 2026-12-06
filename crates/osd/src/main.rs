@@ -144,10 +144,12 @@ fn change(what: &str, how: &str) -> Option<State> {
         }
         ("brightness", "up") => {
             sys::run_ok("brightnessctl", &["-q", "set", "5%+"]);
+            volume::click();
         }
         // never all the way to black: a 0 backlight looks like a dead screen
         ("brightness", "down") => {
             sys::run_ok("brightnessctl", &["-q", "--min-value=1", "set", "5%-"]);
+            volume::click();
         }
         _ => return None,
     }
