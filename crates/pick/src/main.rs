@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -21,10 +21,12 @@ mod keys;
 mod list;
 mod lsend;
 mod notes;
+mod packages;
 mod panels;
 mod power;
 mod hotspot;
 mod qr;
+mod question;
 mod quick;
 mod shot;
 mod sources;
@@ -52,12 +54,18 @@ pub struct Args {
     pub cmd: Option<String>,
     /// send: files to offer (anything that isn't a flag).
     pub files: Vec<String>,
+    /// question: the "no" button, choices (separated by \u{1f}) and which is the default
+    /// (1-based), or a text field.
+    pub no: Option<String>,
+    pub choices: Option<String>,
+    pub default: Option<usize>,
+    pub input: bool,
 }
 
 fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let kind = it.next()?;
-    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None, files: vec![] };
+    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None, files: vec![], no: None, choices: None, default: None, input: false };
     while let Some(s) = it.next() {
         match s.as_str() {
             "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
@@ -69,6 +77,10 @@ fn parse_args() -> Option<Args> {
             "--ok" => a.ok = it.next(),
             "--icon" => a.icon = it.next(),
             "--cmd" => a.cmd = it.next(),
+            "--no" => a.no = it.next(),
+            "--choices" => a.choices = it.next(),
+            "--default" => a.default = it.next().and_then(|v| v.parse().ok()),
+            "--input" => a.input = true,
             f if !f.starts_with("--") => a.files.push(f.to_string()),
             _ => {}
         }
@@ -76,7 +88,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -97,6 +109,10 @@ fn run(args: Args) -> Res<()> {
     // not a popup either: holds a copied password on the clipboard for a while, then clears it
     if args.kind == "clipserve" {
         return secret::serve();
+    }
+    // a background job's question: stays up whatever other popups open or close
+    if args.kind == "question" {
+        return question::run(Xc::connect()?, &Config::load(), &args);
     }
     // Only one picker at a time: a second invocation closes the first (toggle behaviour).
     if single_instance_toggle(&args.kind) {
@@ -120,6 +136,8 @@ fn run(args: Args) -> Res<()> {
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
         // the apps running in the background, with their menus
         "tray" | "background" => tray::run(xc, &cfg, &args),
+        // search, install, uninstall; what's installing in the background
+        "packages" | "pkg" | "install" => packages::run(xc, &cfg, &args),
         // waiting updates and the Arch news
         "updates" | "update" => updates::run(xc, &cfg, &args),
         // the password vault (Bitwarden, through rbw)

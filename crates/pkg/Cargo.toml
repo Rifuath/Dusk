@@ -1,0 +1,20 @@
+[package]
+name = "dusk-pkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs and removes packages in the background for Dusk's Packages popup"
+
+[lib]
+name = "dusk_pkg"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dusk-pkg"
+path = "src/main.rs"
+
+[dependencies]
+dusk-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"

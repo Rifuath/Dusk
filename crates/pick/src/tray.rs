@@ -169,7 +169,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         } else if a.status == "NeedsAttention" {
                             ("Wants your attention".to_string(), p.peach)
                         } else {
-                            (if a.id.is_empty() || a.id == a.title { "Running".to_string() } else { a.id.clone() }, p.overlay1)
+                            (if a.id.is_empty() || a.id == a.title || !a.id.chars().any(|c| c.is_alphabetic()) { "Running".to_string() } else { a.id.clone() }, p.overlay1)
                         };
                         ui.small.draw_clipped(&cr, &sub, tx, cy + 10.0, W - tx - PAD - 24.0, c);
                         if on {

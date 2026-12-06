@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 dusk-core.workspace = true
 dusk-tray.workspace = true
+dusk-pkg.workspace = true
 cairo-rs.workspace = true
 chrono.workspace = true
 serde.workspace = true

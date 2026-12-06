@@ -22,10 +22,11 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **fans & power** (MSI) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
+| `dusk-pkg` | Installs and removes packages in the background for the Packages popup, and asks you when pacman or yay have a question |
 | `dusk-pinentry` | The master-password prompt for the password vault (and anything else that asks through pinentry) |
 | `dusk-auth` | The password prompt when an app needs admin rights (a polkit agent): what's asking, the command, your password |
 | `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
@@ -284,6 +285,34 @@ press `mod+u`:
 the official repos. AUR packages are made by other users, not checked by Arch: look at
 what yay shows you before saying yes, and Dusk never installs from the AUR by itself.
 
+## Packages
+
+`mod+i` opens **Packages**: search, install and uninstall, from the official repos and the
+AUR, without a terminal. Installs run in the background (`dusk-pkg`): closing the popup, or
+an Esc too many, doesn't stop them.
+
+- **Search** as you type: official packages first, then the AUR with what tells you whether
+  to trust it: votes, popularity, and **out of date** / **orphan** in peach. `⏎` shows the
+  details: size, dependencies, website, and for the AUR the maintainer and the **PKGBUILD**
+  (the script that builds it on your computer: read it), then `⏎` again installs.
+- **Installed** lists what you installed yourself (not the hundreds of dependencies); `x`
+  shows what uninstalling takes along (the dependencies only it needed), `x` again does it.
+  What Dusk itself needs (i3, kitty, NetworkManager, …) can't be uninstalled here.
+- **Activity** follows the job: the steps (package lists, download with its speed, build,
+  install, finish) with a progress bar, what's waiting, and earlier jobs (`⏎` opens a log).
+  `x` twice stops a job while it's still downloading or building (nothing has changed yet);
+  once pacman is installing it finishes, so nothing is left half-done.
+- **The bar** shows the running job ("obs-studio · downloading 42%"), peach when it needs
+  you; a notification says when it's done (or why not, with **Show log**).
+- **Questions** pacman or yay ask on the way (which provider, import a key, a conflict) come
+  up as a Dusk popup wherever you are; nothing is answered for you except the "go ahead?" you
+  already said yes to.
+- **Your password** comes from the admin prompt (pkexec). A rule `dusk install` adds keeps it
+  for the job that asked for a few minutes, so an AUR install asks once.
+- Installs are `-Syu` with the package: on Arch, installing onto an out-of-date system is
+  how things break, so waiting updates come along (the popup says so first).
+- Logging out or shutting down ends a running job: the power menu warns first.
+
 ## Fans and power (MSI laptops)
 
 On an MSI laptop quick settings has a **Fans** tile: Enter switches **Eco** mode on and off
@@ -378,6 +407,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
+| `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
 | `mod+u` | updates waiting (and the Arch news to read first) |
 | `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
 | `mod+grave` | dropdown terminal (press again to hide) |

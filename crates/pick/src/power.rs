@@ -101,6 +101,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         sub += &format!(" · battery {}%{}", b.percent, if b.charging { ", charging" } else { "" });
     }
 
+    // a package still installing in the background stops with the session: say so
+    let busy = dusk_pkg::busy().map(|j| j.title());
     let mut sel = 0usize;
     // a tile waiting for its second press
     let mut armed: Option<usize> = None;
@@ -164,12 +166,15 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 
             // what the keys do now
             let fy = H - PAD / 2.0 - 8.0;
-            let line = match armed {
-                Some(i) => format!("⏎ again to {} · Esc cancel", ACTIONS[i].label.to_lowercase()),
-                None => "h / l move · ⏎ choose · 1–5 pick".to_string(),
+            let (line, c) = match (armed, &busy) {
+                // logging out / restarting / shutting down ends the background install
+                (Some(i), Some(b)) if i >= 2 => (format!("{b} is still running: it stops · ⏎ again anyway"), p.peach),
+                (Some(i), _) => (format!("⏎ again to {} · Esc cancel", ACTIONS[i].label.to_lowercase()), colour(&p, i)),
+                (None, Some(b)) => (format!("{b} is running in the background"), p.overlay1),
+                (None, None) => ("h / l move · ⏎ choose · 1–5 pick".to_string(), p.overlay0),
             };
             let (lw, _) = small.measure(&cr, &line);
-            small.draw(&cr, &line, (W - lw) / 2.0, fy, if armed.is_some() { colour(&p, armed.unwrap()) } else { p.overlay0 });
+            small.draw_clipped(&cr, &line, ((W - lw) / 2.0).max(PAD), fy, W - PAD * 2.0, c);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;

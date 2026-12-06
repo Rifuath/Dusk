@@ -341,3 +341,41 @@ mod console_font_tests {
         assert_eq!(super::console_font(None), "ter-v16b");
     }
 }
+
+// ---------------------------------------------------------------- prompts that need the keyboard
+
+fn prompts_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()))
+}
+
+/// While this lives, a prompt that needs the keyboard (a password, a job's question) is open:
+/// other Dusk popups let go of the keyboard and pointer until it's gone.
+pub struct PromptOpen(std::path::PathBuf);
+
+impl Drop for PromptOpen {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Say a prompt is open (call before showing it).
+pub fn prompt_open() -> PromptOpen {
+    let p = prompts_dir().join(format!("dusk-prompt-{}", std::process::id()));
+    let _ = fs::write(&p, "");
+    PromptOpen(p)
+}
+
+/// Is any prompt open (one whose process is still alive)?
+pub fn prompt_waiting() -> bool {
+    let Ok(rd) = fs::read_dir(prompts_dir()) else { return false };
+    rd.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("dusk-prompt-").and_then(|p| p.parse::<u32>().ok()) else { return false };
+        let alive = std::path::Path::new(&format!("/proc/{pid}")).exists();
+        if !alive {
+            // left behind by a crash
+            let _ = fs::remove_file(e.path());
+        }
+        alive
+    })
+}

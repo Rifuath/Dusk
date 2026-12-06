@@ -53,6 +53,8 @@ enum Msg {
     Tray(Vec<tray::Item>),
     /// Waiting updates and whether there's Arch news to read first.
     Updates(usize, bool),
+    /// A package job running in the background: (what to show, waiting for an answer).
+    Pkg(Option<(String, bool)>),
     XGone,
 }
 
@@ -106,6 +108,8 @@ struct State {
     tray: Vec<tray::Item>,
     /// (updates waiting, unread Arch news)
     updates: (usize, bool),
+    /// The package job running now (dusk-pkg), if any.
+    pkg: Option<(String, bool)>,
 }
 
 fn main() {
@@ -222,6 +226,7 @@ fn run() -> Res<()> {
     // the main bar says when a drive comes and goes; the others only show it
     spawn_drives(tx.clone(), child_of.is_none());
     // the tray host lives on the main bar (one app per session can be it)
+    spawn_pkg(tx.clone());
     if child_of.is_none() {
         tray::spawn(tx.clone());
         spawn_updates(tx.clone());
@@ -318,6 +323,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
         Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
+        Msg::Pkg(j) => replace(&mut st.pkg, j),
     })
 }
 
@@ -527,6 +533,31 @@ fn spawn_updates(tx: Sender<Msg>) {
             }
             std::thread::sleep(Duration::from_secs(60));
         }
+    });
+}
+
+/// A package job (dusk-pkg) in the background: a short line for the bar, every second while
+/// one runs, every 3 s otherwise (a file check).
+fn spawn_pkg(tx: Sender<Msg>) {
+    std::thread::spawn(move || loop {
+        let j = dusk_pkg::current();
+        let show = j.as_ref().map(|j| {
+            let what = match j.pkgs.as_slice() {
+                [one] => truncate(one, 16),
+                many => format!("{} packages", many.len()),
+            };
+            let text = match (j.question.is_some(), j.percent) {
+                (true, _) => format!("{what} · answer needed"),
+                (false, Some(pc)) if j.stage != "build" => format!("{what} · {} {:.0}%", j.stage_label().to_lowercase(), pc),
+                _ => format!("{what} · {}", j.stage_label().to_lowercase()),
+            };
+            (text, j.question.is_some())
+        });
+        let busy = show.is_some();
+        if tx.send(Msg::Pkg(show)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(if busy { 1 } else { 3 }));
     });
 }
 
@@ -783,6 +814,34 @@ const STATUS_PARTS: [&str; 6] = ["volume", "brightness", "battery", "bluetooth",
 /// Calm style: these fold into one system pill.
 const SYS_PARTS: [&str; 3] = ["cpu", "mem", "disk"];
 
+/// Modules added after your bar layout was made (the package job, updates, the tray, USB
+/// drives) join the right section by themselves, before the status modules or the clock,
+/// unless you've placed (or removed) them yourself in the bar arranger.
+fn with_newer_modules(cfg: &Config, names: &[String]) -> Vec<String> {
+    let mut names = names.to_vec();
+    let all = || cfg.bar.left.iter().chain(&cfg.bar.center).chain(&cfg.bar.right);
+    // which section this is, decided before adding any (adding one changes `names`)
+    if names != cfg.bar.right {
+        return names;
+    }
+    for extra in ["packages", "updates", "tray", "drives"] {
+        if all().any(|n| n == extra) {
+            continue;
+        }
+        let before = |n: &String| {
+            STATUS_PARTS.contains(&n.as_str())
+                || n == "status"
+                || n == "clock"
+                || (extra == "tray" && n == "drives")
+                || (extra == "updates" && (n == "tray" || n == "drives"))
+                || (extra == "packages" && (n == "updates" || n == "tray" || n == "drives"))
+        };
+        let at = names.iter().position(before).unwrap_or(names.len());
+        names.insert(at, extra.into());
+    }
+    names
+}
+
 /// Battery icon colour: red when low, yellow when getting low, green while charging; else
 /// quiet (calm) or teal.
 fn battery_colour(p: &Palette, b: &Battery, calm: bool) -> Rgb {
@@ -824,15 +883,7 @@ impl Bar {
     fn modules(&self, names: &[String], placed: &mut bool) -> Vec<String> {
         // drives show up even in a config from before they existed: before the status
         // modules (or the clock) on the right
-        let mut names = names.to_vec();
-        let all = || self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right);
-        // (and so does the tray, just before the drives)
-        for extra in ["updates", "tray", "drives"] {
-            if !all().any(|n| n == extra) && names == self.cfg.bar.right {
-                let at = names.iter().position(|n| STATUS_PARTS.contains(&n.as_str()) || n == "status" || n == "clock" || (extra == "tray" && n == "drives") || (extra == "updates" && (n == "tray" || n == "drives"))).unwrap_or(names.len());
-                names.insert(at, extra.into());
-            }
-        }
+        let names = with_newer_modules(&self.cfg, names);
         if !self.calm() {
             return names;
         }
@@ -912,6 +963,12 @@ impl Bar {
             "media" => {
                 st.media.as_ref()?;
                 (Look::Media, None)
+            }
+            // a package installing in the background: what it's doing; peach when it's
+            // waiting for an answer
+            "packages" => {
+                let (text, asking) = st.pkg.clone()?;
+                (pill(icons::PKG_JOB, if asking { p.peach } else { tint(p.sky, Some(p.accent)) }, text), Some(Action::Picker("packages")))
             }
             // updates waiting: how many; peach when there's Arch news to read first
             "updates" => {
@@ -1472,5 +1529,25 @@ fn block_usr1() -> libc::sigset_t {
         libc::sigaddset(&mut set, libc::SIGUSR1);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_modules_all_join_the_right() {
+        let mut cfg = Config::default();
+        cfg.bar.left = vec!["logo".into()];
+        cfg.bar.center = vec!["workspaces".into()];
+        cfg.bar.right = vec!["theme".into(), "volume".into(), "wifi".into(), "clock".into()];
+        let r = with_newer_modules(&cfg, &cfg.bar.right);
+        assert_eq!(r, vec!["theme", "packages", "updates", "tray", "drives", "volume", "wifi", "clock"]);
+        // other sections are left alone
+        assert_eq!(with_newer_modules(&cfg, &cfg.bar.center), vec!["workspaces"]);
+        // placed by hand (here: the tray on the left): not added again
+        cfg.bar.left.push("tray".into());
+        assert!(!with_newer_modules(&cfg, &cfg.bar.right).contains(&"tray".to_string()));
     }
 }

@@ -259,6 +259,24 @@ impl Xc {
         }
         Ok((win, gc))
     }
+
+    /// One try at taking the keyboard and pointer for a popup (true: it has both).
+    pub fn try_grab(&self, win: Window) -> Res<bool> {
+        let k = self.conn.grab_keyboard(true, win, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?.reply()?;
+        let p = self
+            .conn
+            .grab_pointer(true, win, EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?
+            .reply()?;
+        Ok(k.status == GrabStatus::SUCCESS && p.status == GrabStatus::SUCCESS)
+    }
+
+    /// Let go of the keyboard and pointer (another popup needs them for a while).
+    pub fn ungrab(&self) -> Res<()> {
+        self.conn.ungrab_keyboard(x11rb::CURRENT_TIME)?;
+        self.conn.ungrab_pointer(x11rb::CURRENT_TIME)?;
+        self.conn.flush()?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- drawing

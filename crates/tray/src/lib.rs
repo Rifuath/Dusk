@@ -99,6 +99,8 @@ pub fn read(conn: &Connection, bus: &str, path: &str, size: u32) -> Option<Item>
     let id = string(&m, "Id");
     let title = match string(&m, "Title") {
         t if !t.is_empty() => t,
+        // no title, and an id that's no name ("30857-1"): the program's own name
+        _ if id.is_empty() || !id.chars().any(|c| c.is_alphabetic()) => app_name(conn, bus).unwrap_or(id.clone()),
         _ => id.clone(),
     };
     let status = string(&m, "Status");
@@ -116,6 +118,35 @@ pub fn read(conn: &Connection, bus: &str, path: &str, size: u32) -> Option<Item>
     let is_menu = m.get("ItemIsMenu").and_then(|v| v.downcast_ref::<bool>().ok()).unwrap_or(false);
     let menu = m.get("Menu").and_then(|v| v.try_clone().ok()).and_then(|v| OwnedObjectPath::try_from(v).ok()).map(|p| p.to_string()).filter(|p| p != "/" && !p.is_empty());
     Some(Item { bus: bus.into(), path: path.into(), id, title, status, icon, is_menu, menu })
+}
+
+/// The name of the program behind a bus name: its desktop file's Name= ("Mister Download
+/// Manager"), else the program's file name.
+fn app_name(conn: &Connection, bus: &str) -> Option<String> {
+    let dbus = zbus::blocking::fdo::DBusProxy::new(conn).ok()?;
+    let pid = dbus.get_connection_unix_process_id(zbus::names::BusName::try_from(bus).ok()?).ok()?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let base = exe.file_name()?.to_string_lossy().into_owned();
+    desktop_name(&base, &exe.to_string_lossy()).or(Some(base))
+}
+
+/// Name= of the desktop file whose Exec= runs this program.
+fn desktop_name(base: &str, path: &str) -> Option<String> {
+    let home = dusk_core::config::home();
+    let dirs = [home.join(".local/share/applications"), std::path::PathBuf::from("/usr/share/applications")];
+    for d in dirs {
+        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        for e in rd.flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+            let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
+            let exec = get("Exec=").unwrap_or_default();
+            let prog = exec.split_whitespace().next().unwrap_or("").trim_matches('"');
+            if prog == path || prog.rsplit('/').next() == Some(base) {
+                return get("Name=");
+            }
+        }
+    }
+    None
 }
 
 /// Everything in the tray now.

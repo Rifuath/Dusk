@@ -43,7 +43,7 @@ impl Hw {
         } else {
             println!("Missing tools     {}", self.missing_tools.join(", "));
         }
-        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send", "dusk-auth", "dusk-pinentry"] {
+        for b in ["dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send", "dusk-auth", "dusk-pinentry", "dusk-pkg"] {
             let p = format!("/usr/local/bin/{b}");
             println!("{b:<17} {}", if Path::new(&p).exists() { "installed" } else { "not installed" });
         }

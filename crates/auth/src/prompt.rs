@@ -103,6 +103,8 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     let icon = font.sized(1.8);
     let mono = Font::new(&format!("{} {}", cfg.font_parts().0, (cfg.font_parts().1 * 0.95).round()));
 
+    // other Dusk popups (Packages) let go of the keyboard while this is up
+    let _open = dusk_core::sys::prompt_open();
     let xc = Arc::new(Xc::connect()?);
     let mon = xc.primary_monitor();
     let rect = Rect {
@@ -229,13 +231,20 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
 
     draw(&pass, &status, caps, hover)?;
     let mut ok = false;
+    let mut grabbed = xc.try_grab(win).unwrap_or(false);
     loop {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
         let ev = match rx.recv_timeout(Duration::from_millis(150)) {
             Ok(e) => e,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                // another popup held the keyboard when this opened: keep asking for it
+                if !grabbed {
+                    grabbed = xc.try_grab(win).unwrap_or(false);
+                }
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let mut submit = false;

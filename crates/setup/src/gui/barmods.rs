@@ -32,6 +32,7 @@ fn short(m: &str) -> &str {
         "drives" => "USB drives",
         "tray" => "Tray",
         "updates" => "Updates",
+        "packages" => "Installing",
         "theme" => "Settings",
         "volume" => "Volume",
         "brightness" => "Brightness",

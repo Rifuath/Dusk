@@ -547,6 +547,7 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "dusk-core",
+ "dusk-pkg",
  "dusk-tray",
  "libc",
  "serde_json",
@@ -631,8 +632,19 @@ dependencies = [
  "cairo-rs",
  "chrono",
  "dusk-core",
+ "dusk-pkg",
  "dusk-tray",
  "qrcode",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dusk-pkg"
+version = "0.30.2"
+dependencies = [
+ "dusk-core",
+ "libc",
  "serde",
  "serde_json",
 ]

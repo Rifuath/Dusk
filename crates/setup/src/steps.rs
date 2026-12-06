@@ -20,7 +20,7 @@ ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x0300
 ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="on"
 "#;
 
-pub const BINARIES: [&str; 12] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send", "dusk-auth", "dusk-pinentry"];
+pub const BINARIES: [&str; 13] = ["dusk", "dusk-bar", "dusk-pick", "dusk-wall", "dusk-greet", "dusk-lock", "dusk-notify", "dusk-osd", "dusk-clip", "dusk-send", "dusk-auth", "dusk-pinentry", "dusk-pkg"];
 
 pub struct Ctx<'a> {
     o: &'a Opts,
@@ -202,7 +202,9 @@ impl<'a> Ctx<'a> {
 
     pub fn setup_lock(&self) -> Res {
         step("Lock screen");
-        self.write_root("/etc/pam.d/dusk-lock", PAM_LOCK, "644")
+        self.write_root("/etc/pam.d/dusk-lock", PAM_LOCK, "644")?;
+        // Packages popup: one password per install (yay runs pacman a few times)
+        self.write_root("/etc/polkit-1/rules.d/49-dusk-pacman.rules", POLKIT_PACMAN, "644")
     }
 
     pub fn setup_greeter(&self) -> Res {
@@ -346,6 +348,21 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 }
+
+/// After you type your password for pacman through pkexec (the Packages popup, or yay asked to
+/// use pkexec), the same program may run pacman again for a few minutes without asking: one
+/// install, one password. Only for pacman, only for someone at the computer in the wheel group.
+const POLKIT_PACMAN: &str = r#"// Written by Dusk: one password per package install (see the Packages popup).
+// The answer is kept for the program that asked (yay runs pacman several times) for a few
+// minutes; any other program still asks.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/bin/pacman" &&
+        subject.local && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.AUTH_ADMIN_KEEP;
+    }
+});
+"#;
 
 pub fn install(o: &Opts) -> Res {
     let hw = detect();

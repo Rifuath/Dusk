@@ -12,4 +12,5 @@ chrono.workspace = true
 serde_json.workspace = true
 libc = "0.2"
 dusk-tray.workspace = true
+dusk-pkg.workspace = true
 zbus = "5"
