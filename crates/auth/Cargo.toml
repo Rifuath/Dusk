@@ -14,3 +14,7 @@ dusk-core.workspace = true
 cairo-rs.workspace = true
 zbus = "5"
 async-channel = "2"
+
+[[bin]]
+name = "dusk-pinentry"
+path = "src/pinentry.rs"

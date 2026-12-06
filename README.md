@@ -22,10 +22,11 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
+| `dusk-pinentry` | The master-password prompt for the password vault (and anything else that asks through pinentry) |
 | `dusk-auth` | The password prompt when an app needs admin rights (a polkit agent): what's asking, the command, your password |
 | `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
@@ -263,6 +264,26 @@ use), so apps built with libappindicator, ksni, Electron or Qt all work; very ol
 only know the X11 "XEmbed" tray don't show. Move or remove the icon with the bar arranger
 ("Tray") like any other module.
 
+## Passwords
+
+Your **Bitwarden** vault, the Dusk way. Bitwarden does the hard parts: the encryption, the
+syncing with your phone, and filling in passwords in the browser (its own extension, e.g.
+[Bitwarden for Firefox](https://addons.mozilla.org/firefox/addon/bitwarden-password-manager/)).
+Dusk adds a quick way in, through [rbw](https://github.com/doy/rbw), a small Bitwarden
+client that keeps the unlocked vault in memory:
+
+- **`mod+Shift+p`** or the **Passwords** tile in quick settings opens it. When it's locked,
+  the Dusk prompt asks for your master password (and a two-step code if you use one); the
+  first time, it asks for your Bitwarden email (and server, if you host your own) and logs in.
+- `/` search, `j k` move, **⏎ copies the password**, `u` the username, `t` the two-step code,
+  **`a` types username ⇥ password** into the window you came from (`A`: just the password),
+  `o` the details (`v` shows the password, `w` opens the website), `r` syncs, `L` locks.
+- **Copies are careful:** marked as a password so clipboard history (and other clipboard
+  managers) skip them, and cleared from the clipboard after 30 seconds.
+- **Locks itself** when the screen locks (and before suspend), and after 15 minutes unused.
+- The master password prompt is `dusk-pinentry`, so anything else that asks through pinentry
+  (gpg, for example: `pinentry-program /usr/local/bin/dusk-pinentry`) gets the same prompt.
+
 ## Admin password prompt
 
 Some apps ask for admin rights through polkit instead of `sudo` (`pkexec`, installers,
@@ -317,6 +338,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
+| `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |

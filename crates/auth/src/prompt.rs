@@ -3,7 +3,7 @@
 //!
 //!   ⏎ allow · Esc cancel · Ctrl+U clear
 
-use crate::helper::{self, Outcome};
+use crate::helper::Outcome;
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
@@ -23,18 +23,30 @@ const BTN_H: f64 = 34.0;
 const G_SHIELD: &str = "\u{f099d}";
 const G_LOCK: &str = "\u{f033e}";
 
+/// What the popup asks. Used for admin rights (polkit) and for unlocking the password
+/// vault (pinentry).
 pub struct Request {
-    /// polkit's sentence ("Authentication is needed to run `/usr/bin/pacman` as the super user").
-    pub message: String,
-    pub action: String,
-    /// The program asking ("artcraft-launcher").
+    /// "Admin rights needed", "Unlock Bitwarden".
+    pub title: String,
+    /// The program asking ("artcraft-launcher"), shown after the title.
     pub app: Option<String>,
-    /// The command, for pkexec.
-    pub command: Option<String>,
-    /// Whose password (usually you).
-    pub user: String,
-    pub cookie: String,
+    /// A sentence or two under the title.
+    pub message: String,
+    /// The box under it: the command (mono) or an account.
+    pub detail: String,
+    /// The label over the field ("Password for rifey", "Master password").
+    pub label: String,
+    /// The action button ("Allow", "Unlock").
+    pub ok: String,
+    pub icon: &'static str,
+    /// Admin prompts are peach (they change the system); everything else uses the accent.
+    pub admin: bool,
+    /// Shown in red from the start (a retry: "Wrong password").
+    pub error: Option<String>,
 }
+
+/// The shield, for admin rights.
+pub const SHIELD: &str = G_SHIELD;
 
 #[derive(PartialEq)]
 enum Status {
@@ -79,8 +91,9 @@ fn wrap(cr: &cairo::Context, f: &Font, text: &str, width: f64, n: usize) -> Vec<
     lines
 }
 
-/// Ask for the password until it's right (true), or until you cancel or polkit does (false).
-pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
+/// Ask until `check` accepts what was typed (returns it), or until you cancel or the caller
+/// does (None).
+pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) -> Outcome) -> Res<Option<String>> {
     let cfg = Config::load();
     let p = cfg.palette();
     let font = Font::new(&cfg.font);
@@ -113,7 +126,10 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
     }
 
     let mut pass = String::new();
-    let mut status = Status::Idle;
+    let mut status = match &req.error {
+        Some(e) => Status::Broken(e.clone()),
+        None => Status::Idle,
+    };
     let mut caps = false;
     let mut hover: Option<bool> = None;
     let draw = |pass: &str, status: &Status, caps: bool, hover: Option<bool>| -> Res<()> {
@@ -121,19 +137,20 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
         {
             let cr = cairo::Context::new(&surf)?;
             x::panel_bg(&cr, W, H, p.base, p.surface1);
-            x::set(&cr, p.peach.mix(p.base, 0.45));
+            let tone = if req.admin { p.peach } else { p.accent };
+            x::set(&cr, tone.mix(p.base, 0.45));
             cr.set_line_width(1.5);
             x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
             cr.stroke()?;
 
             // ---- shield, title, polkit's sentence
             let (ix, iy) = (PAD + 24.0, PAD + 24.0);
-            x::set(&cr, p.peach.mix(p.base, 0.8));
+            x::set(&cr, tone.mix(p.base, 0.8));
             cr.arc(ix, iy, 24.0, 0.0, std::f64::consts::TAU);
             cr.fill()?;
-            icon.draw_centered(&cr, G_SHIELD, ix, iy, p.peach);
+            icon.draw_centered(&cr, req.icon, ix, iy, tone);
             let tx = PAD + 62.0;
-            let tw = big.draw(&cr, "Admin rights needed", tx, PAD + 12.0, p.text);
+            let tw = big.draw(&cr, &req.title, tx, PAD + 12.0, p.text);
             if let Some(app) = &req.app {
                 small.draw_clipped(&cr, &format!("· {app}"), tx + tw + 8.0, PAD + 12.0, W - PAD - tx - tw - 8.0, p.overlay1);
             }
@@ -145,14 +162,10 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
             // ---- the command (pkexec), or the action's id
             let by = 96.0;
             fill_rounded(&cr, PAD, by, W - PAD * 2.0, 36.0, 10.0, p.mantle);
-            let (what, c) = match &req.command {
-                Some(cmd) => (format!("$ {cmd}"), p.text),
-                None => (req.action.clone(), p.overlay1),
-            };
-            mono.draw_clipped(&cr, &what, PAD + 12.0, by + 18.0, W - PAD * 2.0 - 24.0, c);
+            mono.draw_clipped(&cr, &req.detail, PAD + 12.0, by + 18.0, W - PAD * 2.0 - 24.0, if req.detail.starts_with("$ ") { p.text } else { p.subtext1 });
 
             // ---- password
-            small.draw(&cr, &format!("Password for {}", req.user), PAD + 2.0, 152.0, p.subtext1);
+            small.draw(&cr, &req.label, PAD + 2.0, 152.0, p.subtext1);
             let (py, ph) = (164.0, 40.0);
             let edge = match status {
                 Status::Wrong(..) | Status::Broken(_) => p.red,
@@ -195,7 +208,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
             }
 
             // ---- buttons
-            for (allow, r, label) in [(false, cancel_btn(), "Cancel"), (true, allow_btn(), "Allow")] {
+            for (allow, r, label) in [(false, cancel_btn(), "Cancel"), (true, allow_btn(), req.ok.as_str())] {
                 let hot = hover == Some(allow);
                 let (bg, fg) = match (allow, pass.is_empty()) {
                     (true, false) => (if hot { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust),
@@ -207,7 +220,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
                 let (lw, _) = f.measure(&cr, label);
                 f.draw(&cr, label, r.0 + (r.2 - lw) / 2.0, r.1 + r.3 / 2.0, fg);
             }
-            small.draw(&cr, "⏎ allow · Esc cancel", PAD + 2.0, H - PAD - BTN_H / 2.0, p.overlay0);
+            small.draw(&cr, &format!("⏎ {} · Esc cancel", req.ok.to_lowercase()), PAD + 2.0, H - PAD - BTN_H / 2.0, p.overlay0);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -280,8 +293,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
             };
             status = Status::Checking;
             draw("", &status, caps, hover)?;
-            let outcome = helper::check(&req.user, &req.cookie, &pass);
-            pass.clear();
+            let outcome = check(&pass);
             match outcome {
                 Outcome::Ok => {
                     ok = true;
@@ -290,13 +302,17 @@ pub fn ask(req: &Request, cancelled: &AtomicBool) -> Res<bool> {
                 Outcome::Wrong(m) => status = Status::Wrong(tries + 1, m),
                 Outcome::Broken(m) => status = Status::Broken(format!("Couldn't check it: {m}")),
             }
+            pass.clear();
             // events that arrived while checking (keys typed in the wait) are dropped
             while rx.try_recv().is_ok() {}
         }
         draw(&pass, &status, caps, hover)?;
     }
-    pass.clear();
     let _ = xc.conn.destroy_window(win);
     let _ = xc.conn.flush();
-    Ok(ok)
+    if ok {
+        return Ok(Some(pass));
+    }
+    pass.clear();
+    Ok(None)
 }

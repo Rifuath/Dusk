@@ -87,6 +87,7 @@ const G_KEY: &str = "\u{f0306}";
 const G_WARN: &str = "\u{f0026}";
 const G_GPU: &str = "\u{f08ae}";
 const G_SEND: &str = "\u{f048a}";
+const G_VAULT: &str = "\u{f0306}";
 const G_INFO: &str = "\u{f02fc}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -103,6 +104,8 @@ enum Item {
     Gpu,
     /// LocalSend: receiving on/off; › opens the send popup.
     Send,
+    /// The password vault (Bitwarden): unlocked or locked; opens it.
+    Vault,
     Vol,
     Light,
     Prev,
@@ -149,6 +152,8 @@ struct State {
     gpu_busy: bool,
     /// dusk-send is receiving.
     send_on: bool,
+    /// The password vault: None = rbw isn't installed / set up, Some(unlocked).
+    vault: Option<bool>,
 }
 
 impl State {
@@ -174,6 +179,7 @@ impl State {
             gpu: gpu::state(),
             gpu_busy: false,
             send_on: send_running(),
+            vault: vault_state(),
         }
     }
 }
@@ -227,12 +233,12 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
         rows.push(vec![(pair[0], r(PAD, y, half, TILE_H)), (pair[1], r(PAD + half + GAP, y, half, TILE_H))]);
         y += TILE_H + GAP;
     }
-    if st.gpu != gpu::State::None {
-        rows.push(vec![(Item::Send, r(PAD, y, half, TILE_H)), (Item::Gpu, r(PAD + half + GAP, y, half, TILE_H))]);
-    } else {
-        rows.push(vec![(Item::Send, r(PAD, y, inner, TILE_H))]);
-    }
+    rows.push(vec![(Item::Send, r(PAD, y, half, TILE_H)), (Item::Vault, r(PAD + half + GAP, y, half, TILE_H))]);
     y += TILE_H + GAP;
+    if st.gpu != gpu::State::None {
+        rows.push(vec![(Item::Gpu, r(PAD, y, inner, TILE_H))]);
+        y += TILE_H + GAP;
+    }
     y += 2.0;
     rows.push(vec![(Item::Vol, r(PAD, y, inner, SLIDER_H))]);
     y += SLIDER_H + 6.0;
@@ -607,7 +613,18 @@ fn page_for(it: Item) -> Option<Page> {
 
 /// Tiles with a › on the right (a details page, or a popup of their own).
 fn has_more(it: Item) -> bool {
-    page_for(it).is_some() || it == Item::Send
+    page_for(it).is_some() || matches!(it, Item::Send | Item::Vault)
+}
+
+/// The vault through rbw: None when rbw isn't installed or has no account yet.
+fn vault_state() -> Option<bool> {
+    let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("rbw").is_file()));
+    if !on_path {
+        return None;
+    }
+    let cfg = dusk_core::config::home().join(".config/rbw/config.json");
+    let set_up = std::fs::read_to_string(cfg).is_ok_and(|s| s.contains('@'));
+    set_up.then(|| sys::run_ok("rbw", &["unlocked"]))
 }
 
 /// dusk-send takes a moment to start (its certificate, the first time): wait up to 2 s.
@@ -629,6 +646,7 @@ fn picker_for(it: Item) -> Option<&'static str> {
     match it {
         Item::Vol | Item::Mic => Some("dusk-pick audio"),
         Item::Send => Some("dusk-pick send"),
+        Item::Vault => Some("dusk-pick vault"),
         _ => None,
     }
 }
@@ -748,6 +766,8 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
         Item::Mic => {
             toggle_mute(st, Item::Mic);
         }
+        // opens the vault (it asks for the master password when locked)
+        Item::Vault => return Press::Run("dusk-pick vault".into()),
         Item::Send => {
             let on = !st.send_on;
             let _ = std::process::Command::new("dusk-send").arg(if on { "on" } else { "off" }).status();
@@ -1587,6 +1607,7 @@ fn main_hint(it: Item) -> &'static str {
         Item::Mic => "hjkl move · ⏎ mute · o devices · q close",
         Item::Gpu => "hjkl move · ⏎ on/off page · q close",
         Item::Send => "hjkl move · ⏎ receive on/off · o send files · q close",
+        Item::Vault => "hjkl move · ⏎ open passwords · q close",
         _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
         _ => "hjkl move · ⏎ select · q close",
     }
@@ -1631,6 +1652,11 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
         Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
         Item::Send => (st.send_on, G_SEND, "LocalSend", if st.send_on { "Receiving".into() } else { "Off".into() }),
+        Item::Vault => (st.vault == Some(true), G_VAULT, "Passwords", match st.vault {
+            Some(true) => "Unlocked".into(),
+            Some(false) => "Locked".into(),
+            None => "Set up".into(),
+        }),
         Item::Gpu => {
             let sub = match (st.gpu_busy, st.gpu.is_off()) {
                 (true, true) => "Turning on…".into(),
@@ -1914,6 +1940,7 @@ mod tests {
             gpu: gpu::State::None,
             gpu_busy: false,
             send_on: false,
+            vault: None,
         }
     }
 
@@ -1946,8 +1973,8 @@ mod tests {
     fn row_moves_keep_column_roughly() {
         let (rows, _) = layout(&st(true, true));
         let (mut row, mut col) = (0, 1);
-        move_row(&rows, &mut row, &mut col, 4); // tiles → LocalSend (one wide tile)
-        assert_eq!((row, col), (4, 0));
+        move_row(&rows, &mut row, &mut col, 4); // tiles → LocalSend | Passwords: same column
+        assert_eq!((row, col), (4, 1));
         let (mut row, mut col) = (7, 2); // media next → footer power
         move_row(&rows, &mut row, &mut col, 8);
         assert_eq!((row, col), (8, 3));

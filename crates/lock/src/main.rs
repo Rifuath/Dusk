@@ -153,6 +153,11 @@ fn run() -> Res<()> {
     // Tell xss-lock we're up (it holds suspend until this fd is closed).
     release_sleep_lock();
 
+    // the password vault locks with the screen (rbw: Bitwarden, see dusk-pick vault)
+    if !preview {
+        let _ = std::process::Command::new("rbw").arg("lock").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    }
+
     let keymap = Keymap::load(&xc)?;
     let (tx, rx) = channel::<Msg>();
     {

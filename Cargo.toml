@@ -11,7 +11,7 @@ repository = "https://github.com/Rifuath/Dusk"
 [workspace.dependencies]
 dusk-core = { path = "crates/core" }
 dusk-tray = { path = "crates/tray" }
-x11rb = { version = "0.14", features = ["randr", "render", "shape"] }
+x11rb = { version = "0.14", features = ["randr", "render", "shape", "xtest"] }
 cairo-rs = { version = "0.22", features = ["png"] }
 pango = "0.22"
 pangocairo = "0.22"

@@ -136,16 +136,29 @@ impl Agent {
     ) -> Result<(), PkError> {
         let user = pick_user(&identities).ok_or_else(|| PkError::Failed("no user to ask".into()))?;
         let (app, command) = requester(&details);
-        let req = prompt::Request { message, action: action_id, app, command, user, cookie: cookie.clone() };
+        let detail = command.map(|c| format!("$ {c}")).unwrap_or_else(|| action_id.clone());
+        let req = prompt::Request {
+            title: "Admin rights needed".into(),
+            app,
+            message,
+            detail,
+            label: format!("Password for {user}"),
+            ok: "Allow".into(),
+            icon: prompt::SHIELD,
+            admin: true,
+            error: None,
+        };
         let flag = Arc::new(AtomicBool::new(false));
         self.open.lock().unwrap().insert(cookie.clone(), flag.clone());
 
         // the popup runs on its own thread; this call waits for its answer
         let (tx, rx) = async_channel::bounded::<Result<bool, String>>(1);
         let turn = self.turn.clone();
+        let cookie_for_check = cookie.clone();
         std::thread::spawn(move || {
             let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-            let r = if flag.load(Ordering::SeqCst) { Ok(false) } else { prompt::ask(&req, &flag).map_err(|e| e.to_string()) };
+            let mut check = |pw: &str| helper::check(&user, &cookie_for_check, pw);
+            let r = if flag.load(Ordering::SeqCst) { Ok(false) } else { prompt::ask(&req, &flag, &mut check).map(|p| p.is_some()).map_err(|e| e.to_string()) };
             let _ = tx.send_blocking(r);
         });
         let r = rx.recv().await.unwrap_or(Ok(false));

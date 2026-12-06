@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -28,7 +28,9 @@ mod qr;
 mod quick;
 mod shot;
 mod sources;
+mod secret;
 mod switch;
+mod vault;
 mod tray;
 
 use dusk_core::x::{Rect, Res, Xc};
@@ -73,7 +75,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -90,6 +92,10 @@ fn run(args: Args) -> Res<()> {
     // not a popup: just shows or hides the dropdown terminal
     if args.kind == "drop" || args.kind == "dropdown" {
         return drop::run(&Config::load());
+    }
+    // not a popup either: holds a copied password on the clipboard for a while, then clears it
+    if args.kind == "clipserve" {
+        return secret::serve();
     }
     // Only one picker at a time: a second invocation closes the first (toggle behaviour).
     if single_instance_toggle(&args.kind) {
@@ -113,6 +119,8 @@ fn run(args: Args) -> Res<()> {
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
         // the apps running in the background, with their menus
         "tray" | "background" => tray::run(xc, &cfg, &args),
+        // the password vault (Bitwarden, through rbw)
+        "vault" | "passwords" | "pass" => vault::run(xc, &cfg, &args),
         "emoji" => emoji::run(xc, &cfg),
         "clip" | "clipboard" => clip::run(xc, &cfg),
         "windows" | "switch" => switch::run(xc, &cfg),
