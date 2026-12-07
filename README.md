@@ -650,6 +650,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.32.0 | Settings → Terminal: kitty background opacity; zsh with Dusk's prompt (folder and git as plain coloured text, no filled blocks, no clock; two lines or one), fzf (Ctrl+R, Ctrl+T, Alt+C, Ctrl+Shift+F scrollback), suggestions, colours while typing, vim keys, live preview, install missing packages from the page. Dropdown terminal down the left side, full height, a third wide (or right / top, sized). Louder slider click at low volume |
 | 0.31.3 | Fix: closing the last window on a workspace with `mod+q` moves the keyboard away first, so an app that hides to the tray (e.g. a download manager) no longer reacts to keys afterwards (a lone Alt opened its menu) |
 | 0.31.2 | Fixes: closing a window with `mod+q` (Alt as the modifier) no longer makes the app open its menu bar; when a workspace is left empty the keyboard goes to the desktop instead of a hidden app; the slider click is audible below 55 % volume; the shortcuts list names the newer popups |
 | 0.31.1 | Slider sounds: a small gear click for each step of the volume and the brightness (keys and sliders; dragging sounds like a ratchet), built in; use your own with `click_sound` (Settings → Panels & alerts) |
