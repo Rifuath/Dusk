@@ -1,5 +1,5 @@
-//! Dropdown terminal: one press shows a terminal across the top of the screen (under the bar),
-//! the next hides it again, with whatever was running still there.
+//! Dropdown terminal: one press shows a terminal down the left side of the screen (or the
+//! right, or across the top: Settings → Terminal), the next hides it again, with whatever was running still there.
 //!
 //!   dusk-pick drop
 //!
@@ -102,18 +102,39 @@ pub fn run(cfg: &Config) -> Res<()> {
             }
         }
     }
-    // across the top of this workspace's free area (below the bar), 45 % high
+    // along one side of this workspace's free area (below the bar), Settings → Terminal
     let ws = c.workspaces()?.into_iter().find(|w| w.focused).map(|w| w.rect).unwrap_or_default();
-    let gap = cfg.i3.gaps as i32;
-    let (w, h) = ((ws.width - gap * 2).max(400), (ws.height * 45 / 100).max(240));
-    let (x, y) = (ws.x + gap, ws.y + gap);
+    let (x, y, w, h) = place((ws.x, ws.y, ws.width, ws.height), cfg.i3.gaps as i32, &cfg.term.drop_side, cfg.term.drop_size);
     c.command(&format!("{sel} scratchpad show, {sel} resize set {w} px {h} px, {sel} move absolute position {x} px {y} px"))?;
     Ok(())
+}
+
+/// (x, y, w, h) in a workspace's (x, y, w, h): full height on the left or right, `size` % of
+/// the width; or across the top, `size` % of the height.
+fn place((wx, wy, ww, wh): (i32, i32, i32, i32), gap: i32, side: &str, size: u8) -> (i32, i32, i32, i32) {
+    let size = size.clamp(20, 80) as i32;
+    match side {
+        "top" => (wx + gap, wy + gap, (ww - gap * 2).max(400), (wh * size / 100).max(240)),
+        _ => {
+            let (w, h) = ((ww * size / 100).max(420), (wh - gap * 2).max(240));
+            let x = if side == "right" { wx + ww - gap - w } else { wx + gap };
+            (x, wy + gap, w, h)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placed_on_a_side() {
+        // 1920×1048 below a 32 px bar, 6 px gaps
+        let ws = (0, 32, 1920, 1048);
+        assert_eq!(place(ws, 6, "left", 34), (6, 38, 652, 1036));
+        assert_eq!(place(ws, 6, "right", 34), (1920 - 6 - 652, 38, 652, 1036));
+        assert_eq!(place(ws, 6, "top", 45), (6, 38, 1908, 471));
+    }
 
     #[test]
     fn launch_flags() {

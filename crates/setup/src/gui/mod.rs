@@ -11,6 +11,7 @@ mod find;
 mod fonts;
 mod icons;
 mod job;
+mod term;
 mod ui;
 mod wallaccent;
 mod wallconv;
@@ -44,6 +45,7 @@ enum Page {
     Lock,
     Power,
     Keyboard,
+    Terminal,
     Mouse,
     Fonts,
     Panels,
@@ -51,13 +53,14 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str, &str); 11] = [
+const PAGES: [(Page, &str, &str); 12] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
     (Page::Lock, "\u{f033e}", "Lock screen"),
     (Page::Power, "\u{f0594}", "Night & power"),
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
+    (Page::Terminal, "\u{f018d}", "Terminal"),
     (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
@@ -668,6 +671,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Lock => page_lock(ui, app, area),
         Page::Power => page_power(ui, app, area),
         Page::Keyboard => page_keyboard(ui, app, area),
+        Page::Terminal => term::page(ui, app, area),
         Page::Mouse => page_mouse(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
         Page::Panels => page_panels(ui, app, area),

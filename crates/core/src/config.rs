@@ -29,6 +29,50 @@ pub struct Config {
     pub touchpad: TouchpadConfig,
     pub mouse: MouseConfig,
     pub localsend: LocalSendConfig,
+    pub term: TermConfig,
+}
+
+/// The terminal (kitty), the shell inside it, and the dropdown terminal (mod+`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TermConfig {
+    /// Background opacity, 0.5–1.0 (below 1 needs the compositor).
+    pub opacity: f64,
+    /// "zsh" (with Dusk's prompt and tools) or "bash" (left as it is).
+    pub shell: String,
+    /// Dusk's prompt: folder, git, and nothing else; no filled blocks.
+    pub prompt: bool,
+    /// "two" lines (the command on its own line) or "one".
+    pub layout: String,
+    /// fzf: Ctrl+R history, Ctrl+T files, Alt+C folders, Ctrl+Shift+F the scrollback.
+    pub fzf: bool,
+    /// Grey suggestions from history while typing (→ takes one).
+    pub suggest: bool,
+    /// Colour commands as they're typed (red when there's no such command).
+    pub highlight: bool,
+    /// Vim keys on the command line (Esc for normal mode).
+    pub vim: bool,
+    /// The dropdown terminal: "left", "right" or "top".
+    pub drop_side: String,
+    /// …and how much of the screen it takes (width for left / right, height for top), %.
+    pub drop_size: u8,
+}
+
+impl Default for TermConfig {
+    fn default() -> Self {
+        TermConfig {
+            opacity: 0.94,
+            shell: "zsh".into(),
+            prompt: true,
+            layout: "two".into(),
+            fzf: true,
+            suggest: true,
+            highlight: true,
+            vim: false,
+            drop_side: "left".into(),
+            drop_size: 34,
+        }
+    }
 }
 
 /// LocalSend: receive files from phones and PCs nearby (dusk-send), send from a popup.
@@ -304,6 +348,7 @@ impl Default for Config {
             touchpad: TouchpadConfig::default(),
             mouse: MouseConfig::default(),
             localsend: LocalSendConfig::default(),
+            term: TermConfig::default(),
         }
     }
 }

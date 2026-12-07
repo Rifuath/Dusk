@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 pub const T_I3: &str = include_str!("../../../templates/i3.conf");
 pub const T_KITTY: &str = include_str!("../../../templates/kitty.conf");
+pub const T_ZSH: &str = include_str!("../../../templates/dusk.zsh");
 pub const T_XINITRC: &str = include_str!("../../../templates/xinitrc");
 pub const T_PICOM: &str = include_str!("../../../templates/picom.conf");
 pub const T_BTOP: &str = include_str!("../../../templates/btop.theme");
@@ -44,6 +45,34 @@ fn rounded(cfg: &Config, hw: &Hw) -> bool {
     cfg.i3.rounded && cfg.i3.radius > 0 && cfg.i3.compositor && !hw.is_virtualbox()
 }
 
+fn flag(b: bool) -> &'static str {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// zsh when it's chosen and installed; otherwise kitty starts your login shell.
+fn kitty_shell(cfg: &Config) -> &'static str {
+    if cfg.term.shell == "zsh" && dusk_core::updates::has("zsh") {
+        "zsh"
+    } else {
+        "."
+    }
+}
+
+/// Ctrl+Shift+F: the scrollback through fzf; Enter copies the line, Esc leaves.
+fn kitty_fzf(cfg: &Config) -> String {
+    if !cfg.term.fzf || !dusk_core::updates::has("fzf") {
+        return String::new();
+    }
+    let opts = "--no-sort --tac --exact -i --layout=reverse --info=inline-right --prompt='scrollback ❯ ' --pointer='▌' \
+        --color=fg:{{subtext1}},bg:-1,hl:{{accent}},fg+:{{text}},bg+:{{surface0}},hl+:{{accent}},info:{{overlay1}},prompt:{{accent}},pointer:{{accent}},gutter:-1 \
+        --bind='enter:execute-silent(printf %s {} | kitten clipboard)+abort'";
+    format!("\n# ---- Ctrl+Shift+F: search what's on screen and above (fzf); Enter copies the line\nmap ctrl+shift+f launch --type=overlay --stdin-source=@screen_scrollback fzf {opts}\n")
+}
+
 pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
     let (family, size) = cfg.font_parts();
     let (idle, cycle, dpms) = dusk_core::sys::idle_timers(cfg.lock.idle_minutes, cfg.power.dim_before_lock);
@@ -54,6 +83,15 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{font_family}}", &family)
         .replace("{{font}}", &cfg.font)
         .replace("{{kitty_size}}", &format!("{}", size + 1.5))
+        .replace("{{kitty_shell}}", kitty_shell(cfg))
+        .replace("{{kitty_opacity}}", &format!("{:.2}", cfg.term.opacity.clamp(0.5, 1.0)))
+        .replace("{{kitty_fzf}}", &kitty_fzf(cfg))
+        .replace("{{z_prompt}}", flag(cfg.term.prompt))
+        .replace("{{z_two}}", flag(cfg.term.layout != "one"))
+        .replace("{{z_fzf}}", flag(cfg.term.fzf))
+        .replace("{{z_suggest}}", flag(cfg.term.suggest))
+        .replace("{{z_highlight}}", flag(cfg.term.highlight))
+        .replace("{{z_vim}}", flag(cfg.term.vim))
         .replace("{{gaps}}", &cfg.i3.gaps.to_string())
         .replace("{{border}}", &cfg.i3.border.to_string())
         .replace("{{idle_minutes}}", &cfg.lock.idle_minutes.to_string())
@@ -90,6 +128,7 @@ pub fn user_files(cfg: &Config, hw: &Hw) -> Vec<(PathBuf, String)> {
     vec![
         (c.join("i3/config"), render(T_I3, cfg, hw)),
         (c.join("kitty/kitty.conf"), render(T_KITTY, cfg, hw)),
+        (c.join("dusk/zsh/dusk.zsh"), render(T_ZSH, cfg, hw)),
         (c.join("picom/picom.conf"), render(T_PICOM, cfg, hw)),
         (c.join("btop/themes/dusk.theme"), render(T_BTOP, cfg, hw)),
         (home().join(".xinitrc"), render(T_XINITRC, cfg, hw)),
@@ -126,6 +165,7 @@ pub fn write_user(cfg: &Config, hw: &Hw, dry_run: bool) -> std::io::Result<Vec<S
     if !dry_run {
         cfg.save()?;
         log.extend(write_gtk(cfg)?);
+        log.extend(ensure_zshrc(&home())?);
         // btop rewrites its own btop.conf: only point it at the dusk theme, keep the rest.
         if set_flat(&config_dir().join("btop/btop.conf"), "color_theme", "\"dusk\"")? {
             log.push("btop: color_theme = dusk".into());
@@ -395,6 +435,29 @@ pub fn reload_gtk(cfg: &Config) {
     let _ = std::process::Command::new("sh").arg("-c").arg(gsettings_cmd(cfg)).output();
 }
 
+const ZSHRC_LINE: &str = "[[ -r ~/.config/dusk/zsh/dusk.zsh ]] && source ~/.config/dusk/zsh/dusk.zsh";
+
+/// ~/.zshrc is yours: made once (loading Dusk's part), and never rewritten; one that
+/// doesn't load Dusk's part yet gets the line added at the end.
+fn ensure_zshrc(home: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let p = home.join(".zshrc");
+    match std::fs::read_to_string(&p) {
+        Ok(s) if s.contains("dusk/zsh/dusk.zsh") => Ok(vec![]),
+        Ok(s) => {
+            let sep = if s.ends_with('\n') || s.is_empty() { "" } else { "\n" };
+            std::fs::write(&p, format!("{s}{sep}\n# Dusk: prompt, history, completion, fzf (Settings → Terminal)\n{ZSHRC_LINE}\n"))?;
+            Ok(vec![format!("add Dusk's line to {}", p.display())])
+        }
+        Err(_) => {
+            std::fs::write(
+                &p,
+                format!("# ~/.zshrc — yours to change; Dusk won't rewrite it.\n# Dusk's part (prompt, history, completion, fzf) is set in Settings → Terminal.\n{ZSHRC_LINE}\n\n# your own settings below\n"),
+            )?;
+            Ok(vec![format!("write {}", p.display())])
+        }
+    }
+}
+
 /// Make the running session pick up new configs: restart i3 in place (re-runs dusk-bar /
 /// dusk-wall via exec_always) and ask kitty to reload its config.
 pub fn reload_session(cfg: &Config) {
@@ -406,6 +469,31 @@ pub fn reload_session(cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zshrc_is_made_once_and_kept() {
+        let d = std::env::temp_dir().join(format!("dusk-zshrc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(ensure_zshrc(&d).unwrap().len(), 1);
+        let first = std::fs::read_to_string(d.join(".zshrc")).unwrap();
+        assert!(first.contains(ZSHRC_LINE));
+        assert!(ensure_zshrc(&d).unwrap().is_empty());
+        std::fs::write(d.join(".zshrc"), "alias x=y").unwrap();
+        ensure_zshrc(&d).unwrap();
+        let s = std::fs::read_to_string(d.join(".zshrc")).unwrap();
+        assert!(s.starts_with("alias x=y\n") && s.trim_end().ends_with(ZSHRC_LINE));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn zsh_file_is_filled_in() {
+        let cfg = Config::default();
+        let z = cfg.palette().render(&T_ZSH.replace("{{z_prompt}}", "1"));
+        assert!(z.contains("DUSK_PROMPT=1"));
+        let k = render(T_ZSH, &cfg, &Hw::empty());
+        assert!(!k.contains("{{"), "left unfilled: {}", k.lines().find(|l| l.contains("{{")).unwrap());
+        assert!(k.contains("%F{#"));
+    }
 
     #[test]
     fn btop_flat_config() {

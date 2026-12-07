@@ -47,8 +47,10 @@ git clone https://github.com/Rifuath/Dusk.git && cd Dusk
 2. Installs packages with `pacman --needed`: i3, kitty, the JetBrainsMono Nerd Font,
    PipeWire, NetworkManager, greetd, and others.
 3. Copies the binaries to `/usr/local/bin`.
-4. Writes `~/.config/i3/config`, `~/.config/kitty/kitty.conf`, a btop theme, `~/.xinitrc` and
-   `~/.config/dusk/config.toml`. Any existing file is backed up as `*.bak-<time>`.
+4. Writes `~/.config/i3/config`, `~/.config/kitty/kitty.conf`, Dusk's zsh setup
+   (`~/.config/dusk/zsh/dusk.zsh`), a btop theme, `~/.xinitrc` and `~/.config/dusk/config.toml`.
+   Any existing file is backed up as `*.bak-<time>`. `~/.zshrc` is made once and then left to
+   you (one line in it loads Dusk's part).
 5. Enables NetworkManager, plus Bluetooth, TLP (laptops only) and vboxservice (VirtualBox only).
 6. On laptops with NVIDIA (Turing or newer), lets the GPU power off fully when idle (RTD3).
 7. Swaps your login manager for `dusk-greet`. It asks before doing this.
@@ -205,10 +207,17 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
   apps can opt out of history by marking a notification transient. Turn it off in Settings →
   Panels & alerts.
-- **Dropdown terminal** (`mod+grave`, the key above Tab): your terminal across the top of the
-  screen, under the bar. Press again to hide it; whatever runs in it keeps running, and it comes
+- **Dropdown terminal** (`mod+grave`, the key above Tab): your terminal down the left side of
+  the screen, full height and a third wide (or the right side, or across the top, and its size:
+  Settings → Terminal). Press again to hide it; whatever runs in it keeps running, and it comes
   back on whichever workspace you're on. Works with kitty, alacritty, wezterm, xterm, urxvt
   and st.
+- **Terminal** (Settings → Terminal): kitty's background opacity, and zsh with Dusk's prompt:
+  the folder and git (branch, ahead / behind, staged, changed, new files) as coloured text, no
+  filled blocks, no clock; the arrow turns red after a failed command. Two lines or one. Plus
+  **fzf** (Ctrl+R history, Ctrl+T files, Alt+C folders, and Ctrl+Shift+F in kitty to search
+  the scrollback and copy a line), grey suggestions from history, colours while typing, and
+  vim keys. A live preview shows the result; missing packages install from the page.
 - **Emoji** (`mod+period`): a grid of big emoji with category tabs, the ones you use most in
   "Frequently used" at the top. `h j k l` move, `Tab` / `Shift+Tab` jump between categories,
   `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and last; Enter or Space copies it. `/`
@@ -585,6 +594,9 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   (zero wake-ups) while any window covers the workspace, while on battery, or while the
   screen is blanked.
 - **kitty:** no cursor blinking, synced to vblank.
+- **The shell** (zsh, Settings → Terminal) has no framework and no clock: the prompt runs one
+  `git status` per command, only inside a repository, and nothing between prompts. It starts
+  in about 50 ms.
 - **The lock screen draws only when something changes**, and its clock wakes once a minute.
   Now playing comes from one `playerctl --follow` process (no polling) that stops on unlock.
 - **The login screen is text-mode.** No X server or GPU is started just to log in.
@@ -628,7 +640,7 @@ crates/lock    dusk-lock (X11 lock screen + small PAM binding)
 crates/osd     dusk-osd (volume / brightness popup, dim before lock)
 crates/clip    dusk-clip (clipboard history recorder)
 crates/setup   dusk (Settings GUI + installer)
-templates/     i3, kitty, picom, btop, xinitrc, greetd — rendered with your settings
+templates/     i3, kitty, zsh, picom, btop, xinitrc, greetd — rendered with your settings
 ```
 
 To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).

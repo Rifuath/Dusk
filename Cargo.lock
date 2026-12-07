@@ -671,6 +671,7 @@ dependencies = [
  "chrono",
  "clap",
  "dusk-core",
+ "dusk-pkg",
  "image",
  "x11rb",
 ]

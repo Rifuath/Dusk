@@ -137,6 +137,8 @@ impl<'a> Ctx<'a> {
             "xorg-server", "xorg-xinit", "xorg-xsetroot", "xorg-xset", "xorg-xrdb", "xorg-xinput", "xf86-input-libinput", "i3-wm", "i3lock", "xss-lock",
             // terminal, fonts
             "kitty", "ttf-jetbrains-mono-nerd", "noto-fonts", "noto-fonts-emoji",
+            // the shell in it (Settings → Terminal)
+            "zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "fzf", "fd",
             // runtime for bar/pickers
             "networkmanager", "dnsmasq", "hostapd", "iw", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip", "udisks2", "rbw", "pacman-contrib",
             // vsync compositor, files, weather, notifications test tool

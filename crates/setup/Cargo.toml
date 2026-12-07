@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 dusk-core.workspace = true
+dusk-pkg.workspace = true
 clap.workspace = true
 cairo-rs.workspace = true
 x11rb.workspace = true
