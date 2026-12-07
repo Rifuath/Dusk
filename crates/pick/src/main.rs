@@ -110,6 +110,10 @@ fn run(args: Args) -> Res<()> {
     if args.kind == "clipserve" {
         return secret::serve();
     }
+    // not a popup: close the focused window (mod+q) without the app seeing a lone Alt tap
+    if args.kind == "close" {
+        return close_window(args.cmd.as_deref());
+    }
     // a background job's question: stays up whatever other popups open or close
     if args.kind == "question" {
         return question::run(Xc::connect()?, &Config::load(), &args);
@@ -154,6 +158,94 @@ fn run(args: Args) -> Res<()> {
     }
 }
 
+/// Close the focused window (i3's `kill`, the polite close) without the app opening its menu
+/// bar, and with the keyboard on another window afterwards.
+///
+/// With Alt as the i3 modifier, apps only ever see Alt go down and up (i3 takes the q), which
+/// many (Firefox, Windows-style apps) read as "open the menu bar"; the menu then pops up as the
+/// window goes, and holds the keyboard. So first wait for the q to come up (while it's held, i3
+/// has the whole keyboard and the app would get nothing), then:
+/// - Alt still held: tap Ctrl, so the app sees Alt+Ctrl rather than a lone Alt;
+/// - Alt already let go: the app has opened its menu; Esc closes it.
+///
+/// `which`: i3 criteria for the window (default: the focused one), e.g. `[class="foo"]`.
+fn close_window(which: Option<&str>) -> Res<()> {
+    use dusk_core::x::x11rb::connection::Connection as _;
+    use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
+    use dusk_core::x::x11rb::protocol::xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+    use dusk_core::x::x11rb::protocol::xtest::ConnectionExt as _;
+    use std::time::{Duration, Instant};
+    // which key i3 really uses (the setting can say "auto")
+    let alt_mod = std::fs::read_to_string(dusk_core::config::config_dir().join("i3/config")).is_ok_and(|c| c.lines().any(|l| l.trim() == "set $mod Mod1"));
+    if let Ok(xc) = Xc::connect() {
+        let setup = xc.conn.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let map = xc.conn.get_keyboard_mapping(min, max - min + 1).ok().and_then(|c| c.reply().ok());
+        let code_of = |sym: u32| -> Option<u8> {
+            let m = map.as_ref()?;
+            let per = m.keysyms_per_keycode as usize;
+            m.keysyms.chunks(per).position(|c| c.first() == Some(&sym)).map(|i| min + i as u8)
+        };
+        let mods: Vec<u8> = xc.conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()).map(|r| r.keycodes.into_iter().filter(|c| *c != 0).collect()).unwrap_or_default();
+        let keys = || xc.conn.query_keymap().ok().and_then(|c| c.reply().ok()).map(|r| r.keys);
+        let down = |k: &[u8; 32], code: u8| k[code as usize / 8] & (1 << (code % 8)) != 0;
+        // the shortcut's own key up (at most ~0.6 s)
+        let t0 = Instant::now();
+        while let Some(k) = keys() {
+            let other = (min..=max).any(|c| down(&k, c) && !mods.contains(&c));
+            if !other || t0.elapsed() > Duration::from_millis(600) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let alts: Vec<u8> = [0xffe9u32, 0xffea, 0xffe7].iter().filter_map(|s| code_of(*s)).collect();
+        let alt_held = keys().is_some_and(|k| alts.iter().any(|c| down(&k, *c)));
+        let tap = if alt_held {
+            code_of(0xffe3) // Control_L
+        } else if alt_mod {
+            code_of(0xff1b) // Escape: closes the menu the lone Alt opened
+        } else {
+            None
+        };
+        if let Some(code) = tap {
+            let _ = xc.conn.xtest_fake_input(KEY_PRESS_EVENT, code, 0, xc.root, 0, 0, 0);
+            let _ = xc.conn.xtest_fake_input(KEY_RELEASE_EVENT, code, 0, xc.root, 0, 0, 0);
+            let _ = xc.conn.flush();
+            // let the app see it before its window goes
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    let cmd = match which {
+        Some(c) if c.trim_start().starts_with('[') => format!("{} kill", c.trim()),
+        _ => "kill".to_string(),
+    };
+    let mut i3 = dusk_core::i3::I3::connect()?;
+    i3.command(&cmd)?;
+    // the keyboard goes to another window on this workspace (an app that only hides itself
+    // can leave nothing focused)
+    std::thread::sleep(Duration::from_millis(200));
+    if let Ok(tree) = i3.tree() {
+        if focused_is_bare_workspace(&tree) {
+            let _ = i3.command("[workspace=\"__focused__\"] focus");
+        }
+    }
+    Ok(())
+}
+
+/// The focus is on a workspace itself (no window), though it has windows.
+fn focused_is_bare_workspace(tree: &serde_json::Value) -> bool {
+    fn find(n: &serde_json::Value) -> Option<&serde_json::Value> {
+        if n.get("focused").and_then(|f| f.as_bool()) == Some(true) {
+            return Some(n);
+        }
+        n.get("nodes").and_then(|v| v.as_array()).into_iter().flatten().chain(n.get("floating_nodes").and_then(|v| v.as_array()).into_iter().flatten()).find_map(find)
+    }
+    fn has_window(n: &serde_json::Value) -> bool {
+        n.get("window").and_then(|w| w.as_u64()).is_some() || n.get("nodes").and_then(|v| v.as_array()).into_iter().flatten().chain(n.get("floating_nodes").and_then(|v| v.as_array()).into_iter().flatten()).any(has_window)
+    }
+    find(tree).is_some_and(|n| n.get("type").and_then(|t| t.as_str()) == Some("workspace") && has_window(n))
+}
+
 /// Place a w×h popup centred on `--x`, just under (or above, with `--up`) `--y`.
 pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
     let mon = xc.primary_monitor();
@@ -191,4 +283,17 @@ fn single_instance_toggle(kind: &str) -> bool {
     }
     let _ = std::fs::write(&pidfile, format!("{} {kind}", std::process::id()));
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_workspace_focus_is_noticed() {
+        let ws = |focused: bool, win: bool| serde_json::json!({"nodes":[{"type":"output","nodes":[{"type":"workspace","focused":focused,"nodes":[{"type":"con","window": if win { serde_json::json!(42) } else { serde_json::Value::Null },"focused":false,"nodes":[]}]}]}]});
+        assert!(focused_is_bare_workspace(&ws(true, true)));
+        assert!(!focused_is_bare_workspace(&ws(true, false))); // empty workspace: nothing to focus
+        assert!(!focused_is_bare_workspace(&ws(false, true))); // a window has focus
+    }
 }

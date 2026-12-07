@@ -126,10 +126,39 @@ fn play(s: Sound) {
     // your own click sound (Settings → Panels & alerts), if there's one
     let own = matches!(s, Sound::Tick).then(|| own_sound(&cfg.panels.click_sound)).flatten();
     let Some(file) = own.or_else(|| sound_file(s)) else { return };
-    let child = Command::new("paplay").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    // the click plays at the new volume, but never too quiet to hear (PipeWire's volume is
+    // steep: 30 % is −31 dB); the limit warning (at 100 %) plays as it is
+    let gain = match (s, get()) {
+        (_, Some((_, true)) | Some((0, _))) => return, // muted / 0 %: nothing can be heard
+        (Sound::Tick, Some((v, false))) => click_gain(v),
+        _ => 1.0,
+    };
+    let pw_play = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pw-play").is_file()));
+    let child = if !pw_play {
+        Command::new("paplay").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    } else {
+        // pw-play: PipeWire mixes in floating point, so a boost here and a low volume after it
+        // cancel out without distortion
+        Command::new("pw-play").arg("--volume").arg(format!("{gain:.3}")).arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    };
     if let Ok(mut c) = child {
         // reap it; a short-lived caller (dusk-osd) just leaves it to init
         std::thread::spawn(move || c.wait());
+    }
+}
+
+/// Below this volume the click is boosted to sound as loud as it does here.
+const CLICK_FLOOR: f64 = 55.0;
+
+/// How much to boost the click at volume `v` %: PipeWire's volume is cubic, so the click's real
+/// loudness at `v` is (v/100)³; below the floor it's brought up to the floor's, capped so a
+/// near-silent volume doesn't need an absurd boost.
+fn click_gain(v: u8) -> f64 {
+    let v = v as f64;
+    if v >= CLICK_FLOOR {
+        1.0
+    } else {
+        (CLICK_FLOOR / v.max(1.0)).powi(3).min(400.0)
     }
 }
 
@@ -224,6 +253,15 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_volumes_boost_the_click() {
+        assert_eq!(click_gain(80), 1.0);
+        assert_eq!(click_gain(55), 1.0);
+        // at 30 % the click comes out as loud as at 55 %: gain × 0.3³ = 0.55³
+        assert!((click_gain(30) * 0.3f64.powi(3) - 0.55f64.powi(3)).abs() < 1e-9);
+        assert_eq!(click_gain(2), 400.0);
+    }
 
     #[test]
     fn the_click_is_a_short_wav() {

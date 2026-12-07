@@ -228,6 +228,7 @@ fn run() -> Res<()> {
     // the tray host lives on the main bar (one app per session can be it)
     spawn_pkg(tx.clone());
     if child_of.is_none() {
+        spawn_focus_keeper(xc.clone());
         tray::spawn(tx.clone());
         spawn_updates(tx.clone());
     } else {
@@ -418,6 +419,49 @@ fn spawn_i3(tx: Sender<Msg>, with_windows: bool) {
         }
         std::thread::sleep(Duration::from_secs(1));
     });
+}
+
+/// When the window you were on goes (closed, or an app hiding itself in the tray) and the
+/// workspace is left empty, i3 has nothing to give the keyboard to, and X leaves it with that
+/// app's hidden window: your keys still reach it (a lone Alt opens its menu). Give the keyboard
+/// to the desktop (the root window) then; i3's shortcuts work from there.
+fn spawn_focus_keeper(xc: Arc<Xc>) {
+    std::thread::spawn(move || loop {
+        if let (Ok(mut q), Ok(mut ev)) = (I3::connect(), I3::connect()) {
+            if ev.subscribe(&["window", "workspace"]).unwrap_or(false) {
+                while let Ok((kind, v)) = ev.recv() {
+                    let change = v.get("change").and_then(|c| c.as_str()).unwrap_or("");
+                    let window_gone = kind & 0x7f == 3 && matches!(change, "close" | "move");
+                    let switched = kind & 0x7f == 0 && change == "focus";
+                    if !(window_gone || switched) {
+                        continue;
+                    }
+                    if q.tree().is_ok_and(|t| focused_workspace_is_empty(&t)) {
+                        let _ = xc.conn.set_input_focus(InputFocus::POINTER_ROOT, xc.root, dusk_core::x::x11rb::CURRENT_TIME);
+                        let _ = xc.conn.flush();
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    });
+}
+
+/// The focus is on a workspace that has no windows at all.
+fn focused_workspace_is_empty(tree: &serde_json::Value) -> bool {
+    fn kids(n: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+        n.get("nodes").and_then(|v| v.as_array()).into_iter().flatten().chain(n.get("floating_nodes").and_then(|v| v.as_array()).into_iter().flatten())
+    }
+    fn find(n: &serde_json::Value) -> Option<&serde_json::Value> {
+        if n.get("focused").and_then(|f| f.as_bool()) == Some(true) {
+            return Some(n);
+        }
+        kids(n).find_map(find)
+    }
+    fn has_window(n: &serde_json::Value) -> bool {
+        n.get("window").and_then(|w| w.as_u64()).is_some() || kids(n).any(has_window)
+    }
+    find(tree).is_some_and(|n| n.get("type").and_then(|t| t.as_str()) == Some("workspace") && !has_window(n))
 }
 
 fn spawn_clock(tx: Sender<Msg>, fmt: String) {
@@ -1544,7 +1588,10 @@ mod tests {
         cfg.bar.right = vec!["theme".into(), "volume".into(), "wifi".into(), "clock".into()];
         let r = with_newer_modules(&cfg, &cfg.bar.right);
         assert_eq!(r, vec!["theme", "packages", "updates", "tray", "drives", "volume", "wifi", "clock"]);
-        // other sections are left alone
+        // other sections are left alone (and an empty workspace with the focus is noticed)
+        let ws = |win: bool| serde_json::json!({"nodes":[{"type":"workspace","focused":true,"nodes": if win { serde_json::json!([{"type":"con","window":7,"nodes":[]}]) } else { serde_json::json!([]) }}]});
+        assert!(focused_workspace_is_empty(&ws(false)));
+        assert!(!focused_workspace_is_empty(&ws(true)));
         assert_eq!(with_newer_modules(&cfg, &cfg.bar.center), vec!["workspaces"]);
         // placed by hand (here: the tray on the left): not added again
         cfg.bar.left.push("tray".into());
