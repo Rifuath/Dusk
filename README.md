@@ -638,6 +638,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.31.2 | Fixes: closing a window with `mod+q` (Alt as the modifier) no longer makes the app open its menu bar; when a workspace is left empty the keyboard goes to the desktop instead of a hidden app; the slider click is audible below 55 % volume; the shortcuts list names the newer popups |
 | 0.31.1 | Slider sounds: a small gear click for each step of the volume and the brightness (keys and sliders; dragging sounds like a ratchet), built in; use your own with `click_sound` (Settings → Panels & alerts) |
 | 0.31.0 | **Packages** (`mod+i`): search the official repos and the AUR, install (AUR: read the PKGBUILD first) and uninstall; jobs run in the background with progress on the bar and in the popup, questions from pacman or yay pop up, one password per job. Fixes: the tray and USB drive icons show on the bar again; password and question prompts get the keyboard even over another popup; tray apps without a name get their real one |
 | 0.30.2 | Updates popup: the Update button can be reached with the keyboard (`j` past the last update, `G` or `Tab`, then Enter) |
