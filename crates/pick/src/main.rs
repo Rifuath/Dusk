@@ -177,7 +177,8 @@ fn close_window(which: Option<&str>) -> Res<()> {
     use std::time::{Duration, Instant};
     // which key i3 really uses (the setting can say "auto")
     let alt_mod = std::fs::read_to_string(dusk_core::config::config_dir().join("i3/config")).is_ok_and(|c| c.lines().any(|l| l.trim() == "set $mod Mod1"));
-    if let Ok(xc) = Xc::connect() {
+    let xc = Xc::connect().ok();
+    if let Some(xc) = &xc {
         let setup = xc.conn.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
         let map = xc.conn.get_keyboard_mapping(min, max - min + 1).ok().and_then(|c| c.reply().ok());
@@ -220,6 +221,19 @@ fn close_window(which: Option<&str>) -> Res<()> {
         _ => "kill".to_string(),
     };
     let mut i3 = dusk_core::i3::I3::connect()?;
+    // the last window on its workspace: take the keyboard away while it's still showing, or
+    // an app that only hides (to the tray) never hears it lost the focus and goes on reacting
+    // to keys, even with nothing on screen (a lone Alt opens its menu)
+    if let (Some(xc), Ok(tree)) = (&xc, i3.tree()) {
+        if which.is_none() && windows_on_focused_workspace(&tree) <= 1 {
+            if let Some(bar) = bar_window(&tree) {
+                use dusk_core::x::x11rb::protocol::xproto::InputFocus;
+                let _ = xc.conn.set_input_focus(InputFocus::POINTER_ROOT, bar, dusk_core::x::x11rb::CURRENT_TIME);
+                let _ = xc.conn.flush();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+    }
     i3.command(&cmd)?;
     // the keyboard goes to another window on this workspace (an app that only hides itself
     // can leave nothing focused)
@@ -230,6 +244,39 @@ fn close_window(which: Option<&str>) -> Res<()> {
         }
     }
     Ok(())
+}
+
+fn kids(n: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    n.get("nodes").and_then(|v| v.as_array()).into_iter().flatten().chain(n.get("floating_nodes").and_then(|v| v.as_array()).into_iter().flatten())
+}
+
+/// How many windows the workspace with the focus has.
+fn windows_on_focused_workspace(tree: &serde_json::Value) -> usize {
+    fn count(n: &serde_json::Value) -> usize {
+        n.get("window").and_then(|w| w.as_u64()).is_some() as usize + kids(n).map(count).sum::<usize>()
+    }
+    fn has_focus(n: &serde_json::Value) -> bool {
+        n.get("focused").and_then(|f| f.as_bool()) == Some(true) || kids(n).any(has_focus)
+    }
+    fn ws(n: &serde_json::Value) -> Option<&serde_json::Value> {
+        if n.get("type").and_then(|t| t.as_str()) == Some("workspace") && has_focus(n) {
+            return Some(n);
+        }
+        kids(n).find_map(ws)
+    }
+    ws(tree).map(count).unwrap_or(0)
+}
+
+/// Dusk's bar window (somewhere harmless to put the keyboard: it ignores keys).
+fn bar_window(tree: &serde_json::Value) -> Option<u32> {
+    fn find(n: &serde_json::Value) -> Option<u32> {
+        let class = n.get("window_properties").and_then(|p| p.get("class")).and_then(|c| c.as_str()).unwrap_or("");
+        if class.eq_ignore_ascii_case("dusk-bar") {
+            return n.get("window").and_then(|w| w.as_u64()).map(|w| w as u32);
+        }
+        kids(n).find_map(find)
+    }
+    find(tree)
 }
 
 /// The focus is on a workspace itself (no window), though it has windows.
@@ -295,5 +342,15 @@ mod tests {
         assert!(focused_is_bare_workspace(&ws(true, true)));
         assert!(!focused_is_bare_workspace(&ws(true, false))); // empty workspace: nothing to focus
         assert!(!focused_is_bare_workspace(&ws(false, true))); // a window has focus
+    }
+
+    #[test]
+    fn last_window_and_bar_are_found() {
+        let t = serde_json::json!({"nodes":[{"type":"output","nodes":[
+            {"type":"dockarea","nodes":[{"type":"con","window":99,"window_properties":{"class":"dusk-bar"},"nodes":[]}]},
+            {"type":"workspace","nodes":[{"type":"con","window":7,"focused":true,"nodes":[]}]},
+            {"type":"workspace","nodes":[{"type":"con","window":8,"nodes":[]},{"type":"con","window":9,"nodes":[]}]}]}]});
+        assert_eq!(windows_on_focused_workspace(&t), 1);
+        assert_eq!(bar_window(&t), Some(99));
     }
 }
