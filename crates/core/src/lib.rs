@@ -9,6 +9,7 @@ pub mod icons;
 pub mod input;
 pub mod notes;
 pub mod root;
+pub mod storage;
 pub mod sys;
 pub mod theme;
 pub mod updates;

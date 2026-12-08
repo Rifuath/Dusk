@@ -1593,6 +1593,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+o", "quick settings"),
         ("mod+Tab", "switch windows"),
         ("mod+Shift+v", "clipboard history"),
+        ("mod+Shift+d", "storage"),
         ("mod+n", "notifications"),
         ("mod+grave", "dropdown terminal"),
         ("mod+period", "emoji"),

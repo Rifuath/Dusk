@@ -1153,7 +1153,7 @@ impl Bar {
             "disk" => {
                 let warn = calm.then(|| if st.disk_pct >= 95 { p.red } else { p.peach });
                 let text = if calm { format!("{} free", st.disk) } else { st.disk.clone() };
-                (pill(icons::DISK, tint(p.peach, warn), text), Some(Action::Run("thunar".into())))
+                (pill(icons::DISK, tint(p.peach, warn), text), Some(Action::Picker("storage")))
             }
             "sys" => (Look::Status(self.sys_items(st)), None),
             "theme" => (button(icons::PALETTE, p.mauve), Some(Action::Run("dusk".into()))),
@@ -1216,7 +1216,7 @@ impl Bar {
             v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90), st.mem.clone(), mon.clone()));
         }
         if names("disk") {
-            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95), st.disk.clone(), Action::Run("thunar".into())));
+            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95), st.disk.clone(), Action::Picker("storage")));
         }
         v
     }

@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -212,6 +212,16 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
   Settings → Terminal). Press again to hide it; whatever runs in it keeps running, and it comes
   back on whichever workspace you're on. Works with kitty, alacritty, wezterm, xterm, urxvt
   and st.
+- **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
+  can go, each with its size: Rust build folders (test builds; release builds stay), old
+  package downloads, AUR build leftovers, thumbnails, old temporary files, crash reports, app
+  caches, system logs, unused packages and the Trash. What comes back by itself is ticked;
+  one button cleans the ticked ones (it asks first; the password ones share one prompt).
+  **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
+  share, `l` in, `h` out. **Big files** lists everything of 50 MB or more. Both delete with
+  `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,
+  `.local` and your keys can't be deleted from here. Looking takes about a quarter of a
+  second.
 - **Terminal** (Settings → Terminal): kitty's background opacity, and zsh with Dusk's prompt:
   the folder and git (branch, ahead / behind, staged, changed, new files) as coloured text, no
   filled blocks, no clock; the arrow turns red after a failed command. Two lines or one. Plus
@@ -419,6 +429,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
 | `mod+u` | updates waiting (and the Arch news to read first) |
 | `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
+| `mod+Shift+d` | storage: clean up, what takes the space, the biggest files (also: click the disk on the bar) |
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |

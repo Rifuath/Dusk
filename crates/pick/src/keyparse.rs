@@ -289,6 +289,7 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             "packages" | "pkg" | "install" => g("Apps", "Packages"),
             "updates" | "update" => g("System", "Updates"),
             "vault" | "passwords" | "pass" => g("Apps", "Passwords"),
+            "storage" | "disk" | "clean" | "cleaner" => g("System", "Storage (clean up, big files)"),
             "notes" | "notifications" | "history" => g("Apps", "Notification history"),
             "keys" | "shortcuts" | "help" => g("System", "Keyboard shortcuts (this)"),
             "color" | "colour" | "picker" | "eyedropper" => g("Screenshots", "Eyedropper (copy a colour)"),
