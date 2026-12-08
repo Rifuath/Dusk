@@ -673,6 +673,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.35.0 | Lock screen laid out like a Mac's: your wallpaper (sharp, or blurred in Settings), picture and name in the middle, a status line top-right (keyboard layout, battery, Wi-Fi, date and time) in the bar's font and icons, an accent password field that shakes on a wrong password. Audio follows the default output: connect headphones mid-call and every stream moves to them, even ones an app pinned to the speaker |
 | 0.34.0 | System monitor (`mod+m`, or click CPU or memory on the bar): CPU, memory, GPU and network as graphs of the last minute, each with the three apps using most of it; `x` twice asks an app to quit, `b` opens btop |
 | 0.33.1 | The colourful bar style is now the calm bar with colour: the same status and system pills, plain buttons and clock, each icon in its own colour (Wi-Fi peach, Bluetooth green, volume sky, CPU pink…) |
 | 0.33.0 | Storage (`mod+Shift+d`, or click the disk on the bar): **Clean** (Rust build folders, old package downloads, AUR leftovers, thumbnails, temp files, crash reports, app caches, logs, unused packages, Trash; sizes shown, one password for all), **Space** (folder sizes, biggest first, like ncdu), **Big files** (50 MB and up); delete with `x` twice, settings and keys protected |
