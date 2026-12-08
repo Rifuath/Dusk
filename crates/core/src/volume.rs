@@ -264,3 +264,46 @@ mod tests {
         assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
     }
 }
+
+/// The default output's name ("bluez_output.…"), or None without one.
+pub fn default_sink() -> Option<String> {
+    Some(sys::output("pactl", &["get-default-sink"]).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Streams playing somewhere other than `sink`: (pulse index, PipeWire id).
+pub fn strays(sinks_json: &str, inputs_json: &str, sink: &str) -> Vec<(u64, Option<String>)> {
+    let parse = |t: &str| serde_json::from_str::<Vec<serde_json::Value>>(t).unwrap_or_default();
+    let Some(target) = parse(sinks_json).iter().find(|s| s["name"] == sink).and_then(|s| s["index"].as_u64()) else { return vec![] };
+    parse(inputs_json)
+        .iter()
+        .filter(|i| i["sink"].as_u64().is_some_and(|s| s != target))
+        .filter_map(|i| Some((i["index"].as_u64()?, i["properties"]["object.id"].as_str().map(String::from))))
+        .collect()
+}
+
+/// Move every playing stream to the default output, like a phone does when headphones
+/// connect. That includes streams an app pinned to a device (a Google Meet call set to the
+/// laptop speaker): pulse won't move those, so they get a new target through PipeWire
+/// instead. Returns how many were moved.
+pub fn follow_default() -> usize {
+    let Some(sink) = default_sink() else { return 0 };
+    let sinks = sys::output("pactl", &["-f", "json", "list", "short", "sinks"]);
+    let inputs = sys::output("pactl", &["-f", "json", "list", "sink-inputs"]);
+    let quiet = |c: &mut Command| c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    strays(&sinks, &inputs, &sink)
+        .into_iter()
+        .filter(|(idx, id)| quiet(Command::new("pactl").args(["move-sink-input", &idx.to_string(), &sink])) || id.as_ref().is_some_and(|id| quiet(Command::new("pw-metadata").args([id.as_str(), "target.object", &format!("\"{sink}\"")]))))
+        .count()
+}
+
+#[cfg(test)]
+mod follow_tests {
+    #[test]
+    fn finds_the_streams_elsewhere() {
+        let sinks = r#"[{"index":58,"name":"alsa_output.pci"},{"index":2476,"name":"bluez_output.DC.1"}]"#;
+        let inputs = r#"[{"index":2256,"sink":2476,"properties":{"object.id":"65"}},{"index":2355,"sink":58,"properties":{"object.id":"79","node.dont-reconnect":"true"}}]"#;
+        assert_eq!(super::strays(sinks, inputs, "bluez_output.DC.1"), vec![(2355, Some("79".into()))]);
+        assert_eq!(super::strays(sinks, inputs, "alsa_output.pci"), vec![(2256, Some("65".into()))]);
+        assert!(super::strays(sinks, inputs, "gone").is_empty());
+    }
+}

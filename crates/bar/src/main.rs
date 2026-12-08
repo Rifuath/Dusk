@@ -843,7 +843,17 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
             .spawn();
         if let Ok(mut c) = child {
             if let Some(out) = c.stdout.take() {
+                // when the default output changes (headphones connect, or you pick another),
+                // every playing stream follows it, even ones an app pinned to a device
+                let mut default = dusk_core::volume::default_sink();
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if line.contains("on server") || line.contains("'new' on sink #") {
+                        let now = dusk_core::volume::default_sink();
+                        if now.is_some() && now != default {
+                            dusk_core::volume::follow_default();
+                        }
+                        default = now;
+                    }
                     if (line.contains("sink") || line.contains("server")) && tx.send(Msg::Volume(sys::volume())).is_err() {
                         return;
                     }
