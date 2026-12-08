@@ -582,11 +582,14 @@ dependencies = [
 name = "dusk-greet"
 version = "0.36.3"
 dependencies = [
+ "cairo-rs",
  "chrono",
  "crossterm",
  "dusk-core",
+ "dusk-lock",
  "serde",
  "serde_json",
+ "x11rb",
 ]
 
 [[package]]

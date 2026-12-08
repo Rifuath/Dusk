@@ -1441,7 +1441,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
 
 fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Lock screen", "Locks on idle, before suspend, and with mod+Shift+x");
-    let cy = row(ui, area, &mut y, "Style", "dusk: clock + quiet dots · i3lock: minimal, no ring");
+    let cy = row(ui, area, &mut y, "Style", "dusk: your picture and an accent password field · i3lock: minimal, no ring");
     ui.segmented("lockstyle", right(area), cy, &mut app.cfg.lock.style, &[("dusk", "dusk-lock"), ("i3lock", "i3lock")]);
     let cy = row(ui, area, &mut y, "Lock after idle", "0 = never lock automatically");
     let mut m = app.cfg.lock.idle_minutes as f64;
@@ -1459,13 +1459,19 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         ui.toggle("lockmedia", right(area), cy, &mut app.cfg.lock.show_media);
         profile_picture(ui, app, area, &mut y);
     }
+    let cy = row(ui, area, &mut y, "Login screen", "Graphical looks like this lock screen · System → Update login screen copies your settings, wallpaper and picture to it");
+    ui.segmented("login", right(area), cy, &mut app.cfg.lock.login, &[("graphical", "Graphical"), ("text", "Text")]);
     y += 16.0;
     if ui.button("preview-lock", R::new(area.x, y, 170.0, 32.0), "Preview lock screen", false) {
         // Save first so the preview uses these settings; --preview unlocks with any password.
         let _ = app.cfg.save();
         dusk_core::sys::spawn("dusk-lock --preview");
     }
-    ui.text(&ui.f.small, "In preview any password unlocks. Applies on Apply.", area.x + 184.0, y + 16.0, ui.p.overlay1);
+    if app.cfg.lock.login == "graphical" && ui.button("preview-login", R::new(area.x + 182.0, y, 170.0, 32.0), "Preview login screen", false) {
+        // logs no one in; Esc closes it
+        dusk_core::sys::spawn("dusk-greet --x --preview");
+    }
+    ui.text(&ui.f.small, "Previews log no one in (Esc closes). Applies on Apply.", area.x + 366.0, y + 16.0, ui.p.overlay1);
 }
 
 /// Profile picture: a round preview of ~/.face, Choose… (the file browser) and Remove.

@@ -1,12 +1,18 @@
-//! dusk-greet — a small login screen for greetd, drawn on the text console: the date, a block
-//! clock, a greeting with your name and a password field, centred like the lock screen.
+//! dusk-greet — the login screen, for greetd. Two looks:
 //!
-//! No X server or GPU is started just to log in, so it costs next to nothing.
-//! On a real VT it reprograms the 16 console colours to the darker Mocha palette.
+//! - **graphical** (the default): the lock screen's look (your wallpaper, picture and name, the
+//!   accent password field) on a small display of its own, started here through xinit as the
+//!   unprivileged `greeter` user. It goes away when you log in, and your session starts its own.
+//! - **text**: drawn on the console (the date, a block clock, a greeting, a password field). It's
+//!   also the fallback: if the display can't start or the graphical one stops, this shows
+//!   instead, so you can always log in.
 //!
-//!   dusk-greet            (started by greetd as the `greeter` user)
-//!   dusk-greet --preview  (draw in your terminal without logging anyone in)
+//!   dusk-greet                  (started by greetd as the `greeter` user)
+//!   dusk-greet --text           the console look, whatever the setting
+//!   dusk-greet --x --preview    the graphical look on your current display, logs no one in
+//!   dusk-greet --preview        the console look in your terminal, logs no one in
 
+mod gui;
 mod ipc;
 
 use chrono::{Local, Timelike};
@@ -15,9 +21,11 @@ use crossterm::style::{Attribute, Color, Print, SetAttribute, SetBackgroundColor
 use crossterm::{cursor, execute, queue, terminal};
 use ipc::{AuthKind, Greetd, Request, Response};
 use std::io::{stdout, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const CACHE: &str = "/var/cache/dusk-greet/last";
+pub const CACHE: &str = "/var/cache/dusk-greet/last";
 /// Boot messages (`[ OK ] Finished …`) can still land on the console after we start;
 /// redraw every couple of seconds for this long, then only on the minute and on keys.
 const SETTLE: Duration = Duration::from_secs(90);
@@ -28,11 +36,12 @@ enum Field {
     Pass,
 }
 
-struct Session {
-    name: String,
-    exec: String,
-    wayland: bool,
-    desktop: String,
+#[derive(Clone)]
+pub struct Session {
+    pub name: String,
+    pub exec: String,
+    pub wayland: bool,
+    pub desktop: String,
 }
 
 struct St {
@@ -123,9 +132,69 @@ impl Paint {
     }
 }
 
+/// Where the graphical login screen keeps its display's files (the greeter's home is `/`).
+const STATE: &str = "/var/cache/dusk-greet";
+
 fn main() {
-    let preview = std::env::args().any(|a| a == "--preview");
+    let has = |a: &str| std::env::args().any(|x| x == a);
+    let preview = has("--preview");
+    // inside the display xinit started (or your own, with --preview)
+    if has("--x") {
+        match gui::run(preview) {
+            Ok(true) => {
+                if let Ok(done) = std::env::var("DUSK_GREET_DONE") {
+                    let _ = std::fs::write(done, "");
+                }
+                std::process::exit(0)
+            }
+            Ok(false) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("dusk-greet: {e}");
+                std::process::exit(1)
+            }
+        }
+    }
     let cfg = dusk_core::Config::load_from("/etc/dusk/config.toml");
+    if !preview && !has("--text") && cfg.lock.login != "text" && graphical() {
+        return;
+    }
+    text(preview, &cfg);
+}
+
+/// Start a display just for the login screen and show the graphical one on it. True once
+/// someone logged in; false (the text login takes over) when the display or the screen failed.
+fn graphical() -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    if !Path::new("/usr/bin/xinit").exists() || !Path::new("/usr/bin/Xorg").exists() {
+        return false;
+    }
+    let vt = std::env::var("XDG_VTNR").ok().filter(|v| v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty()).unwrap_or_else(|| "1".into());
+    let done = format!("{STATE}/done-{}", std::process::id());
+    let _ = std::fs::remove_file(&done);
+    let log = std::fs::File::create(format!("{STATE}/display.log")).ok();
+    let out = |l: &Option<std::fs::File>| l.as_ref().and_then(|f| f.try_clone().ok()).map(Stdio::from).unwrap_or_else(Stdio::null);
+    let status = Command::new("/usr/bin/xinit")
+        .arg(&me)
+        .arg("--x")
+        .args(["--", "/usr/bin/Xorg", ":9", &format!("vt{vt}"), "-keeptty", "-novtswitch", "-nolisten", "tcp", "-background", "none"])
+        // xinit and Xorg write their files (.Xauthority, the log) in HOME
+        .env("HOME", STATE)
+        .env("DUSK_GREET_DONE", &done)
+        .stdin(Stdio::null())
+        .stdout(out(&log))
+        .stderr(out(&log))
+        .status();
+    let ok = Path::new(&done).exists();
+    let _ = std::fs::remove_file(&done);
+    if !ok {
+        if let Some(mut l) = log {
+            let _ = writeln!(l, "dusk-greet: the graphical login didn't finish ({status:?}); showing the text one");
+        }
+    }
+    ok
+}
+
+fn text(preview: bool, cfg: &dusk_core::Config) {
     let paint = Paint { vt: on_linux_vt(), pal: cfg.palette() };
     let mut st = St {
         user: std::fs::read_to_string(CACHE).map(|s| s.trim().to_string()).unwrap_or_default(),
@@ -274,54 +343,66 @@ fn power(st: &mut St, action: &'static str, verb: &str, preview: bool) {
 fn login(st: &mut St) -> bool {
     st.msg = "checking…".into();
     st.msg_err = false;
-    let mut g = match Greetd::connect() {
-        Ok(g) => g,
+    match greetd_login(&st.user, &st.pass, st.sessions.get(st.sess)) {
+        Ok(()) => true,
         Err(e) => {
             fail(st, &e.to_string());
-            return false;
+            false
         }
-    };
-    let mut r = g.send(&Request::CreateSession { username: st.user.clone() });
+    }
+}
+
+/// Why a login didn't happen.
+#[derive(Debug, PartialEq)]
+pub enum LoginError {
+    WrongPassword,
+    Other(String),
+}
+
+impl std::fmt::Display for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            LoginError::WrongPassword => write!(f, "wrong password"),
+            LoginError::Other(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+/// Log `user` in through greetd and start `session` (the graphical and the text login both
+/// use this). Remembers the user and session for next time.
+pub fn greetd_login(user: &str, pass: &str, session: Option<&Session>) -> Result<(), LoginError> {
+    let other = |e: &dyn std::fmt::Display| LoginError::Other(e.to_string());
+    let mut g = Greetd::connect().map_err(|e| other(&e))?;
+    let mut r = g.send(&Request::CreateSession { username: user.to_string() });
     loop {
         match r {
-            Ok(Response::AuthMessage { auth_message_type, auth_message }) => {
+            Ok(Response::AuthMessage { auth_message_type, .. }) => {
                 let resp = match auth_message_type {
-                    AuthKind::Secret | AuthKind::Visible => Some(st.pass.clone()),
-                    AuthKind::Info | AuthKind::Error => {
-                        st.msg = auth_message.trim().to_string();
-                        None
-                    }
+                    AuthKind::Secret | AuthKind::Visible => Some(pass.to_string()),
+                    AuthKind::Info | AuthKind::Error => None,
                 };
                 r = g.send(&Request::PostAuthMessageResponse { response: resp });
             }
             Ok(Response::Success) => break,
             Ok(Response::Error { description, .. }) => {
                 let _ = g.send(&Request::CancelSession);
-                fail(st, if description.contains("auth") || description.is_empty() { "wrong password" } else { &description });
-                return false;
+                return Err(if description.contains("auth") || description.is_empty() { LoginError::WrongPassword } else { LoginError::Other(description) });
             }
             Err(e) => {
                 let _ = g.send(&Request::CancelSession);
-                fail(st, &e.to_string());
-                return false;
+                return Err(other(&e));
             }
         }
     }
-    let (cmd, env) = session_cmd(st.sessions.get(st.sess));
-    let _ = std::fs::write(CACHE, &st.user);
-    if let Some(s) = st.sessions.get(st.sess) {
+    let (cmd, env) = session_cmd(session);
+    let _ = std::fs::write(CACHE, user);
+    if let Some(s) = session {
         let _ = std::fs::write(format!("{CACHE}-session"), &s.name);
     }
     match g.send(&Request::StartSession { cmd, env }) {
-        Ok(Response::Success) => true,
-        Ok(Response::Error { description, .. }) => {
-            fail(st, &description);
-            false
-        }
-        _ => {
-            fail(st, "could not start session");
-            false
-        }
+        Ok(Response::Success) => Ok(()),
+        Ok(Response::Error { description, .. }) => Err(LoginError::Other(description)),
+        _ => Err(LoginError::Other("could not start the session".into())),
     }
 }
 
@@ -352,7 +433,7 @@ fn session_cmd(s: Option<&Session>) -> (Vec<String>, Vec<String>) {
     }
 }
 
-fn sessions() -> Vec<Session> {
+pub fn sessions() -> Vec<Session> {
     let mut out = vec![];
     for (dir, wayland) in [("/usr/share/xsessions", false), ("/usr/share/wayland-sessions", true)] {
         let Ok(rd) = std::fs::read_dir(dir) else { continue };

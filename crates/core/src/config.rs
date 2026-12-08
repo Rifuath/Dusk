@@ -265,6 +265,8 @@ pub struct LockConfig {
     pub blur: bool,
     /// Show what's playing (MPRIS: Spotify, browsers, mpv…) on the lock screen.
     pub show_media: bool,
+    /// The login screen: "graphical" (looks like the lock screen) or "text" (on the console).
+    pub login: String,
 }
 
 impl Default for I3Config {
@@ -275,7 +277,7 @@ impl Default for I3Config {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true, blur: false, show_media: true }
+        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true, blur: false, show_media: true, login: "graphical".into() }
     }
 }
 

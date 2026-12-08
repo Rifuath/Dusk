@@ -412,6 +412,8 @@ pub enum Key {
     PageDown,
     Home,
     End,
+    /// F1 … F12
+    F(u8),
     Other,
 }
 
@@ -453,6 +455,7 @@ impl Keymap {
         let key = match sym {
             0xff0d | 0xff8d => Key::Enter,
             0xff1b => Key::Escape,
+            0xffbe..=0xffc9 => Key::F((sym - 0xffbe + 1) as u8),
             0xff08 => Key::Backspace,
             0xffff => Key::Delete,
             0xff09 | 0xfe20 => Key::Tab,

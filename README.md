@@ -31,7 +31,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk-auth` | The password prompt when an app needs admin rights (a polkit agent): what's asking, the command, your password |
 | `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
-| `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: date, block clock, greeting, password field |
+| `dusk-greet` | Login screen for greetd: the lock screen's look on a display of its own (your wallpaper, picture and name, accent password field, Sleep / Restart / Shut Down), or the text console; falls back to the text one if the display can't start |
 | `dusk-lock` | Lock screen laid out like a Mac's: your wallpaper, round profile picture and name in the middle, a status line top-right, a password field that shakes when wrong, now playing; checks your password through PAM |
 
 ## Install (fresh Arch)
@@ -264,7 +264,16 @@ already cover every monitor.
   the bottom shows the cover, player, song and artist from Spotify, browsers, mpv… Starts on
   idle, before suspend, and with `mod+Shift+x`. `dusk-lock --preview` shows it; any password
   unlocks it but `wrong`.
-- **dusk-greet** is drawn on the text console in the dusk palette: the date, a block clock, a
+- **dusk-greet, graphical** (the default; Settings → Lock screen → Login screen): the lock
+  screen's look on a small display of its own, started by greetd as the unprivileged `greeter`
+  user (it can't read your home, so System → Update login screen copies your settings,
+  wallpaper and picture to `/etc/dusk`). Type and press Enter; ← → picks another person when
+  there are several, Tab the session (shown when there's a choice), Esc clears; Sleep,
+  Restart and Shut Down at the bottom (click, or F11 / F12, twice). It goes away when you log
+  in and your session starts its own display. If that display can't start or the screen
+  stops, the text login below shows instead (what happened is in
+  `/var/cache/dusk-greet/display.log`). `dusk-greet --x --preview` shows it on your desktop.
+- **dusk-greet, text** is drawn on the text console in the dusk palette: the date, a block clock, a
   greeting and your name, the password field (and the user field when changing user), and one
   quiet line at the bottom with the session, the keys and the machine's name. It switches the
   console to a sharp Terminus font sized for your screen (about 190 columns on 1080p), so it
@@ -657,9 +666,9 @@ crates/core    theme (Mocha + darken), config, i3 IPC, X11/cairo/pango helpers, 
 crates/bar     dusk-bar
 crates/pick    dusk-pick (list UI + sources + calendar + screenshot tool)
 crates/wall    dusk-wall
-crates/greet   dusk-greet (greetd IPC + console UI)
+crates/greet   dusk-greet (greetd IPC, the graphical screen through crates/lock's face, console UI)
 crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
-crates/lock    dusk-lock (X11 lock screen + small PAM binding)
+crates/lock    dusk-lock (X11 lock screen + small PAM binding); its look (face.rs) is shared with dusk-greet
 crates/osd     dusk-osd (volume / brightness popup, dim before lock)
 crates/clip    dusk-clip (clipboard history recorder)
 crates/setup   dusk (Settings GUI + installer)

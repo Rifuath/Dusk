@@ -238,9 +238,24 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// The greeter runs as `greeter` and can't read your home, so it gets its own copy.
+    /// The greeter runs as `greeter` and can't read your home, so it gets its own copies: your
+    /// settings, your wallpaper (/etc/dusk/wallpaper) and your picture (/etc/dusk/faces/<you>).
     pub fn update_greeter_theme(&self) -> Res {
-        self.write_root("/etc/dusk/config.toml", &self.cfg.to_toml(), "644")
+        self.write_root("/etc/dusk/config.toml", &self.cfg.to_toml(), "644")?;
+        let home = dusk_core::config::home();
+        let wall = self.cfg.wallpaper.path.clone().map(|p| match p.to_string_lossy().strip_prefix("~/") {
+            Some(r) => home.join(r),
+            None => p,
+        });
+        match wall.filter(|w| w.is_file()) {
+            Some(w) => self.sudo(&["install", "-D", "-m", "644", &w.to_string_lossy(), "/etc/dusk/wallpaper"])?,
+            None => self.sudo(&["rm", "-f", "/etc/dusk/wallpaper"])?,
+        }
+        let user = std::env::var("USER").unwrap_or_default();
+        if let Some(face) = [".face", ".face.icon"].iter().map(|f| home.join(f)).find(|f| f.is_file()).filter(|_| !user.is_empty() && !user.contains('/')) {
+            self.sudo(&["install", "-D", "-m", "644", &face.to_string_lossy(), &format!("/etc/dusk/faces/{user}")])?;
+        }
+        Ok(())
     }
 
     /// yay, for the AUR: built from the AUR's yay-bin (prebuilt, no Go toolchain needed).
