@@ -173,6 +173,10 @@ pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
         Kind::Audio => {
             let which = if it.extra == "source" { "set-default-source" } else { "set-default-sink" };
             run_ok("pactl", &[which, &it.id]);
+            // you picked this output: everything playing goes there, even apps that chose a device
+            if it.extra != "source" {
+                dusk_core::volume::follow_default();
+            }
             Outcome::Reload
         }
     }

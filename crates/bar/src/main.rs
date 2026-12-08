@@ -777,6 +777,9 @@ fn spawn_sys(tx: Sender<Msg>, every: u64) {
     });
 }
 
+/// At or below this, the earbuds' battery shows on the bar (in red).
+const BUDS_LOW: u8 = 15;
+
 /// Warn once when the connected earbuds (or headphones, a mouse…) run low: at 15 % and 5 %.
 fn buds_low(warned: &mut (String, u8), bt: Option<&(bool, Option<String>, Option<u8>)>) {
     let Some((true, Some(name), Some(pct))) = bt else { return };
@@ -875,8 +878,13 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
                     }
                     if line.contains("on server") || line.contains("'new' on sink #") {
                         let now = dusk_core::volume::default_sink();
-                        if now.is_some() && now != default {
-                            dusk_core::volume::follow_default();
+                        // only toward headphones: when they go, the system moves the normal
+                        // streams back to the speaker itself, and following that would pin an
+                        // app's call to the speaker (and a mode change while earbuds connect
+                        // drops them for a moment)
+                        if let Some(name) = now.clone().filter(|n| now != default && dusk_core::volume::is_headphones(n)) {
+                            dusk_core::volume::log(&format!("default output is now {name}"));
+                            std::thread::spawn(move || dusk_core::volume::settle_on(&name));
                         }
                         default = now;
                     }
@@ -1210,8 +1218,8 @@ impl Bar {
                 let (on, dev, bat) = st.bt.as_ref()?;
                 let l = match (on, dev) {
                     (false, _) => pill(icons::BT_OFF, p.overlay1, "off".into()),
-                    (true, Some(d)) if !d.is_empty() => match bat {
-                        Some(b) => pill(icons::BT_CONNECTED, if *b <= 15 { p.red } else { tint(p.green, None) }, format!("{} {b}%", truncate(d, 9))),
+                    (true, Some(d)) if !d.is_empty() => match bat.filter(|b| *b <= BUDS_LOW) {
+                        Some(b) => pill(icons::BT_CONNECTED, p.red, format!("{} {b}%", truncate(d, 9))),
                         None => pill(icons::BT_CONNECTED, tint(p.green, None), truncate(d, 12)),
                     },
                     _ => pill(icons::BT, tint(p.green, None), "on".into()),
@@ -1282,10 +1290,11 @@ impl Bar {
         }
         if let Some((true, dev, bat)) = &st.bt {
             let connected = dev.as_ref().is_some_and(|d| !d.is_empty());
-            // the earbuds' battery next to the icon, red when low
-            let bat = bat.filter(|_| connected);
+            // the earbuds' battery next to the icon only when it's low (red); quick settings
+            // always has it
+            let bat = bat.filter(|b| connected && *b <= BUDS_LOW);
             let c = match bat {
-                Some(b) if b <= 15 => p.red,
+                Some(_) => p.red,
                 _ if connected && quiet => p.text,
                 _ => own(p.green),
             };

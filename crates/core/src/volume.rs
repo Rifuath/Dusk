@@ -285,12 +285,52 @@ pub fn new_sink_index(line: &str) -> Option<u64> {
 /// Headphones just appeared (`name`, a Bluetooth output): make them the default output if the
 /// system didn't, then move everything playing to them. Like a phone does.
 pub fn switch_to_new_headphones(name: &str) {
-    // give WirePlumber a moment to pick them itself (and the device to settle)
+    // give WirePlumber a moment to pick them itself (and the device to settle: earbuds often
+    // come up for music, then switch to call mode when an app uses the microphone)
     std::thread::sleep(Duration::from_millis(1500));
-    if sink_name_exists(name) && default_sink().as_deref() != Some(name) {
+    if !sink_name_exists(name) {
+        log(&format!("{name} appeared and went again: left alone"));
+        return;
+    }
+    if default_sink().as_deref() != Some(name) {
+        log(&format!("{name} connected but isn't the default: making it the default"));
         let _ = Command::new("pactl").args(["set-default-sink", name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
-    follow_default();
+    settle_on(name);
+}
+
+/// The default output became `name` (headphones): move everything to it once the change has
+/// settled, then look again a little later, since some apps (a Google Meet call set to the
+/// laptop speaker) put their sound back on the device they chose when the devices change.
+/// Stops as soon as `name` isn't the default any more.
+pub fn settle_on(name: &str) {
+    for wait in [800, 2500, 3000] {
+        std::thread::sleep(Duration::from_millis(wait));
+        if default_sink().as_deref() != Some(name) {
+            log(&format!("{name} isn't the default any more: stopped"));
+            return;
+        }
+        follow_default();
+    }
+}
+
+/// Is this output headphones the bar should switch to (Bluetooth for now)?
+pub fn is_headphones(sink: &str) -> bool {
+    sink.starts_with("bluez_output.")
+}
+
+/// A short record of what moved where and why (~/.cache/dusk/audio.log, kept small), to tell
+/// what happened when the sound ends up somewhere unexpected.
+pub fn log(line: &str) {
+    use std::io::Write;
+    let path = crate::config::home().join(".cache/dusk/audio.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%m-%d %H:%M:%S"));
+    }
 }
 
 fn sink_name_exists(name: &str) -> bool {
@@ -317,10 +357,14 @@ pub fn follow_default() -> usize {
     let sinks = sys::output("pactl", &["-f", "json", "list", "short", "sinks"]);
     let inputs = sys::output("pactl", &["-f", "json", "list", "sink-inputs"]);
     let quiet = |c: &mut Command| c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    strays(&sinks, &inputs, &sink)
+    let n = strays(&sinks, &inputs, &sink)
         .into_iter()
         .filter(|(idx, id)| quiet(Command::new("pactl").args(["move-sink-input", &idx.to_string(), &sink])) || id.as_ref().is_some_and(|id| quiet(Command::new("pw-metadata").args([id.as_str(), "target.object", &format!("\"{sink}\"")]))))
-        .count()
+        .count();
+    if n > 0 {
+        log(&format!("moved {n} stream(s) to {sink}"));
+    }
+    n
 }
 
 #[cfg(test)]
