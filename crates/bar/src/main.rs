@@ -43,7 +43,7 @@ enum Msg {
     Clock(String),
     /// cpu %, memory used, disk free, memory used %, disk used %
     Sys(u8, String, String, u8, u8),
-    Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>)>, Option<u8>),
+    Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>, Option<u8>)>, Option<u8>),
     Volume(Option<(u8, bool)>),
     Media(Option<Media>),
     /// The compositor started or stopped (only watched when the bar is see-through).
@@ -100,7 +100,8 @@ struct State {
     disk_pct: u8,
     wifi: Option<WifiStatus>,
     bat: Option<Battery>,
-    bt: Option<(bool, Option<String>)>,
+    /// (on, connected device, its battery)
+    bt: Option<(bool, Option<String>, Option<u8>)>,
     light: Option<u8>,
     vol: Option<(u8, bool)>,
     media: Option<Media>,
@@ -774,18 +775,34 @@ fn spawn_sys(tx: Sender<Msg>, every: u64) {
     });
 }
 
+/// Warn once when the connected earbuds (or headphones, a mouse…) run low: at 15 % and 5 %.
+fn buds_low(warned: &mut (String, u8), bt: Option<&(bool, Option<String>, Option<u8>)>) {
+    let Some((true, Some(name), Some(pct))) = bt else { return };
+    if warned.0 != *name || *pct > warned.1 + 10 {
+        // another device, or charged since: start over
+        *warned = (name.clone(), 101);
+    }
+    let Some(&level) = [5u8, 15].iter().find(|&&l| *pct <= l && l < warned.1) else { return };
+    warned.1 = level;
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "Bluetooth", "-i", "battery-caution", "-u", if level <= 5 { "critical" } else { "normal" }, &format!("{name} battery low"), &format!("{pct}% left")])
+        .spawn();
+}
+
 fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64) {
     std::thread::spawn(move || {
         let has_nm = !sys::output("sh", &["-c", "command -v nmcli"]).is_empty();
         // NetworkManager and BlueZ over D-Bus (see sysbus); the tools if that doesn't answer
         let bus = sysbus::SysBus::connect();
         let mut fast_left = 0u32;
+        let mut warned = (String::new(), 101u8);
         loop {
             let wifi = if has_nm { bus.as_ref().and_then(|b| b.wifi()).or_else(|| Some(sys::wifi_status())) } else { None };
             let bt = match &bus {
                 Some(b) => b.bluetooth(),
-                None => sys::bluetooth(),
+                None => sys::bluetooth().map(|(on, d)| (on, d, sys::bt_connected_battery())),
             };
+            buds_low(&mut warned, bt.as_ref());
             if tx.send(Msg::Slow(wifi, sys::battery(), bt, sys::brightness())).is_err() {
                 break;
             }
@@ -1181,10 +1198,13 @@ impl Bar {
                 (pill(icons::battery(b.percent, b.charging), battery_colour(p, b, quiet), format!("{}%", b.percent)), None)
             }
             "bluetooth" => {
-                let (on, dev) = st.bt.as_ref()?;
+                let (on, dev, bat) = st.bt.as_ref()?;
                 let l = match (on, dev) {
                     (false, _) => pill(icons::BT_OFF, p.overlay1, "off".into()),
-                    (true, Some(d)) if !d.is_empty() => pill(icons::BT_CONNECTED, tint(p.green, None), truncate(d, 12)),
+                    (true, Some(d)) if !d.is_empty() => match bat {
+                        Some(b) => pill(icons::BT_CONNECTED, if *b <= 15 { p.red } else { tint(p.green, None) }, format!("{} {b}%", truncate(d, 9))),
+                        None => pill(icons::BT_CONNECTED, tint(p.green, None), truncate(d, 12)),
+                    },
                     _ => pill(icons::BT, tint(p.green, None), "on".into()),
                 };
                 (l, Some(Action::Picker("bluetooth")))
@@ -1251,9 +1271,16 @@ impl Bar {
             };
             v.push((g.to_string(), c, String::new(), Action::Picker("wifi")));
         }
-        if let Some((true, dev)) = &st.bt {
+        if let Some((true, dev, bat)) = &st.bt {
             let connected = dev.as_ref().is_some_and(|d| !d.is_empty());
-            v.push(((if connected { icons::BT_CONNECTED } else { icons::BT }).to_string(), if connected && quiet { p.text } else { own(p.green) }, String::new(), Action::Picker("bluetooth")));
+            // the earbuds' battery next to the icon, red when low
+            let bat = bat.filter(|_| connected);
+            let c = match bat {
+                Some(b) if b <= 15 => p.red,
+                _ if connected && quiet => p.text,
+                _ => own(p.green),
+            };
+            v.push(((if connected { icons::BT_CONNECTED } else { icons::BT }).to_string(), c, bat.map(|b| format!("{b}%")).unwrap_or_default(), Action::Picker("bluetooth")));
         }
         if let Some((vol, muted)) = st.vol {
             let (g, c, t) = if muted {

@@ -136,6 +136,8 @@ struct State {
     wifi: sys::WifiStatus,
     /// None = no Bluetooth adapter
     bt: Option<(bool, Option<String>)>,
+    /// The connected device's battery (earbuds…), read with `bt`.
+    bt_bat: Option<u8>,
     dnd: bool,
     awake: bool,
     night: bool,
@@ -175,6 +177,7 @@ impl State {
         State {
             wifi: sys::wifi_status(),
             bt: sys::bluetooth(),
+            bt_bat: sys::bt_connected_battery(),
             dnd: sys::dnd_file().exists(),
             awake: sys::caffeine_file().exists(),
             night: dusk_core::gamma::night_wanted(&Config::load().night),
@@ -557,7 +560,10 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             st.bt_scanning &= !done;
         }
         Msg::Wifi(w) => st.wifi = w,
-        Msg::Bt(b) => st.bt = b,
+        Msg::Bt(b) => {
+            st.bt_bat = if b.as_ref().is_some_and(|b| b.1.is_some()) { sys::bt_connected_battery() } else { None };
+            st.bt = b;
+        }
         Msg::Hs(h) => {
             st.hs_on = h.on;
             st.hs = Some(h);
@@ -1120,7 +1126,10 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
             };
             let sub = match (on, dev) {
                 (false, _) => "Off".to_string(),
-                (true, Some(d)) => format!("Connected to {d}"),
+                (true, Some(d)) => match st.bt_bat {
+                    Some(b) => format!("{d} · battery {b}%"),
+                    None => format!("Connected to {d}"),
+                },
                 (true, None) => "On".into(),
             };
             v.push(Row { active: *on, ..Row::item(G_BT, p.blue, "Bluetooth", sub, Act::Toggle) });
@@ -1833,7 +1842,17 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         }
         Item::Bt => match &st.bt {
             None => (false, G_BT_OFF, "Bluetooth", "Unavailable".into()),
-            Some((on, dev)) => (*on, if *on { G_BT } else { G_BT_OFF }, "Bluetooth", if *on { dev.clone().unwrap_or_else(|| "On".into()) } else { "Off".into() }),
+            Some((on, dev)) => (
+                *on,
+                if *on { G_BT } else { G_BT_OFF },
+                "Bluetooth",
+                match (on, dev, st.bt_bat) {
+                    (false, _, _) => "Off".into(),
+                    (true, Some(d), Some(b)) => format!("{d} · {b}%"),
+                    (true, Some(d), None) => d.clone(),
+                    (true, None, _) => "On".into(),
+                },
+            ),
         },
         Item::Hotspot => {
             let sub = match (st.hs_busy, st.hs_on) {
@@ -2133,6 +2152,7 @@ mod tests {
         State {
             wifi: sys::WifiStatus { enabled: true, ssid: None, signal: 0, wired: false },
             bt: None,
+            bt_bat: None,
             dnd: false,
             awake: false,
             night: false,

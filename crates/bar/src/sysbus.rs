@@ -59,7 +59,8 @@ impl SysBus {
 
     /// Like `sys::bluetooth` (bluetoothctl): (powered, a connected device's name); None
     /// without a Bluetooth adapter (or BlueZ).
-    pub fn bluetooth(&self) -> Option<(bool, Option<String>)> {
+    /// (powered, the first connected device's name, its battery if it reports one)
+    pub fn bluetooth(&self) -> Option<(bool, Option<String>, Option<u8>)> {
         let m = self.conn.call_method(Some("org.bluez"), "/", Some("org.freedesktop.DBus.ObjectManager"), "GetManagedObjects", &()).ok()?;
         let objs: HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>> = m.body().deserialize().ok()?;
         let flag = |p: &HashMap<String, OwnedValue>, k: &str| p.get(k).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
@@ -70,8 +71,10 @@ impl SysBus {
         // the same order bluetoothctl lists them in (by path)
         let mut devs: Vec<_> = objs.iter().filter_map(|(p, i)| i.get("org.bluez.Device1").map(|d| (p.as_str(), d))).filter(|(_, d)| flag(d, "Connected")).collect();
         devs.sort_by_key(|(p, _)| *p);
-        let name = if powered { devs.first().and_then(|(_, d)| text(d, "Alias").or_else(|| text(d, "Name"))) } else { None };
-        Some((powered, name))
+        let first = devs.first().filter(|_| powered);
+        let name = first.and_then(|(_, d)| text(d, "Alias").or_else(|| text(d, "Name")));
+        let battery = first.and_then(|(p, _)| objs.iter().find(|(o, _)| o.as_str() == *p)?.1.get("org.bluez.Battery1")?.get("Percentage").and_then(|v| u8::try_from(v).ok()));
+        Some((powered, name, battery))
     }
 }
 
@@ -90,7 +93,7 @@ mod tests {
         assert!((w.signal as i32 - t.signal as i32).abs() <= 5);
         let (bb, bt) = (b.bluetooth(), dusk_core::sys::bluetooth());
         println!("bus  {bb:?}\ntool {bt:?}");
-        assert_eq!(bb, bt);
+        assert_eq!(bb.map(|b| (b.0, b.1)), bt);
         let n = 200;
         let t0 = std::time::Instant::now();
         for _ in 0..n {

@@ -239,6 +239,24 @@ pub fn bluetooth() -> Option<(bool, Option<String>)> {
     Some((powered, name))
 }
 
+/// A Bluetooth device's battery (earbuds, headphones, mice…) as BlueZ reports it, by MAC.
+pub fn bt_battery(mac: &str) -> Option<u8> {
+    parse_bt_battery(&output("bluetoothctl", &["info", mac]))
+}
+
+/// The first connected device's battery.
+pub fn bt_connected_battery() -> Option<u8> {
+    let con = output("bluetoothctl", &["devices", "Connected"]);
+    let mac = con.lines().next()?.split_whitespace().nth(1)?;
+    bt_battery(mac)
+}
+
+/// "Battery Percentage: 0x07 (7)" in `bluetoothctl info`.
+pub fn parse_bt_battery(info: &str) -> Option<u8> {
+    let l = info.lines().find_map(|l| l.trim().strip_prefix("Battery Percentage:"))?;
+    l.split('(').nth(1)?.trim_end_matches(')').trim().parse().ok()
+}
+
 /// Make this the only running copy of `name` (kills an older one). Used so that
 /// i3's `exec_always` on reload/restart swaps in a fresh process instead of stacking them.
 pub fn replace_previous_instance(name: &str) {
@@ -374,6 +392,12 @@ pub fn poke_bar() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bt_battery_line() {
+        assert_eq!(parse_bt_battery("\tName: Buds\n\tBattery Percentage: 0x07 (7)\n"), Some(7));
+        assert_eq!(parse_bt_battery("\tName: Mouse\n"), None);
+    }
+
     #[test]
     fn bus_addresses() {
         assert_eq!(unescape_bus("/run/user/1000/my%20bus"), "/run/user/1000/my bus");

@@ -297,7 +297,16 @@ pub fn bluetooth(p: &Palette) -> Vec<Item> {
                 icon: if active { ic::BT_ON } else { ic::BT },
                 icon_color: if active { p.green } else { p.blue },
                 label: name,
-                detail: if active { "connected".into() } else if is_paired { "paired".into() } else { "new".into() },
+                detail: if active {
+                    match sys::bt_battery(&mac) {
+                        Some(b) => format!("connected · {b}%"),
+                        None => "connected".into(),
+                    }
+                } else if is_paired {
+                    "paired".into()
+                } else {
+                    "new".into()
+                },
                 id: mac,
                 active,
                 header: false,
