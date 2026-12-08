@@ -673,6 +673,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.36.2 | Lock screen: a wrong password shows in a small tag under the field (with the number of tries) instead of filling the field |
 | 0.36.1 | Bluetooth headphones: the sound switches to them when they connect even if the system doesn't make them the default; a notification on connect and disconnect (with the battery), and the bar updates at once |
 | 0.36.0 | Bluetooth battery (earbuds, headphones, mice): next to the Bluetooth icon on the bar (red at 15 % or below), in quick settings and the device list; a notification at 15 % and 5 % |
 | 0.35.1 | Lock screen easier to read on a blurred wallpaper: darker veil, the password field always shown (bigger, accent while typing, red when wrong), a darker and wider music card, shadows under the text |
