@@ -251,6 +251,16 @@ impl<'a> Ctx<'a> {
         if let Some(face) = [".face", ".face.icon"].iter().map(|f| home.join(f)).find(|f| f.is_file()).filter(|_| !user.is_empty() && !user.contains('/')) {
             self.sudo(&["install", "-D", "-m", "644", &face.to_string_lossy(), &format!("/etc/dusk/faces/{user}")])?;
         }
+        // a folder of yours the greeter can read: from now on Settings keeps it up to date on
+        // every Apply, no password needed
+        if !user.is_empty() && !self.o.dry_run {
+            let group = dusk_core::sys::output("id", &["-gn"]).trim().to_string();
+            self.sudo(&["install", "-d", "-m", "755", "/var/lib/dusk"])?;
+            self.sudo(&["install", "-d", "-m", "755", "-o", &user, "-g", &group, dusk_core::config::GREETER_DIR])?;
+            if !dusk_core::config::sync_greeter(&self.cfg) {
+                info("couldn't fill the login screen's folder; it uses /etc/dusk for now");
+            }
+        }
         Ok(())
     }
 

@@ -154,7 +154,7 @@ fn main() {
             }
         }
     }
-    let cfg = dusk_core::Config::load_from("/etc/dusk/config.toml");
+    let cfg = dusk_core::Config::load_from(dusk_core::config::greeter_file("config.toml"));
     if !preview && !has("--text") && cfg.lock.login != "text" && graphical() {
         return;
     }

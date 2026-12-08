@@ -54,6 +54,7 @@ pub struct Ui {
     pub body: Font,
     pub small: Font,
     pub icon: Font,
+    pub power: Font,
     /// "US", from the keyboard layout
     pub kb: String,
     pub shake: Option<Instant>,
@@ -73,6 +74,7 @@ pub struct Ui {
 }
 
 impl Ui {
+
     /// The look for `user` with your bar's font and colours; `wall` = a wallpaper is shown
     /// (white text over it, else the theme's text colours).
     pub fn new(cfg: &dusk_core::Config, user: String, avatar: Option<cairo::ImageSurface>, wall: bool) -> Ui {
@@ -92,6 +94,7 @@ impl Ui {
             body: Font::new(&format!("{family} 11")),
             small: Font::new(&format!("{family} 9.5")),
             icon: Font::new(&format!("{family} 14")),
+            power: Font::new(&format!("{family} 19")),
             kb,
             shake: None,
             tries: 0,
@@ -118,16 +121,20 @@ pub struct Login {
     /// The power button under the mouse, and the one asked about (press again to do it).
     pub hot: Option<usize>,
     pub armed: Option<usize>,
+    /// Moving with the keys (vim-style) instead of typing; `focus` = the power button it's on,
+    /// None = the password field.
+    pub nav: bool,
+    pub focus: Option<usize>,
 }
 
 /// The login screen's power buttons: (glyph, label, what it does).
 pub const POWER: [(&str, &str, &str); 3] = [("\u{f04b2}", "Sleep", "suspend"), ("\u{f0709}", "Restart", "reboot"), ("\u{f0425}", "Shut Down", "poweroff")];
-const POWER_R: f64 = 20.0;
+const POWER_R: f64 = 26.0;
 
 /// Where each power button sits on a monitor of `mw` × `mh`: centre x, centre y, radius.
 pub fn power_buttons(mw: f64, mh: f64) -> Vec<(f64, f64, f64)> {
-    let gap = 96.0;
-    let y = mh - 64.0 - POWER_R;
+    let gap = 112.0;
+    let y = mh - 72.0 - POWER_R;
     let x0 = mw / 2.0 - gap * (POWER.len() - 1) as f64 / 2.0;
     (0..POWER.len()).map(|i| (x0 + gap * i as f64, y, POWER_R)).collect()
 }
@@ -354,7 +361,12 @@ pub fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface,
         match (typing, wrong) {
             (true, _) => rgba(&cr, p.accent, if checking { 0.5 } else { 0.95 }),
             (false, true) => rgba(&cr, p.red, 0.8),
-            (false, false) => rgba(&cr, p.accent, 0.45),
+            // moving with the keys: bright when the field is the one picked, faint when a button is
+            (false, false) => match ui.login.as_ref().filter(|l| l.nav) {
+                Some(l) if l.focus.is_some() => rgba(&cr, ui.glass, 0.22),
+                Some(_) => rgba(&cr, p.accent, 0.95),
+                None => rgba(&cr, p.accent, 0.45),
+            },
         }
         cr.set_line_width(1.5);
         x::rounded(&cr, px + 0.75, py + 0.75, PILL_W - 1.5, PILL_H - 1.5, PILL_H / 2.0);
@@ -448,19 +460,40 @@ fn draw_login(cr: &cairo::Context, ui: &Ui, l: &Login, mw: f64, mh: f64) -> Res<
         ui.small.draw(cr, &text, 32.0, mh - 31.0, ui.fg);
         ui.small.draw(cr, "Tab", 32.0 + tw + 10.0, mh - 31.0, ui.dim);
     }
+    // a soft dark band along the bottom, so the buttons read on any wallpaper
+    let band = 170.0;
+    let g = cairo::LinearGradient::new(0.0, mh - band, 0.0, mh);
+    let (r0, g0, b0) = p.crust.f();
+    g.add_color_stop_rgba(0.0, r0, g0, b0, 0.0);
+    g.add_color_stop_rgba(1.0, r0, g0, b0, 0.55);
+    cr.set_source(&g)?;
+    cr.rectangle(0.0, mh - band, mw, band);
+    cr.fill()?;
     for (i, (x0, y0, r)) in power_buttons(mw, mh).into_iter().enumerate() {
         let (g, label, _) = POWER[i];
         let armed = l.armed == Some(i);
-        rgba(cr, if armed { p.red } else { p.crust }, if armed { 0.85 } else if l.hot == Some(i) { 0.75 } else { 0.5 });
+        let focused = l.nav && l.focus == Some(i);
+        rgba(cr, if armed { p.red } else { p.crust }, if armed { 0.9 } else if l.hot == Some(i) || focused { 0.92 } else { 0.78 });
         cr.arc(x0, y0, r, 0.0, std::f64::consts::TAU);
         cr.fill()?;
-        rgba(cr, ui.glass, 0.25);
-        cr.set_line_width(1.0);
-        cr.arc(x0, y0, r - 0.5, 0.0, std::f64::consts::TAU);
+        if focused {
+            x::set(cr, p.accent);
+            cr.set_line_width(2.0);
+            cr.arc(x0, y0, r + 3.0, 0.0, std::f64::consts::TAU);
+        } else {
+            rgba(cr, ui.glass, 0.35);
+            cr.set_line_width(1.2);
+            cr.arc(x0, y0, r - 0.6, 0.0, std::f64::consts::TAU);
+        }
         cr.stroke()?;
-        ui.icon.draw_centered(cr, g, x0, y0, if armed { p.crust } else { ui.fg });
-        lifted(cr, &ui.small, if armed { "Again to confirm" } else { label }, x0, y0 + r + 16.0, if armed { p.red.mix(ui.fg, 0.3) } else { ui.dim });
+        ui.power.draw_centered(cr, g, x0, y0, if armed { p.crust } else { Rgb(255, 255, 255) });
+        lifted(cr, &ui.body, if armed { "Again to confirm" } else { label }, x0, y0 + r + 18.0, if armed { p.red.mix(ui.fg, 0.3) } else { Rgb(255, 255, 255) });
     }
+    // the keys, bottom-right
+    let hint = if l.nav { "h j k l  move   ⏎  press   i  type" } else { "Esc  move with h j k l" };
+    let (hw, _) = ui.small.measure(cr, hint);
+    ui.small.draw(cr, hint, mw - 20.0 - hw, mh - 31.0 + 1.0, Rgb(0, 0, 0));
+    ui.small.draw(cr, hint, mw - 20.0 - hw, mh - 31.0, ui.dim);
     Ok(())
 }
 

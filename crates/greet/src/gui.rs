@@ -10,9 +10,10 @@
 
 use crate::{greetd_login, sessions, LoginError, Session, CACHE};
 use dusk_core::x::{Key, Keymap, Res, Xc};
+use dusk_core::config::greeter_file;
 use dusk_core::Config;
 use dusk_lock::face::{self, background, load_avatar, power_buttons, user_arrows, Login, Status, Ui, POWER, SHAKE};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,9 +21,6 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
-/// Copies of your wallpaper and pictures, kept up to date by `dusk` (System → Update / Apply).
-pub const WALLPAPER: &str = "/etc/dusk/wallpaper";
-pub const FACES: &str = "/etc/dusk/faces";
 
 enum Msg {
     X(Event),
@@ -43,7 +41,7 @@ pub fn people(passwd: &str) -> Vec<String> {
 }
 
 fn avatar_of(user: &str) -> Option<cairo::ImageSurface> {
-    load_avatar(&[Path::new(FACES).join(user), PathBuf::from(format!("/var/lib/AccountsService/icons/{user}"))])
+    load_avatar(&[greeter_file(&format!("faces/{user}")), PathBuf::from(format!("/var/lib/AccountsService/icons/{user}"))])
 }
 
 fn arrow_cursor(xc: &Xc) -> Res<Cursor> {
@@ -58,7 +56,7 @@ fn arrow_cursor(xc: &Xc) -> Res<Cursor> {
 
 /// Run the login screen on the current display. Returns true once a session was started.
 pub fn run(preview: bool) -> Res<bool> {
-    let cfg = Config::load_from("/etc/dusk/config.toml");
+    let cfg = Config::load_from(greeter_file("config.toml"));
     let xc = Arc::new(Xc::connect()?);
     let (sw, sh) = (xc.screen_w, xc.screen_h);
     let mon = xc.primary_monitor();
@@ -80,9 +78,10 @@ pub fn run(preview: bool) -> Res<bool> {
     let mut sess = std::fs::read_to_string(format!("{CACHE}-session")).ok().and_then(|l| sessions.iter().position(|s| s.name == l.trim())).unwrap_or(0);
     let session_label = |i: usize| (sessions.len() > 1).then(|| sessions[i].name.clone());
 
-    let wall = cfg.lock.show_wallpaper && Path::new(WALLPAPER).exists();
+    let wall_file = greeter_file("wallpaper");
+    let wall = cfg.lock.show_wallpaper && wall_file.exists();
     let mut ui = Ui::new(&cfg, people[who].clone(), avatar_of(&people[who]), wall);
-    ui.login = Some(Login { others: people.len() > 1, session: session_label(sess), hot: None, armed: None });
+    ui.login = Some(Login { others: people.len() > 1, session: session_label(sess), hot: None, armed: None, nav: false, focus: None });
 
     let win = xc.conn.generate_id()?;
     let cursor = arrow_cursor(&xc)?;
@@ -119,7 +118,7 @@ pub fn run(preview: bool) -> Res<bool> {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    let bg = background(wall.then_some(Path::new(WALLPAPER)), cfg.lock.blur, &ui.pal, sw, sh, &xc.monitors());
+    let bg = background(wall.then_some(wall_file.as_path()), cfg.lock.blur, &ui.pal, sw, sh, &xc.monitors());
     xc.put_surface(win, gc, &bg, 0, 0)?;
     face::draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
 
@@ -184,46 +183,76 @@ pub fn run(preview: bool) -> Res<bool> {
                     continue;
                 }
                 let login = ui.login.as_mut().expect("login");
-                if !matches!(k, Key::F(11) | Key::F(12)) {
-                    login.armed = None;
-                }
-                match k {
-                    Key::Enter if !ui.pass.is_empty() => {
-                        ui.status = Status::Checking;
-                        let (user, pass, tx) = (ui.user.clone(), std::mem::take(&mut ui.pass), tx.clone());
-                        let s = sessions.get(sess).map(|s| Session { name: s.name.clone(), exec: s.exec.clone(), wayland: s.wayland, desktop: s.desktop.clone() });
-                        std::thread::spawn(move || {
-                            let r = if preview {
-                                std::thread::sleep(Duration::from_millis(300));
-                                if pass == "wrong" { Err(LoginError::WrongPassword) } else { Err(LoginError::Other("Preview: would log in now".into())) }
-                            } else {
-                                greetd_login(&user, &pass, s.as_ref())
-                            };
-                            drop(pass);
-                            let _ = tx.send(Msg::Login(r));
-                        });
+                // moving with the keys (vim-style): Esc on an empty field starts it
+                if login.nav {
+                    let n = POWER.len();
+                    if !matches!(k, Key::Enter | Key::Char(' ')) {
+                        login.armed = None;
                     }
-                    Key::Escape if preview && ui.pass.is_empty() => break false,
-                    Key::Escape => ui.pass.clear(),
-                    Key::Char('u') if ctrl => ui.pass.clear(),
-                    Key::Backspace => {
-                        ui.pass.pop();
-                    }
-                    Key::Tab if sessions.len() > 1 => {
-                        sess = (sess + 1) % sessions.len();
-                        login.session = session_label(sess);
-                    }
-                    Key::Left if ui.pass.is_empty() && people.len() > 1 => switch_user = Some((who + people.len() - 1) % people.len()),
-                    Key::Right if ui.pass.is_empty() && people.len() > 1 => switch_user = Some((who + 1) % people.len()),
-                    Key::F(11) => power = Some(2),
-                    Key::F(12) => power = Some(1),
-                    Key::Char(c) if !ctrl && ui.pass.len() < 512 => {
-                        ui.pass.push(c);
-                        if matches!(ui.status, Status::Wrong(_) | Status::Failed(_)) {
-                            ui.status = Status::Idle;
+                    match (k, login.focus) {
+                        (Key::Char('j') | Key::Down, None) => login.focus = Some(1),
+                        (Key::Char('k') | Key::Up, Some(_)) => login.focus = None,
+                        (Key::Char('h') | Key::Left, Some(i)) => login.focus = Some((i + n - 1) % n),
+                        (Key::Char('l') | Key::Right, Some(i)) => login.focus = Some((i + 1) % n),
+                        (Key::Char('h') | Key::Left, None) if people.len() > 1 => switch_user = Some((who + people.len() - 1) % people.len()),
+                        (Key::Char('l') | Key::Right, None) if people.len() > 1 => switch_user = Some((who + 1) % people.len()),
+                        (Key::Enter | Key::Char(' '), Some(i)) => power = Some(i),
+                        (Key::Char('i' | 'a') | Key::Escape | Key::Enter, _) => {
+                            login.nav = false;
+                            login.focus = None;
                         }
+                        (Key::Char('q'), _) if preview => break false,
+                        (Key::Tab, _) if sessions.len() > 1 => {
+                            sess = (sess + 1) % sessions.len();
+                            login.session = session_label(sess);
+                        }
+                        _ => continue,
                     }
-                    _ => continue,
+                } else {
+                    if !matches!(k, Key::F(11) | Key::F(12)) {
+                        login.armed = None;
+                    }
+                    match k {
+                        Key::Enter if !ui.pass.is_empty() => {
+                            ui.status = Status::Checking;
+                            let (user, pass, tx) = (ui.user.clone(), std::mem::take(&mut ui.pass), tx.clone());
+                            let s = sessions.get(sess).map(|s| Session { name: s.name.clone(), exec: s.exec.clone(), wayland: s.wayland, desktop: s.desktop.clone() });
+                            std::thread::spawn(move || {
+                                let r = if preview {
+                                    std::thread::sleep(Duration::from_millis(300));
+                                    if pass == "wrong" { Err(LoginError::WrongPassword) } else { Err(LoginError::Other("Preview: would log in now".into())) }
+                                } else {
+                                    greetd_login(&user, &pass, s.as_ref())
+                                };
+                                drop(pass);
+                                let _ = tx.send(Msg::Login(r));
+                            });
+                        }
+                        Key::Escape if ui.pass.is_empty() => {
+                            login.nav = true;
+                            login.focus = None;
+                        }
+                        Key::Escape => ui.pass.clear(),
+                        Key::Char('u') if ctrl => ui.pass.clear(),
+                        Key::Backspace => {
+                            ui.pass.pop();
+                        }
+                        Key::Tab if sessions.len() > 1 => {
+                            sess = (sess + 1) % sessions.len();
+                            login.session = session_label(sess);
+                        }
+                        Key::Left if ui.pass.is_empty() && people.len() > 1 => switch_user = Some((who + people.len() - 1) % people.len()),
+                        Key::Right if ui.pass.is_empty() && people.len() > 1 => switch_user = Some((who + 1) % people.len()),
+                        Key::F(11) => power = Some(2),
+                        Key::F(12) => power = Some(1),
+                        Key::Char(c) if !ctrl && ui.pass.len() < 512 => {
+                            ui.pass.push(c);
+                            if matches!(ui.status, Status::Wrong(_) | Status::Failed(_)) {
+                                ui.status = Status::Idle;
+                            }
+                        }
+                        _ => continue,
+                    }
                 }
             }
             Some(Msg::Login(Ok(()))) => break true,

@@ -400,6 +400,71 @@ impl Default for WallConfig {
     }
 }
 
+/// Where the login screen finds your settings, lock picture and profile picture. `dusk
+/// greeter` makes it once (owned by you, readable by the greeter), and from then on Settings
+/// keeps it up to date on every Apply, without a password. /etc/dusk is the older place.
+pub const GREETER_DIR: &str = "/var/lib/dusk/greeter";
+
+/// The login screen's copy of a file ("config.toml", "wallpaper", "faces/<user>"): the kept-up
+/// one when there, else /etc/dusk's.
+pub fn greeter_file(name: &str) -> PathBuf {
+    let new = Path::new(GREETER_DIR).join(name);
+    if Path::new(GREETER_DIR).join("config.toml").exists() {
+        new
+    } else {
+        Path::new("/etc/dusk").join(name)
+    }
+}
+
+/// Bring the login screen's copies up to date with `cfg` (your settings, the lock picture,
+/// ~/.face). Does nothing (false) until `dusk greeter` has made the folder.
+pub fn sync_greeter(cfg: &Config) -> bool {
+    sync_greeter_to(Path::new(GREETER_DIR), cfg, &home())
+}
+
+fn sync_greeter_to(dir: &Path, cfg: &Config, home: &Path) -> bool {
+    use std::fs;
+    let writable = fs::metadata(dir).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == unsafe { libc::getuid() });
+    if !writable {
+        return false;
+    }
+    // write next to it, then rename: the greeter never reads half a file
+    let put = |name: &str, bytes: &[u8]| {
+        let tmp = dir.join(format!(".{}.new", name.replace('/', "_")));
+        let _ = fs::create_dir_all(dir.join(name).parent().unwrap_or(dir));
+        fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, dir.join(name))).is_ok()
+    };
+    // a file only when it changed (which file, its size, its time), so Apply stays quick with
+    // a big wallpaper; what it was copied from is noted next to it
+    let copy = |src: &Path, name: &str| {
+        let Ok(m) = fs::metadata(src) else { return false };
+        let stamp = format!("{}\n{}\n{:?}", src.display(), m.len(), m.modified().ok());
+        let note = dir.join(format!(".{}.from", name.replace('/', "_")));
+        if dir.join(name).exists() && fs::read_to_string(&note).is_ok_and(|s| s == stamp) {
+            return true;
+        }
+        fs::read(src).is_ok_and(|b| put(name, &b)) && fs::write(&note, stamp).is_ok()
+    };
+    let mut ok = put("config.toml", cfg.to_toml().as_bytes());
+    match cfg.lock_wallpaper().filter(|w| w.is_file()) {
+        Some(w) => ok &= copy(&w, "wallpaper"),
+        None => {
+            let _ = fs::remove_file(dir.join("wallpaper"));
+        }
+    }
+    let user = std::env::var("USER").unwrap_or_default();
+    if !user.is_empty() && !user.contains('/') {
+        let face = [".face", ".face.icon"].iter().map(|f| home.join(f)).find(|f| f.is_file());
+        match face {
+            Some(f) => ok &= copy(&f, &format!("faces/{user}")),
+            None => {
+                let _ = fs::remove_file(dir.join("faces").join(&user));
+            }
+        }
+    }
+    ok
+}
+
 /// "~/x" → your home's x; other paths as they are.
 pub fn expand_home(p: &Path) -> PathBuf {
     match p.to_string_lossy().strip_prefix("~/") {
@@ -508,4 +573,41 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"))
+}
+
+#[cfg(test)]
+mod greeter_sync_tests {
+    use super::*;
+
+    #[test]
+    fn copies_settings_picture_and_face_and_notices_a_new_picture() {
+        let t = std::env::temp_dir().join(format!("dusk-greeter-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (dir, home) = (t.join("greeter"), t.join("home"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let (a, b) = (home.join("a.png"), home.join("b.png"));
+        std::fs::write(&a, b"AAAA").unwrap();
+        std::fs::write(&b, b"BBBB").unwrap(); // same size as a
+        std::fs::write(home.join(".face"), b"face").unwrap();
+        let mut cfg = Config::default();
+        cfg.lock.show_wallpaper = true;
+        cfg.lock.blur = true;
+        cfg.lock.wallpaper = Some(a.clone());
+        assert!(sync_greeter_to(&dir, &cfg, &home));
+        assert!(std::fs::read_to_string(dir.join("config.toml")).unwrap().contains("blur = true"));
+        assert_eq!(std::fs::read(dir.join("wallpaper")).unwrap(), b"AAAA");
+        if let Ok(user) = std::env::var("USER") {
+            assert_eq!(std::fs::read(dir.join("faces").join(user)).unwrap(), b"face");
+        }
+        // another picture of the same size is copied, not mistaken for the old one
+        cfg.lock.wallpaper = Some(b);
+        assert!(sync_greeter_to(&dir, &cfg, &home));
+        assert_eq!(std::fs::read(dir.join("wallpaper")).unwrap(), b"BBBB");
+        // no picture: the copy goes
+        cfg.lock.show_wallpaper = false;
+        assert!(sync_greeter_to(&dir, &cfg, &home));
+        assert!(!dir.join("wallpaper").exists());
+        let _ = std::fs::remove_dir_all(&t);
+    }
 }

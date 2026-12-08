@@ -172,6 +172,8 @@ pub(super) struct App {
     browse_lock: bool,
     /// A small preview of the lock screen's picture (the file it's of).
     lock_thumb: Option<(PathBuf, Option<cairo::ImageSurface>)>,
+    /// the picture chooser's thumbnails, kept while Settings is open
+    thumbs: std::collections::HashMap<PathBuf, Thumb>,
     /// ~/.face as drawn in Settings (None = not loaded yet; Some(None) = there isn't one).
     avatar: Option<Option<cairo::ImageSurface>>,
     /// Top bar → Clock format: the list of formats is open; "Custom" was picked.
@@ -330,6 +332,7 @@ pub fn run() -> Res<()> {
         browse_avatar: false,
         browse_lock: false,
         lock_thumb: None,
+        thumbs: Default::default(),
         avatar: None,
         clock_open: false,
         clock_custom: false,
@@ -1012,7 +1015,8 @@ pub(super) fn apply(app: &mut App) {
                 dusk_core::sys::spawn("dusk-send daemon");
             }
             app.saved = app.cfg.to_toml();
-            let greeter_note = if std::path::Path::new("/etc/dusk/config.toml").exists() { " (login screen colours: System → Update)" } else { "" };
+            // the login screen's copies: kept up to date here once `dusk greeter` made the folder
+            let greeter_note = if dusk_core::config::sync_greeter(&app.cfg) || !std::path::Path::new("/etc/dusk/config.toml").exists() { "" } else { " (login screen: System → Update login screen)" };
             app.status = (format!("Applied ✓{greeter_note}"), false);
         }
         Err(e) => app.status = (format!("Couldn't save: {e}"), true),
@@ -1507,18 +1511,7 @@ fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     }
     let tr = R::new(choose.x - 76.0, cy - 18.0, 64.0, 36.0);
     match app.lock_thumb.as_ref().and_then(|t| t.1.as_ref()) {
-        Some(t) => {
-            ui.cr.save().ok();
-            dusk_core::x::rounded(ui.cr, tr.x, tr.y, tr.w, tr.h, 6.0);
-            ui.cr.clip();
-            let s = (tr.w / t.width() as f64).max(tr.h / t.height() as f64);
-            ui.cr.translate(tr.x + (tr.w - t.width() as f64 * s) / 2.0, tr.y + (tr.h - t.height() as f64 * s) / 2.0);
-            ui.cr.scale(s, s);
-            let _ = ui.cr.set_source_surface(t, 0.0, 0.0);
-            ui.cr.source().set_filter(cairo::Filter::Good);
-            let _ = ui.cr.paint();
-            ui.cr.restore().ok();
-        }
+        Some(t) => draw_cover(ui.cr, t, tr, 6.0),
         None => ui.rect(tr, 6.0, p.surface1),
     }
     if ui.button("lockpic-choose", choose, "Choose…", false) {
@@ -1578,6 +1571,7 @@ fn profile_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
             let _ = std::fs::remove_file(home.join(".face.icon"));
         }
         app.avatar = None;
+        dusk_core::config::sync_greeter(&app.cfg);
         app.status = ("Profile picture removed".into(), false);
     }
 }
@@ -2231,11 +2225,19 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         files.retain(|f| f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif"].contains(&e.to_lowercase().as_str())));
     }
     let list = R::new(pr.x + 10.0, pr.y + 60.0, pr.w - 20.0, pr.h - 70.0);
-    let rows = (list.h / 30.0) as usize;
+    // a grid of thumbnails; the scroll is counted in rows
+    let cols = ((list.w / 175.0) as usize).max(2);
+    let tile_w = list.w / cols as f64;
+    let img_h = ((tile_w - 16.0) * if avatar { 1.0 } else { 9.0 / 16.0 }).round();
+    let tile_h = img_h + 40.0;
+    let rows = ((list.h / tile_h) as usize).max(1);
+    let total_rows = files.len().div_ceil(cols);
+    let max_scroll = total_rows.saturating_sub(rows);
     if ui.inp.wheel != 0 {
-        app.browser_scroll = (app.browser_scroll as i32 + ui.inp.wheel * 3).clamp(0, files.len().saturating_sub(rows) as i32) as usize;
+        app.browser_scroll = (app.browser_scroll as i32 + ui.inp.wheel).clamp(0, max_scroll as i32) as usize;
         ui.inp.wheel = 0;
     }
+    app.browser_scroll = app.browser_scroll.min(max_scroll);
     if app.browser_loading {
         let tx = pr.x + pr.w - 110.0;
         ui.spinner(tx - 14.0, pr.y + 26.0, 6.0);
@@ -2246,35 +2248,98 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     } else if files.is_empty() {
         ui.text(&ui.f.body, "No pictures or videos found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
     }
-    // j / k past the edge scroll the list
+    // j / k past the edge scroll the grid
     let file_id = |f: &PathBuf| ui::id(&format!("file/{}", f.display()));
     if ui.st.reveal {
         if let Some(i) = ui.st.kbd.and_then(|k| files.iter().position(|f| file_id(f) == k)) {
-            if i < app.browser_scroll {
-                app.browser_scroll = i;
-            } else if i >= app.browser_scroll + rows {
-                app.browser_scroll = i + 1 - rows.max(1);
+            let row = i / cols;
+            if row < app.browser_scroll {
+                app.browser_scroll = row;
+            } else if row >= app.browser_scroll + rows {
+                app.browser_scroll = row + 1 - rows;
             }
         }
     }
-    for f in files.iter().take(app.browser_scroll) {
+    let first = app.browser_scroll * cols;
+    let shown_n = rows * cols;
+    for f in files.iter().take(first) {
         ui.virtual_focus(file_id(f));
     }
+    // the thumbnails on screen (and the next row) that aren't made yet
+    let want: Vec<PathBuf> = files.iter().skip(first).take(shown_n + cols).filter(|f| !app.thumbs.contains_key(*f)).cloned().collect();
+    if !want.is_empty() {
+        for f in &want {
+            app.thumbs.insert(f.clone(), Thumb::Loading);
+        }
+        for batch in want.chunks(8) {
+            let batch = batch.to_vec();
+            let base = p.base;
+            app.queue.push(move || {
+                // decoded side by side (cached in ~/.cache/dusk/thumbs, so the next time is instant)
+                let made: Vec<_> = std::thread::scope(|sc| {
+                    let jobs: Vec<_> = batch.iter().map(|f| sc.spawn(move || if wallconv::is_video(f) { None } else { wallthumb::load(f).thumb })).collect();
+                    batch.iter().cloned().zip(jobs.into_iter().map(|j| j.join().ok().flatten())).collect()
+                });
+                Box::new(move |app: &mut App| {
+                    for (f, px) in made {
+                        let s = px.as_ref().and_then(|px| wallthumb::surface(px, base));
+                        app.thumbs.insert(f, s.map_or(Thumb::None, Thumb::Ready));
+                    }
+                })
+            });
+        }
+    }
+    // what's chosen now, outlined
+    let current = if avatar {
+        None
+    } else if lock {
+        app.cfg.lock.wallpaper.as_ref().map(|w| dusk_core::config::expand_home(w))
+    } else {
+        Some(expand(app.wall_text.trim()))
+    };
     let home = dusk_core::config::home();
-    for (i, f) in files.iter().enumerate().skip(app.browser_scroll).take(rows) {
-        let r = R::new(list.x, list.y + (i - app.browser_scroll) as f64 * 30.0, list.w, 28.0);
+    for (i, f) in files.iter().enumerate().skip(first).take(shown_n) {
+        let (c, rw) = ((i - first) % cols, (i - first) / cols);
+        let r = R::new(list.x + c as f64 * tile_w, list.y + rw as f64 * tile_h, tile_w, tile_h - 4.0);
         ui.row_r = Some(r);
         let (hov, clicked) = ui.press(&format!("file/{}", f.display()), r);
-        if hov {
-            ui.rect(r, 6.0, p.surface0);
+        let focused = ui.st.kbd == Some(file_id(f));
+        if hov || focused {
+            ui.rect(r, 10.0, p.surface0);
         }
-        let is_gif = f.extension().map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false);
-        ui.text(&ui.f.body, if is_gif { "\u{f0d78}" } else { "\u{f02e9}" }, r.x + 10.0, r.y + 14.0, if is_gif { p.accent } else { p.blue });
+        let ir = R::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, img_h);
+        let ext = f.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).unwrap_or_default();
+        let is_gif = ext == "gif";
+        let is_video = wallconv::is_video(f);
+        match app.thumbs.get(f) {
+            Some(Thumb::Ready(t)) => draw_cover(ui.cr, t, ir, 8.0),
+            Some(Thumb::Loading) => {
+                ui.rect(ir, 8.0, p.surface1);
+                ui.spinner(ir.x + ir.w / 2.0, ir.y + ir.h / 2.0, 6.0);
+            }
+            _ => {
+                ui.rect(ir, 8.0, p.surface1);
+                let g = if is_video { "\u{f0567}" } else { "\u{f02e9}" };
+                ui.f.bold.draw_centered(ui.cr, g, ir.x + ir.w / 2.0, ir.y + ir.h / 2.0, p.overlay1);
+            }
+        }
+        if current.as_ref() == Some(f) {
+            dusk_core::x::set(ui.cr, p.accent);
+            ui.cr.set_line_width(2.5);
+            dusk_core::x::rounded(ui.cr, ir.x - 1.0, ir.y - 1.0, ir.w + 2.0, ir.h + 2.0, 9.0);
+            let _ = ui.cr.stroke();
+        }
+        // a tag for moving pictures
+        if is_gif || is_video {
+            let tag = if is_gif { "GIF" } else { "VIDEO" };
+            let (tw, _) = ui.f.small.measure(ui.cr, tag);
+            let tr = R::new(ir.x + ir.w - tw - 18.0, ir.y + 6.0, tw + 12.0, 18.0);
+            ui.rect(tr, 5.0, p.crust);
+            ui.text(&ui.f.small, tag, tr.x + 6.0, tr.y + 9.0, p.accent);
+        }
+        let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        ui.f.small.draw_clipped(ui.cr, &name, ir.x + 2.0, ir.y + ir.h + 15.0, ir.w - 4.0, if hov || focused { p.text } else { p.subtext0 });
         let shown = f.strip_prefix(&home).map(|s| format!("~/{}", s.display())).unwrap_or_else(|_| f.display().to_string());
-        ui.f.body.draw_clipped(ui.cr, &shown, r.x + 34.0, r.y + 14.0, r.w - 120.0, p.text);
-        if is_gif {
-            ui.text_right(&ui.f.small, "animated", r.x + r.w - 10.0, r.y + 14.0, p.overlay1);
-        }
         if clicked && avatar {
             app.browser = None;
             ui.st.kbd = None;
@@ -2284,6 +2349,8 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
                 let r = save_avatar(&src);
                 Box::new(move |app: &mut App| {
                     app.avatar = None;
+                    // the login screen gets it too (when its folder is there)
+                    dusk_core::config::sync_greeter(&app.cfg);
                     app.status = match r {
                         Ok(()) => ("Profile picture set: ~/.face".into(), false),
                         Err(e) => (e, true),
@@ -2308,9 +2375,38 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
             return;
         }
     }
-    for f in files.iter().skip(app.browser_scroll + rows) {
+    for f in files.iter().skip(first + shown_n) {
         ui.virtual_focus(file_id(f));
     }
+    // where you are in a long list
+    if total_rows > rows {
+        let track = R::new(pr.x + pr.w - 8.0, list.y, 3.0, list.h);
+        let h = (track.h * rows as f64 / total_rows as f64).max(24.0);
+        let y = track.y + (track.h - h) * app.browser_scroll as f64 / max_scroll.max(1) as f64;
+        ui.rect(R::new(track.x, y, track.w, h), 1.5, p.surface2);
+    }
+}
+
+/// A picture filling `r` (cropped to fit, never stretched), with rounded corners.
+fn draw_cover(cr: &cairo::Context, t: &cairo::ImageSurface, r: R, rad: f64) {
+    cr.save().ok();
+    dusk_core::x::rounded(cr, r.x, r.y, r.w, r.h, rad);
+    cr.clip();
+    let s = (r.w / t.width() as f64).max(r.h / t.height() as f64);
+    cr.translate(r.x + (r.w - t.width() as f64 * s) / 2.0, r.y + (r.h - t.height() as f64 * s) / 2.0);
+    cr.scale(s, s);
+    let _ = cr.set_source_surface(t, 0.0, 0.0);
+    cr.source().set_filter(cairo::Filter::Good);
+    let _ = cr.paint();
+    cr.restore().ok();
+}
+
+/// A thumbnail in the picture chooser.
+enum Thumb {
+    Loading,
+    Ready(cairo::ImageSurface),
+    /// a video, or a picture that wouldn't open
+    None,
 }
 
 fn installed_nerd_fonts() -> Vec<String> {

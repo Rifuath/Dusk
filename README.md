@@ -82,7 +82,7 @@ reloads in place.
   back). The clock format is picked from a list that shows each one as it reads now, or
   written by hand under Custom… with the codes explained.
 - **Top bar** also has position, height and clock format.
-- **Wallpaper:** pick a GIF/PNG/JPG (or drop one on the window), fill or fit, frame-rate cap, pause
+- **Wallpaper:** pick a GIF/PNG/JPG from a grid of thumbnails (or drop one on the window), fill or fit, frame-rate cap, pause
   rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
   **Accent from wallpaper** is a switch next to the picture: it takes the accent from the
   wallpaper (its most common vivid colour, made light enough to read; the dot shows it) and
@@ -267,10 +267,15 @@ already cover every monitor.
   unlocks it but `wrong`.
 - **dusk-greet, graphical** (the default; Settings → Lock screen → Login screen): the lock
   screen's look on a small display of its own, started by greetd as the unprivileged `greeter`
-  user (it can't read your home, so System → Update login screen copies your settings,
-  wallpaper and picture to `/etc/dusk`). Type and press Enter; ← → picks another person when
-  there are several, Tab the session (shown when there's a choice), Esc clears; Sleep,
-  Restart and Shut Down at the bottom (click, or F11 / F12, twice). It goes away when you log
+  user. It can't read your home, so System → Update login screen (once, it asks for your
+  password) makes `/var/lib/dusk/greeter`, a folder of yours it can read; from then on every
+  Apply copies your settings (blur included), lock picture and profile picture there, no
+  password needed. Type and press Enter; ← → (or the arrows beside the name) picks another
+  person when more than one can log in, Tab the session (shown when there's a choice), Esc
+  clears the password. Esc on an empty field moves with the keys instead: `j` down to Sleep /
+  Restart / Shut Down, `h` `l` along them (or to another person up at the name), Enter to
+  press (twice: the first asks), `k` back up, `i` or Esc to type again. The buttons can also
+  be clicked, or F11 / F12 pressed twice. It goes away when you log
   in and your session starts its own display. If that display can't start or the screen
   stops, the text login below shows instead (what happened is in
   `/var/cache/dusk-greet/display.log`). `dusk-greet --x --preview` shows it on your desktop.
@@ -632,7 +637,8 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   in about 50 ms.
 - **The lock screen draws only when something changes**, and its clock wakes once a minute.
   Now playing comes from one `playerctl --follow` process (no polling) that stops on unlock.
-- **The login screen is text-mode.** No X server or GPU is started just to log in.
+- **The login screen's display is its own**, started only while it's showing and gone once you
+  log in (Settings → Lock screen → Login screen → Text starts none at all).
 - **Laptops:** TLP, plus NVIDIA RTD3 so the dGPU is fully off unless you `prime-run` something.
 
 ### Turning the NVIDIA card off
