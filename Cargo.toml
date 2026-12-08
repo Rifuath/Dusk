@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/bar", "crates/pick", "crates/wall", "crates/greet", "crates/setup", "crates/lock", "crates/notify", "crates/osd", "crates/clip", "crates/send", "crates/auth", "crates/tray", "crates/pkg"]
 
 [workspace.package]
-version = "0.37.0"
+version = "0.37.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Rifuath/Dusk"
