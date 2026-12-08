@@ -560,22 +560,32 @@ fn spawn_updates(tx: Sender<Msg>) {
         std::thread::sleep(Duration::from_secs(90));
         let mut stamp = updates::db_stamp();
         let mut last = std::time::Instant::now() - Duration::from_secs(4 * 3600);
+        // a stat every 5 s: an upgrade (here or in a terminal) clears the count as soon as
+        // pacman is done; the full check (network) is every 3 h, and again after a change
+        let mut recheck = false;
         loop {
-            let changed = updates::db_stamp() != stamp;
-            if changed || last.elapsed() >= Duration::from_secs(3 * 3600) {
-                if changed {
-                    // let the upgrade finish
-                    std::thread::sleep(Duration::from_secs(20));
-                }
+            if updates::db_stamp() != stamp && !updates::pacman_busy() {
                 stamp = updates::db_stamp();
+                if let Some(mut r) = updates::load() {
+                    updates::prune(&mut r, &updates::installed());
+                    updates::save(&r);
+                    if !send(&tx, &r) {
+                        return;
+                    }
+                }
+                recheck = true;
+            }
+            if (recheck && !updates::pacman_busy()) || last.elapsed() >= Duration::from_secs(3 * 3600) {
+                recheck = false;
                 let r = updates::check();
                 updates::save(&r);
+                stamp = updates::db_stamp();
                 last = std::time::Instant::now();
                 if !send(&tx, &r) {
                     return;
                 }
             }
-            std::thread::sleep(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_secs(5));
         }
     });
 }
@@ -605,15 +615,24 @@ fn spawn_pkg(tx: Sender<Msg>) {
     });
 }
 
-/// Other bars: read the main bar's findings once a minute (a file read).
+/// Other bars: follow the main bar's findings (its file).
 fn spawn_updates_follow(tx: Sender<Msg>) {
-    std::thread::spawn(move || loop {
-        if let Some(r) = dusk_core::updates::load() {
-            if tx.send(Msg::Updates(r.pkgs.len(), !r.news.is_empty())).is_err() {
-                return;
+    std::thread::spawn(move || {
+        let file = dusk_core::sys::cache_dir().join("updates");
+        let mut seen = None;
+        loop {
+            // a stat every 5 s; read it when it changed
+            let m = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+            if m != seen {
+                seen = m;
+                if let Some(r) = dusk_core::updates::load() {
+                    if tx.send(Msg::Updates(r.pkgs.len(), !r.news.is_empty())).is_err() {
+                        return;
+                    }
+                }
             }
+            std::thread::sleep(Duration::from_secs(5));
         }
-        std::thread::sleep(Duration::from_secs(60));
     });
 }
 

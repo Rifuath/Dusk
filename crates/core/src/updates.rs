@@ -180,6 +180,26 @@ pub fn load() -> Option<Report> {
     Some(r)
 }
 
+/// Installed packages and their versions (`pacman -Q`; local, instant).
+pub fn installed() -> std::collections::HashMap<String, String> {
+    let out = Command::new("pacman").arg("-Q").stderr(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    out.lines().filter_map(|l| l.split_once(' ')).map(|(n, v)| (n.to_string(), v.to_string())).collect()
+}
+
+/// After an upgrade: drop what's no longer waiting (now at another version, or gone), and the
+/// news that came before it. No network, so the bar clears as soon as pacman is done.
+pub fn prune(r: &mut Report, installed: &std::collections::HashMap<String, String>) {
+    r.pkgs.retain(|p| installed.get(&p.name).is_some_and(|v| *v == p.old));
+    if let Some(t) = last_upgrade() {
+        r.news.retain(|n| n.when > t);
+    }
+}
+
+/// pacman is running (its database is locked).
+pub fn pacman_busy() -> bool {
+    std::path::Path::new("/var/lib/pacman/db.lck").exists()
+}
+
 /// The installed-packages database changed (something was installed, removed or upgraded).
 pub fn db_stamp() -> Option<std::time::SystemTime> {
     std::fs::metadata("/var/lib/pacman/local").and_then(|m| m.modified()).ok()
@@ -209,5 +229,13 @@ mod tests {
         assert_eq!(n[0].date, "2026-12-02");
         assert!(n[0].when > n[1].when);
         assert!(upgrade_script().contains("Syu"));
+    }
+
+    #[test]
+    fn prune_drops_what_was_upgraded() {
+        let mut r = Report { pkgs: parse("linux 6.1-1 -> 6.2-1\nfirefox 140-1 -> 141-1\ngone 1-1 -> 2-1\n", false), ..Default::default() };
+        let inst = [("linux", "6.2-1"), ("firefox", "140-1")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        prune(&mut r, &inst);
+        assert_eq!(r.pkgs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["firefox"]);
     }
 }
