@@ -682,6 +682,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.37.0 | Graphical login screen: the lock screen's look (your wallpaper, picture and name, the accent password field, Sleep / Restart / Shut Down) on its own small display, with the text login as a fallback; Settings → Lock screen → Login screen (Graphical / Text, preview); Update login screen copies your wallpaper and picture |
 | 0.36.3 | Headphones stay switched: the sound no longer bounces back to the speaker when earbuds connect during a call (it follows only toward headphones and moves again when Meet puts it back); picking an output in the audio menu moves everything there; the earbuds' battery shows on the bar only at 15 % or below |
 | 0.36.2 | Lock screen: a wrong password shows in a small tag under the field (with the number of tries) instead of filling the field |
 | 0.36.1 | Bluetooth headphones: the sound switches to them when they connect even if the system doesn't make them the default; a notification on connect and disconnect (with the battery), and the bar updates at once |
