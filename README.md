@@ -673,6 +673,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.34.0 | System monitor (`mod+m`, or click CPU or memory on the bar): CPU, memory, GPU and network as graphs of the last minute, each with the three apps using most of it; `x` twice asks an app to quit, `b` opens btop |
 | 0.33.1 | The colourful bar style is now the calm bar with colour: the same status and system pills, plain buttons and clock, each icon in its own colour (Wi-Fi peach, Bluetooth green, volume sky, CPU pink…) |
 | 0.33.0 | Storage (`mod+Shift+d`, or click the disk on the bar): **Clean** (Rust build folders, old package downloads, AUR leftovers, thumbnails, temp files, crash reports, app caches, logs, unused packages, Trash; sizes shown, one password for all), **Space** (folder sizes, biggest first, like ncdu), **Big files** (50 MB and up); delete with `x` twice, settings and keys protected |
 | 0.32.3 | The bar shows the charger going in or out at once (it was up to 20 s), with a “Charging” notification on plug-in; brightness on the bar updates instantly; a charge limit (“Not charging”) still shows as plugged in |
