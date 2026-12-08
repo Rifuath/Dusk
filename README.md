@@ -582,8 +582,14 @@ After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
   the clock panel, cached for 30 minutes.
 - **No busy loops.** The clock wakes once a minute. Workspaces come from i3 events and
   volume from PipeWire events. CPU/RAM are read every 5 s, Wi-Fi/battery every 20 s.
-  When idle, `dusk-bar` uses about 15 MB of RAM and almost no CPU (it measured 0 CPU ticks
-  over 20 s in testing).
+  When idle, `dusk-bar` uses about 15 MB of RAM and about 65 ms of CPU a minute (0.1 %),
+  starting no programs: Wi-Fi, wired and Bluetooth come from NetworkManager and BlueZ over
+  D-Bus (a check costs ~3 ms, where `nmcli` and `bluetoothctl` cost ~110 ms). Updates: a
+  5 s look at pacman's database (2.7 µs) clears the count as soon as an update is done; the
+  network check (~1 s of CPU) runs every 3 h and once pacman has been quiet for 2 min.
+- **No idle threads waking.** Dusk opens its D-Bus sockets itself: when zbus does it, a
+  thread from its pool stays behind waking twice a second (bar, notifications, password
+  agent).
 - **Pickers are short-lived processes.** They exit when you close them, so they cost nothing.
   The clipboard recorder sleeps until X reports a new copy, and night light / battery checks ride
   on the bar's once-a-minute wake-up.
@@ -650,6 +656,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.32.2 | Power: the bar uses about 76 % less CPU (Wi-Fi and Bluetooth over D-Bus instead of starting `nmcli` / `bluetoothctl` every 20 s), and the bar, notifications and password agent no longer wake twice a second for nothing; the updates check runs once after a series of installs instead of after each |
 | 0.32.1 | Fix: the updates count on the bar clears a few seconds after an update finishes (it was up to two minutes), however you update |
 | 0.32.0 | Settings → Terminal: kitty background opacity; zsh with Dusk's prompt (folder and git as plain coloured text, no filled blocks, no clock; two lines or one), fzf (Ctrl+R, Ctrl+T, Alt+C, Ctrl+Shift+F scrollback), suggestions, colours while typing, vim keys, live preview, install missing packages from the page. Dropdown terminal down the left side, full height, a third wide (or right / top, sized). Louder slider click at low volume |
 | 0.31.3 | Fix: closing the last window on a workspace with `mod+q` moves the keyboard away first, so an app that hides to the tray (e.g. a download manager) no longer reacts to keys afterwards (a lone Alt opened its menu) |

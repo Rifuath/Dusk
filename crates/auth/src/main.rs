@@ -179,7 +179,12 @@ impl Agent {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     dusk_core::sys::replace_previous_instance("dusk-auth");
-    let conn = zbus::blocking::connection::Builder::system()?.serve_at(PATH, Agent::default())?.build()?;
+    let conn = match dusk_core::sys::bus_socket(true) {
+        // our own socket: see dusk_core::sys::bus_socket
+        Ok(s) => zbus::blocking::connection::Builder::async_io_unix_stream(s),
+        Err(_) => zbus::blocking::connection::Builder::system()?,
+    }
+    .serve_at(PATH, Agent::default())?.build()?;
 
     // register for this login session (or, without one, for our process)
     let mut subject: HashMap<&str, Value> = HashMap::new();

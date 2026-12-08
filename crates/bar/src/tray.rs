@@ -118,7 +118,11 @@ pub fn spawn(tx: Sender<Msg>) {
 fn run(tx: Sender<Msg>) -> zbus::Result<()> {
     let (ev_tx, ev) = channel::<Ev>();
     let items: Arc<Mutex<Vec<Reg>>> = Arc::default();
-    let conn = Connection::session()?;
+    // our own socket: see sys::bus_socket
+    let conn = match dusk_core::sys::bus_socket(false) {
+        Ok(s) => zbus::blocking::connection::Builder::async_io_unix_stream(s).build()?,
+        Err(_) => Connection::session()?,
+    };
     conn.object_server().at("/StatusNotifierWatcher", Watcher { items: items.clone(), ev: ev_tx.clone() })?;
     // another tray host (a second bar) may already be the watcher: then there's nothing to do
     conn.request_name(WATCHER)?;

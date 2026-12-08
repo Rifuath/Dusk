@@ -257,7 +257,7 @@ fn run() -> Res<()> {
     let mut conn = None;
     for _ in 0..30 {
         let server = Server { tx: tx.clone(), next: next.clone(), default_timeout, history, sid };
-        match zbus::blocking::connection::Builder::session()?.name(IFACE)?.serve_at(PATH, server)?.build() {
+        match session_builder()?.name(IFACE)?.serve_at(PATH, server)?.build() {
             Ok(c) => {
                 conn = Some(c);
                 break;
@@ -854,5 +854,13 @@ mod tests {
     fn markup() {
         assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
         assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
+    }
+}
+
+/// The session bus on our own socket (see dusk_core::sys::bus_socket: no thread left waking).
+fn session_builder<'a>() -> zbus::Result<zbus::blocking::connection::Builder<'a>> {
+    match dusk_core::sys::bus_socket(false) {
+        Ok(s) => Ok(zbus::blocking::connection::Builder::async_io_unix_stream(s)),
+        Err(_) => zbus::blocking::connection::Builder::session(),
     }
 }

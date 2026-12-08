@@ -19,6 +19,7 @@
 
 mod drives;
 mod icons;
+mod sysbus;
 mod tray;
 
 use chrono::Local;
@@ -561,22 +562,28 @@ fn spawn_updates(tx: Sender<Msg>) {
         let mut stamp = updates::db_stamp();
         let mut last = std::time::Instant::now() - Duration::from_secs(4 * 3600);
         // a stat every 5 s: an upgrade (here or in a terminal) clears the count as soon as
-        // pacman is done; the full check (network) is every 3 h, and again after a change
-        let mut recheck = false;
+        // pacman is done (local, ~15 ms). The full check (network, ~1 s of CPU) is every 3 h,
+        // and once pacman has been quiet for 2 min after a change: a yay build or a queue of
+        // installs runs pacman several times, and that's one check, not one each.
+        let mut recheck: Option<std::time::Instant> = None;
         loop {
             if updates::db_stamp() != stamp && !updates::pacman_busy() {
                 stamp = updates::db_stamp();
                 if let Some(mut r) = updates::load() {
+                    let before = r.pkgs.len() + r.news.len();
                     updates::prune(&mut r, &updates::installed());
-                    updates::save(&r);
-                    if !send(&tx, &r) {
-                        return;
+                    if r.pkgs.len() + r.news.len() != before {
+                        updates::save(&r);
+                        if !send(&tx, &r) {
+                            return;
+                        }
                     }
                 }
-                recheck = true;
+                recheck = Some(std::time::Instant::now() + Duration::from_secs(120));
             }
-            if (recheck && !updates::pacman_busy()) || last.elapsed() >= Duration::from_secs(3 * 3600) {
-                recheck = false;
+            let due = recheck.is_some_and(|t| std::time::Instant::now() >= t) && !updates::pacman_busy();
+            if due || last.elapsed() >= Duration::from_secs(3 * 3600) {
+                recheck = None;
                 let r = updates::check();
                 updates::save(&r);
                 stamp = updates::db_stamp();
@@ -593,6 +600,7 @@ fn spawn_updates(tx: Sender<Msg>) {
 /// A package job (dusk-pkg) in the background: a short line for the bar, every second while
 /// one runs, every 3 s otherwise (a file check).
 fn spawn_pkg(tx: Sender<Msg>) {
+    let mut last: Option<Option<(String, bool)>> = None;
     std::thread::spawn(move || loop {
         let j = dusk_pkg::current();
         let show = j.as_ref().map(|j| {
@@ -608,8 +616,12 @@ fn spawn_pkg(tx: Sender<Msg>) {
             (text, j.question.is_some())
         });
         let busy = show.is_some();
-        if tx.send(Msg::Pkg(show)).is_err() {
-            return;
+        // only when it changed: an unchanged "nothing running" needn't wake the bar
+        if last.as_ref() != Some(&show) {
+            last = Some(show.clone());
+            if tx.send(Msg::Pkg(show)).is_err() {
+                return;
+            }
         }
         std::thread::sleep(Duration::from_secs(if busy { 1 } else { 3 }));
     });
@@ -711,10 +723,16 @@ fn spawn_sys(tx: Sender<Msg>, every: u64) {
 fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64) {
     std::thread::spawn(move || {
         let has_nm = !sys::output("sh", &["-c", "command -v nmcli"]).is_empty();
+        // NetworkManager and BlueZ over D-Bus (see sysbus); the tools if that doesn't answer
+        let bus = sysbus::SysBus::connect();
         let mut fast_left = 0u32;
         loop {
-            let wifi = if has_nm { Some(sys::wifi_status()) } else { None };
-            if tx.send(Msg::Slow(wifi, sys::battery(), sys::bluetooth(), sys::brightness())).is_err() {
+            let wifi = if has_nm { bus.as_ref().and_then(|b| b.wifi()).or_else(|| Some(sys::wifi_status())) } else { None };
+            let bt = match &bus {
+                Some(b) => b.bluetooth(),
+                None => sys::bluetooth(),
+            };
+            if tx.send(Msg::Slow(wifi, sys::battery(), bt, sys::brightness())).is_err() {
                 break;
             }
             // After a picker opens / brightness scroll, re-check quickly a few times.

@@ -5,6 +5,63 @@ use std::process::{Command, Stdio};
 
 /// Run a shell command fully detached (the intermediate `sh` exits immediately,
 /// so no zombies are left behind).
+/// The D-Bus session (or system) bus socket, opened here for zbus
+/// (`Builder::async_io_unix_stream`). When zbus opens it itself it does so on a thread of the
+/// `blocking` pool, and that thread then stays for good, waking twice a second (blocking 1.7):
+/// in the bar, notifications and the password agent, all day.
+pub fn bus_socket(system: bool) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::unix::net::UnixStream;
+    let var = if system { "DBUS_SYSTEM_BUS_ADDRESS" } else { "DBUS_SESSION_BUS_ADDRESS" };
+    let fallback = if system {
+        "unix:path=/run/dbus/system_bus_socket".to_string()
+    } else {
+        format!("unix:path={}/bus", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() })))
+    };
+    let addr = std::env::var(var).ok().filter(|a| !a.is_empty()).unwrap_or(fallback);
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("no unix socket in {addr}"));
+    for a in addr.split(';') {
+        let Some(kv) = a.strip_prefix("unix:") else { continue };
+        for (k, v) in kv.split(',').filter_map(|p| p.split_once('=')) {
+            let v = unescape_bus(v);
+            let r = match k {
+                "path" => UnixStream::connect(&v),
+                "abstract" => {
+                    use std::os::linux::net::SocketAddrExt;
+                    std::os::unix::net::SocketAddr::from_abstract_name(v.as_bytes()).and_then(|sa| UnixStream::connect_addr(&sa))
+                }
+                _ => continue,
+            };
+            match r {
+                Ok(s) => {
+                    s.set_nonblocking(true)?;
+                    return Ok(s);
+                }
+                Err(e) => last = e,
+            }
+        }
+    }
+    Err(last)
+}
+
+/// D-Bus addresses escape bytes as %xx.
+fn unescape_bus(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(x) = u8::from_str_radix(&v[i + 1..i + 3], 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn spawn(cmd: &str) {
     let _ = Command::new("sh")
         .arg("-c")
@@ -306,6 +363,11 @@ pub fn poke_bar() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bus_addresses() {
+        assert_eq!(unescape_bus("/run/user/1000/my%20bus"), "/run/user/1000/my bus");
+        assert_eq!(unescape_bus("/a%2"), "/a%2");
+    }
     #[test]
     fn nmcli_escapes() {
         assert_eq!(nmcli_fields(r"yes:My\:Net:70"), vec!["yes", "My:Net", "70"]);
