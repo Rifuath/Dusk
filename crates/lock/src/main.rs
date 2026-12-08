@@ -592,8 +592,7 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
             end -= w + 8.0;
         }
         if !typing {
-            let hint = if wrong { "Wrong password — try again" } else { "Enter Password" };
-            ui.hint.draw_centered(&cr, hint, cx + dx, fy, if wrong { p.red.mix(ui.fg, 0.35) } else { ui.dim });
+            ui.hint.draw_centered(&cr, "Enter Password", cx + dx, fy, ui.dim);
         } else {
             let (tx, gap) = (px + 18.0, 12.0);
             let n = ui.pass.chars().count();
@@ -604,15 +603,30 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
                 cr.fill()?;
             }
         }
-        // under it: caps lock (when the field isn't showing it), tries, checking
-        let msg = match ui.status {
-            Status::Checking => Some("Checking…".to_string()),
-            Status::Wrong(n) if n > 1 && !typing => Some(format!("{n} wrong tries")),
-            _ if ui.caps => Some("Caps Lock is on".to_string()),
+        // under it, in a small dark tag: what went wrong, caps lock, checking
+        let tag = match ui.status {
+            Status::Checking => Some(("Checking…".to_string(), ui.dim)),
+            Status::Wrong(1) if !typing => Some(("Wrong password".to_string(), p.red)),
+            Status::Wrong(n) if !typing => Some((format!("Wrong password · {n} tries"), p.red)),
+            _ if ui.caps => Some(("Caps Lock is on".to_string(), p.peach)),
             _ => None,
         };
-        if let Some(m) = msg {
-            lifted(&cr, &ui.small, &m, cx, fy + PILL_H / 2.0 + 18.0, if wrong { p.peach.mix(ui.fg, 0.4) } else { ui.dim });
+        if let Some((text, c)) = tag {
+            let (tw, _) = ui.small.measure(&cr, &text);
+            let dot = c != ui.dim;
+            let w = tw + 24.0 + if dot { 12.0 } else { 0.0 };
+            let (tx0, ty) = (cx - w / 2.0, fy + PILL_H / 2.0 + 10.0);
+            rgba(&cr, p.crust, 0.62);
+            x::rounded(&cr, tx0, ty, w, 24.0, 12.0);
+            cr.fill()?;
+            let mut x0 = tx0 + 12.0;
+            if dot {
+                x::set(&cr, c);
+                cr.arc(x0 + 3.0, ty + 12.0, 3.0, 0.0, std::f64::consts::TAU);
+                cr.fill()?;
+                x0 += 12.0;
+            }
+            ui.small.draw(&cr, &text, x0, ty + 12.0, ui.fg);
         }
 
         // ---- now playing, near the bottom
