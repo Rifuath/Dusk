@@ -1,21 +1,23 @@
-//! dusk-lock — a calm lock screen. No ring, no flashing: the wallpaper blurred edge to edge,
-//! the date and a big clock near the top, your picture and name in the middle over a quiet
-//! password pill that shows dots, and what's playing near the bottom.
+//! dusk-lock — the lock screen, laid out like a Mac's: your wallpaper as it is (only a little
+//! darker), your picture and name in the middle with "Enter Password" under it, a small
+//! status line in the top-right corner (keyboard layout, battery, Wi-Fi, date and time), and
+//! what's playing near the bottom. The password field shows up once you type; a wrong
+//! password shakes it.
 //!
 //! Started by xss-lock (idle, suspend, `loginctl lock-session`). Stays in the foreground
 //! until the right password is entered, checked through PAM (`/etc/pam.d/dusk-lock`).
 //!
 //!   dusk-lock            lock now
-//!   dusk-lock --preview  draw the lock screen, any password unlocks (for testing the look)
+//!   dusk-lock --preview  draw the lock screen; any password unlocks but "wrong" (to see the shake)
 
 mod pam;
 
 use chrono::{Local, Timelike};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::{glyphs, Config, Palette, Rgb};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
@@ -23,7 +25,9 @@ use x11rb::protocol::Event;
 const CARD_H: f64 = 84.0;
 
 const G_ENTER: &str = "\u{f0054}";
-const G_LOCK: &str = "\u{f033e}";
+const G_CAPS: &str = "\u{f0632}";
+/// How long a wrong password shakes the field.
+const SHAKE: Duration = Duration::from_millis(480);
 const G_MUSIC: &str = "\u{f075a}";
 const G_SPOTIFY: &str = "\u{f04c7}";
 const G_PLAY: &str = "\u{f040a}";
@@ -61,14 +65,24 @@ enum Status {
 
 struct Ui {
     pal: Palette,
-    clock: Font,
-    ampm: Font,
+    /// Text over the wallpaper: white (or the theme's text without a wallpaper)
+    fg: Rgb,
+    dim: Rgb,
+    /// a light glass over the wallpaper, a dark one without
+    glass: Rgb,
     initial: Font,
-    date: Font,
     name: Font,
+    hint: Font,
+    bar: Font,
+    glyph: Font,
     body: Font,
     small: Font,
     icon: Font,
+    /// "US", from the keyboard layout
+    kb: String,
+    shake: Option<Instant>,
+    /// wrong passwords so far
+    tries: u32,
     media: Option<Media>,
     user: String,
     /// The passwd "real name" when set, else the login name.
@@ -98,15 +112,26 @@ fn run() -> Res<()> {
     let (family, _) = cfg.font_parts();
 
     let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| dusk_core::sys::output("id", &["-un"]));
+    // the bar's font for everything (the status line at the bar's own sizes)
+    let bar_size = cfg.font_parts().1;
+    let wall = cfg.lock.show_wallpaper && cfg.wallpaper.path.is_some();
+    let (fg, dim, glass) = if wall { (Rgb(255, 255, 255), Rgb(228, 228, 234), Rgb(255, 255, 255)) } else { (pal.text, pal.subtext0, pal.text) };
+    let kb = dusk_core::sys::output("setxkbmap", &["-query"]).lines().find_map(|l| l.strip_prefix("layout:")).map(|l| l.trim().split(',').next().unwrap_or("").to_uppercase()).unwrap_or_default();
     let mut ui = Ui {
-        clock: Font::new(&format!("{family} Bold 76")),
-        ampm: Font::new(&format!("{family} Bold 18")),
-        initial: Font::new(&format!("{family} Bold 40")),
-        date: Font::new(&format!("{family} 15")),
+        fg,
+        dim,
+        glass,
+        initial: Font::new(&format!("{family} Bold 34")),
         name: Font::new(&format!("{family} Bold 15")),
+        hint: Font::new(&format!("{family} 10")),
+        bar: Font::new(&cfg.font),
+        glyph: Font::new(&format!("{family} {}", bar_size + 2.0)),
         body: Font::new(&format!("{family} 11")),
         small: Font::new(&format!("{family} 9.5")),
-        icon: Font::new(&format!("{family} 15")),
+        icon: Font::new(&format!("{family} 14")),
+        kb,
+        shake: None,
+        tries: 0,
         media: None,
         avatar: load_avatar(),
         display_name: real_name(&user),
@@ -177,12 +202,18 @@ fn run() -> Res<()> {
     loop {
         let now = Local::now();
         let to_minute = Duration::from_millis(((60 - now.second() as u64) * 1000).saturating_sub(now.nanosecond() as u64 / 1_000_000) + 30);
-        let msg = match rx.recv_timeout(to_minute) {
+        // while the field shakes: a frame every 16 ms
+        let shaking = ui.shake.is_some_and(|t| t.elapsed() < SHAKE);
+        if !shaking {
+            ui.shake = None;
+        }
+        let wait = if shaking { Duration::from_millis(16) } else { to_minute };
+        let msg = match rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Err("lost X connection".into()),
         };
-        let mut redraw = msg.is_none(); // minute tick → clock
+        let mut redraw = msg.is_none(); // minute tick (the time) or a shake frame
         match msg {
             Some(Msg::X(Event::Expose(e))) if e.count == 0 => {
                 xc.put_surface(win, gc, &bg, 0, 0)?;
@@ -205,7 +236,7 @@ fn run() -> Res<()> {
                         ui.status = Status::Checking;
                         let (user, pass, svc, tx) = (ui.user.clone(), std::mem::take(&mut ui.pass), service.clone(), tx.clone());
                         std::thread::spawn(move || {
-                            let ok = preview || authenticate(&svc, &user, &pass);
+                            let ok = if preview { pass != "wrong" } else { authenticate(&svc, &user, &pass) };
                             drop(pass);
                             let _ = tx.send(Msg::AuthResult(ok));
                         });
@@ -236,11 +267,9 @@ fn run() -> Res<()> {
             }
             Some(Msg::AuthResult(true)) => break,
             Some(Msg::AuthResult(false)) => {
-                let n = match ui.status {
-                    Status::Wrong(n) => n + 1,
-                    _ => 1,
-                };
-                ui.status = Status::Wrong(n);
+                ui.tries += 1;
+                ui.status = Status::Wrong(ui.tries);
+                ui.shake = Some(Instant::now());
                 redraw = true;
             }
             _ => {}
@@ -366,7 +395,8 @@ fn rgba_to_surface(img: &image::RgbaImage, bg: Rgb) -> Option<cairo::ImageSurfac
     Some(s)
 }
 
-/// Wallpaper (first frame), heavily blurred by down/up-scaling, then dimmed toward `base`.
+/// The wallpaper (first frame), cover-fit on each monitor and a little darker so the white
+/// text reads on any picture: sharp, or blurred when the lock's `blur` is on.
 fn background(cfg: &Config, p: &Palette, sw: u16, sh: u16, mons: &[x::Rect]) -> cairo::ImageSurface {
     let surf = x::new_surface(sw, sh);
     let cr = cairo::Context::new(&surf).expect("cairo");
@@ -386,13 +416,12 @@ fn background(cfg: &Config, p: &Palette, sw: u16, sh: u16, mons: &[x::Rect]) -> 
         })
         .and_then(|p| image::open(p).ok())
         .map(|i| i.to_rgba8());
+    // blurred: 1/16 size, a small gaussian on the tiny copy, then smoothly scaled back up
+    // (cheap and strong, and nothing private in the picture shows through)
+    let img = img.map(|i| if cfg.lock.blur { image::imageops::blur(&image::imageops::resize(&i, (i.width() / 16).max(2), (i.height() / 16).max(2), image::imageops::FilterType::Triangle), 1.6) } else { i });
     if let Some(img) = img {
-        // 1/16 size → bilinear back up = a cheap, strong blur (and nothing private shows through).
-        let small = image::imageops::resize(&img, (img.width() / 16).max(2), (img.height() / 16).max(2), image::imageops::FilterType::Triangle);
-        // a small gaussian on the tiny copy smooths away the blocky look of the upscale
-        let small = image::imageops::blur(&small, 1.6);
-        if let Some(src) = rgba_to_surface(&small, p.base) {
-            let (iw, ih) = (small.width() as f64, small.height() as f64);
+        if let Some(src) = rgba_to_surface(&img, p.base) {
+            let (iw, ih) = (img.width() as f64, img.height() as f64);
             for m in mons {
                 let (mw, mh) = (m.w as f64, m.h as f64);
                 let s = (mw / iw).max(mh / ih);
@@ -402,12 +431,11 @@ fn background(cfg: &Config, p: &Palette, sw: u16, sh: u16, mons: &[x::Rect]) -> 
                 cr.translate(m.x as f64 + (mw - iw * s) / 2.0, m.y as f64 + (mh - ih * s) / 2.0);
                 cr.scale(s, s);
                 let _ = cr.set_source_surface(&src, 0.0, 0.0);
-                cr.source().set_filter(cairo::Filter::Bilinear);
+                cr.source().set_filter(if cfg.lock.blur { cairo::Filter::Bilinear } else { cairo::Filter::Good });
                 let _ = cr.paint();
                 let _ = cr.restore();
             }
-            let (r, g, b) = p.base.f();
-            cr.set_source_rgba(r, g, b, 0.38);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.18);
             let _ = cr.paint();
         }
     }
@@ -420,22 +448,37 @@ fn rgba(cr: &cairo::Context, c: Rgb, a: f64) {
     cr.set_source_rgba(r, g, b, a);
 }
 
-// Layout, relative to the primary monitor. The clock sits in the upper part of the screen,
-// you (avatar, name, password) a little below the middle, the music card near the bottom.
-const AVATAR_R: f64 = 50.0;
-/// Date line to the bottom of the password pill: one group, centred (a little high) on screen.
-const STACK_H: f64 = 66.0 + 44.0 + 64.0 + 2.0 * AVATAR_R + 30.0 + 42.0 + 44.0;
-const PILL_W: f64 = 300.0;
-const CARD_W: f64 = 360.0;
+// Layout, relative to the primary monitor: you in the middle, the status line top-right,
+// the music card near the bottom.
+const PILL_W: f64 = 200.0;
+const PILL_H: f64 = 30.0;
+const CARD_W: f64 = 340.0;
 
-/// The clock in your bar's style: 12-hour ("3:41" + "PM") when your clock format is.
-fn clock_text(fmt: &str) -> (String, Option<String>) {
-    let now = Local::now();
-    if fmt.contains("%I") || fmt.contains("%l") || fmt.contains("%-I") || fmt.contains("%p") || fmt.contains("%r") {
-        (now.format("%-I:%M").to_string(), Some(now.format("%p").to_string()))
-    } else {
-        (now.format("%H:%M").to_string(), None)
+/// The status line's date and time in your bar's style: "Tue Dec 8  9:21 AM" or "… 21:21".
+fn status_time(fmt: &str) -> String {
+    let twelve = fmt.contains("%I") || fmt.contains("%l") || fmt.contains("%-I") || fmt.contains("%p") || fmt.contains("%r");
+    Local::now().format(if twelve { "%a %b %-d   %-I:%M %p" } else { "%a %b %-d   %H:%M" }).to_string()
+}
+
+/// Wi-Fi: None without a Wi-Fi card, Some(None) when not connected, else the signal (0–100).
+fn wifi_signal() -> Option<Option<u8>> {
+    let card = std::fs::read_dir("/sys/class/net").ok()?.flatten().find(|e| e.path().join("wireless").exists())?;
+    let up = std::fs::read_to_string(card.path().join("operstate")).is_ok_and(|s| s.trim() == "up");
+    if !up {
+        return Some(None);
     }
+    // /proc/net/wireless: "wlo1: 0000   39.  -71. …", link quality out of 70
+    let q = std::fs::read_to_string("/proc/net/wireless").ok().and_then(|t| t.lines().nth(2)?.split_whitespace().nth(2)?.trim_end_matches('.').parse::<f64>().ok());
+    Some(Some(q.map(|q| (q / 70.0 * 100.0).clamp(0.0, 100.0) as u8).unwrap_or(100)))
+}
+
+/// How far the field is pushed sideways `t` into a shake: quick swings that settle.
+fn shake_offset(t: Duration) -> f64 {
+    let f = t.as_secs_f64() / SHAKE.as_secs_f64();
+    if f >= 1.0 {
+        return 0.0;
+    }
+    14.0 * (1.0 - f) * (f * std::f64::consts::TAU * 4.0).sin()
 }
 
 /// Paint `img` as a circle of radius r centred at (cx, cy).
@@ -453,6 +496,29 @@ fn circle_image(cr: &cairo::Context, img: &cairo::ImageSurface, cx: f64, cy: f64
     Ok(())
 }
 
+/// The top-right corner, drawn right to left: time, Wi-Fi, battery, keyboard layout.
+fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
+    let y = 16.0;
+    let mut x = mw - 16.0;
+    let mut put = |text: &str, font: &Font, gap: f64| {
+        let (w, _) = font.measure(cr, text);
+        x -= w;
+        font.draw(cr, text, x, y, ui.fg);
+        x -= gap;
+    };
+    put(&status_time(&ui.clock_fmt), &ui.bar, 18.0);
+    if let Some(w) = wifi_signal() {
+        put(w.map(glyphs::wifi).unwrap_or(glyphs::WIFI_OFF), &ui.glyph, 16.0);
+    }
+    if let Some(b) = dusk_core::sys::battery() {
+        put(&format!("{}%", b.percent), &ui.bar, 7.0);
+        put(glyphs::battery(b.percent, b.charging), &ui.glyph, 16.0);
+    }
+    if !ui.kb.is_empty() {
+        put(&ui.kb, &ui.bar, 0.0);
+    }
+}
+
 fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<()> {
     let (mw, mh) = (mon.w as f64, mon.h as f64);
     let surf = x::new_surface(mon.w, mon.h);
@@ -463,103 +529,82 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         let p = &ui.pal;
         let cx = mw / 2.0;
 
-        // ---- date and clock
-        let top = ((mh - STACK_H) / 2.0 - mh * 0.04).max(40.0).round();
-        ui.date.draw_centered(&cr, &Local::now().format("%A, %B %-d").to_string(), cx, top, p.subtext1);
-        let (time, ampm) = clock_text(&ui.clock_fmt);
-        let (tw, _) = ui.clock.measure(&cr, &time);
-        let aw = ampm.as_ref().map(|a| ui.ampm.measure(&cr, a).0 + 10.0).unwrap_or(0.0);
-        let tx = cx - (tw + aw) / 2.0;
-        let ty = top + 66.0;
-        ui.clock.draw(&cr, &time, tx, ty, p.text);
-        if let Some(a) = &ampm {
-            ui.ampm.draw(&cr, a, tx + tw + 10.0, ty + 18.0, p.subtext0);
-        }
+        draw_status(&cr, ui, mw);
 
-        // ---- you: avatar, name, password
-        let ay = ty + 44.0 + 64.0 + AVATAR_R;
-        // soft halo, then the picture (or your initial) in a ring
-        rgba(&cr, p.crust, 0.35);
-        cr.arc(cx, ay + 3.0, AVATAR_R + 6.0, 0.0, std::f64::consts::TAU);
+        // ---- you, in the middle: picture, name, then the hint or the password field
+        let r = (mh * 0.052).clamp(40.0, 64.0).round();
+        let ay = (mh * 0.47).round();
+        rgba(&cr, Rgb(0, 0, 0), 0.18);
+        cr.arc(cx, ay + 2.0, r + 3.0, 0.0, std::f64::consts::TAU);
         cr.fill()?;
         match &ui.avatar {
-            Some(a) => circle_image(&cr, a, cx, ay, AVATAR_R)?,
+            Some(a) => circle_image(&cr, a, cx, ay, r)?,
             None => {
-                x::set(&cr, p.accent.mix(p.base, 0.25));
-                cr.arc(cx, ay, AVATAR_R, 0.0, std::f64::consts::TAU);
+                rgba(&cr, ui.glass, 0.28);
+                cr.arc(cx, ay, r, 0.0, std::f64::consts::TAU);
                 cr.fill()?;
-                let initial: String = ui.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                ui.initial.draw_centered(&cr, &initial, cx, ay, p.crust);
+                let initial: String = ui.display_name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                ui.initial.draw_centered(&cr, &initial, cx, ay, ui.fg);
             }
         }
-        rgba(&cr, p.text, 0.22);
-        cr.set_line_width(2.0);
-        cr.arc(cx, ay, AVATAR_R + 1.0, 0.0, std::f64::consts::TAU);
-        cr.stroke()?;
-        let ny = ay + AVATAR_R + 30.0;
-        ui.name.draw_centered(&cr, &ui.display_name, cx, ny, p.text);
+        let ny = ay + r + 22.0;
+        ui.name.draw_centered(&cr, &ui.display_name, cx, ny, ui.fg);
 
-        // the password pill: lock icon, dots or a hint, and a round ⏎ button
-        let (px, py, ph) = (cx - PILL_W / 2.0, ny + 42.0, 44.0);
-        let edge = match ui.status {
-            Status::Wrong(_) => Some(p.red),
-            Status::Checking => Some(p.yellow),
-            Status::Idle if !ui.pass.is_empty() => Some(p.accent),
-            Status::Idle => None,
-        };
-        rgba(&cr, p.base, 0.55);
-        x::rounded(&cr, px, py, PILL_W, ph, ph / 2.0);
-        cr.fill()?;
-        match edge {
-            Some(c) => rgba(&cr, c, 0.85),
-            None => rgba(&cr, p.text, 0.12),
-        }
-        cr.set_line_width(if edge.is_some() { 1.5 } else { 1.0 });
-        x::rounded(&cr, px + 0.5, py + 0.5, PILL_W - 1.0, ph - 1.0, ph / 2.0);
-        cr.stroke()?;
-        let pcy = py + ph / 2.0;
-        ui.icon.draw_centered(&cr, G_LOCK, px + 24.0, pcy, edge.unwrap_or(p.overlay1));
-        // ⏎ button on the right
-        let (bx, br) = (px + PILL_W - ph / 2.0, ph / 2.0 - 6.0);
-        let ready = !ui.pass.is_empty() && ui.status != Status::Checking;
-        if ready {
-            x::set(&cr, p.accent);
+        let fy = ny + 34.0;
+        let dx = ui.shake.map(|t| shake_offset(t.elapsed())).unwrap_or(0.0);
+        let typing = !ui.pass.is_empty() || ui.status == Status::Checking;
+        if !typing {
+            let hint = match ui.status {
+                Status::Wrong(_) => "Wrong password — try again",
+                _ => "Enter Password",
+            };
+            ui.hint.draw_centered(&cr, hint, cx + dx, fy, ui.dim);
         } else {
-            rgba(&cr, p.surface1, 0.6);
-        }
-        cr.arc(bx, pcy, br, 0.0, std::f64::consts::TAU);
-        cr.fill()?;
-        ui.icon.draw_centered(&cr, G_ENTER, bx, pcy, if ready { p.crust } else { p.overlay1 });
-        let tx = px + 46.0;
-        let n = ui.pass.chars().count();
-        if n == 0 {
-            let hint = if ui.status == Status::Checking { "Checking…" } else { "Password" };
-            ui.body.draw(&cr, hint, tx, pcy, p.overlay1);
-        } else {
-            // calm dots, capped so long passwords don't overflow (and the length isn't exact past it)
-            let gap = 13.0;
-            let shown = n.min(((bx - br - 10.0 - tx) / gap) as usize);
-            x::set(&cr, p.text);
+            // the field in your accent: a dark glass with an accent edge, accent dots, and a
+            // round accent → on the right
+            let checking = ui.status == Status::Checking;
+            let (px, py) = (cx - PILL_W / 2.0 + dx, fy - PILL_H / 2.0);
+            rgba(&cr, p.crust, 0.45);
+            x::rounded(&cr, px, py, PILL_W, PILL_H, PILL_H / 2.0);
+            cr.fill()?;
+            rgba(&cr, p.accent, if checking { 0.45 } else { 0.9 });
+            cr.set_line_width(1.5);
+            x::rounded(&cr, px + 0.75, py + 0.75, PILL_W - 1.5, PILL_H - 1.5, PILL_H / 2.0);
+            cr.stroke()?;
+            let (bx, br) = (px + PILL_W - PILL_H / 2.0, PILL_H / 2.0 - 5.0);
+            rgba(&cr, p.accent, if checking { 0.45 } else { 1.0 });
+            cr.arc(bx, fy, br, 0.0, std::f64::consts::TAU);
+            cr.fill()?;
+            ui.small.draw_centered(&cr, G_ENTER, bx, fy, p.crust);
+            let mut end = bx - br - 8.0;
+            if ui.caps {
+                let (w, _) = ui.small.measure(&cr, G_CAPS);
+                ui.small.draw(&cr, G_CAPS, end - w, fy, p.peach);
+                end -= w + 8.0;
+            }
+            let (tx, gap) = (px + 16.0, 10.0);
+            let n = ui.pass.chars().count();
+            let shown = n.min(((end - tx) / gap).max(0.0) as usize);
+            rgba(&cr, p.accent, if checking { 0.5 } else { 1.0 });
             for i in 0..shown {
-                cr.arc(tx + 4.0 + i as f64 * gap, pcy, 3.6, 0.0, std::f64::consts::TAU);
+                cr.arc(tx + i as f64 * gap, fy, 3.0, 0.0, std::f64::consts::TAU);
                 cr.fill()?;
             }
         }
-
-        // what happened / caps lock, under the pill
+        // under it: caps lock (when the field isn't showing it), tries, checking
         let msg = match ui.status {
-            Status::Wrong(1) => Some(("Wrong password, try again".to_string(), p.red)),
-            Status::Wrong(n) => Some((format!("Wrong password ({n} tries)"), p.red)),
-            _ if ui.caps => Some(("Caps Lock is on".to_string(), p.peach)),
+            Status::Checking => Some("Checking…".to_string()),
+            Status::Wrong(n) if n > 1 && !typing => Some(format!("{n} wrong tries")),
+            _ if ui.caps && !typing => Some("Caps Lock is on".to_string()),
             _ => None,
         };
-        if let Some((m, c)) = msg {
-            ui.small.draw_centered(&cr, &m, cx, py + ph + 20.0, c);
+        if let Some(m) = msg {
+            ui.small.draw_centered(&cr, &m, cx, fy + 26.0, if matches!(ui.status, Status::Wrong(_)) { p.peach.mix(ui.fg, 0.4) } else { ui.dim });
         }
 
         // ---- now playing, near the bottom
         if let Some(m) = &ui.media {
-            let card_y = (mh - CARD_H - 56.0).max(py + ph + 44.0);
+            let card_y = (mh - CARD_H - 48.0).max(fy + 60.0);
             draw_media(&cr, ui, m, cx - CARD_W / 2.0, card_y)?;
         }
     }
@@ -571,10 +616,10 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
 fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, x0: f64, y0: f64) -> Res<()> {
     let p = &ui.pal;
     let w = CARD_W;
-    rgba(cr, p.base, 0.55);
+    rgba(cr, Rgb(0, 0, 0), 0.22);
     x::rounded(cr, x0, y0, w, CARD_H, 18.0);
     cr.fill()?;
-    rgba(cr, p.text, 0.08);
+    rgba(cr, ui.glass, 0.16);
     cr.set_line_width(1.0);
     x::rounded(cr, x0 + 0.5, y0 + 0.5, w - 1.0, CARD_H - 1.0, 18.0);
     cr.stroke()?;
@@ -607,15 +652,15 @@ fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, x0: f64, y0: f64) -> Res<
     let spotify = m.player.to_lowercase().contains("spotify");
     let (glyph, gc) = if spotify { (G_SPOTIFY, p.green) } else { (G_MUSIC, p.lavender) };
     let gw = ui.small.draw(cr, glyph, tx, y0 + 22.0, gc);
-    ui.small.draw(cr, &player_name(&m.player), tx + gw + 6.0, y0 + 22.0, p.subtext0);
-    ui.name.draw_clipped(cr, &m.title, tx, y0 + 43.0, tw, p.text);
-    ui.body.draw_clipped(cr, &m.artist, tx, y0 + 62.0, tw, p.subtext0);
+    ui.small.draw(cr, &player_name(&m.player), tx + gw + 6.0, y0 + 22.0, ui.dim);
+    ui.name.draw_clipped(cr, &m.title, tx, y0 + 43.0, tw, ui.fg);
+    ui.body.draw_clipped(cr, &m.artist, tx, y0 + 62.0, tw, ui.dim);
     // playing / paused in a soft circle on the right
     let (bx, by) = (x0 + w - 28.0, y0 + CARD_H / 2.0);
-    rgba(cr, p.surface1, 0.6);
+    rgba(cr, ui.glass, 0.18);
     cr.arc(bx, by, 15.0, 0.0, std::f64::consts::TAU);
     cr.fill()?;
-    ui.small.draw_centered(cr, if m.playing { G_PAUSE } else { G_PLAY }, bx, by, p.text);
+    ui.small.draw_centered(cr, if m.playing { G_PAUSE } else { G_PLAY }, bx, by, ui.fg);
     Ok(())
 }
 

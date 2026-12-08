@@ -32,7 +32,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd, drawn on the text console in the lock screen's layout: date, block clock, greeting, password field |
-| `dusk-lock` | Lock screen: blurred wallpaper, big clock, round profile picture, password pill, now playing; checks your password through PAM |
+| `dusk-lock` | Lock screen laid out like a Mac's: your wallpaper, round profile picture and name in the middle, a status line top-right, a password field that shakes when wrong, now playing; checks your password through PAM |
 
 ## Install (fresh Arch)
 
@@ -89,7 +89,7 @@ reloads in place.
   keeps following it when you change the wallpaper, so the bar, borders, pickers, GTK apps and
   lock screen re-tint on Apply. Switch it off and your previous accent comes back; picking a
   swatch on the Appearance page turns it off too.
-- **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, blurred wallpaper, now-playing
+- **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, wallpaper, now-playing
   card, preview button.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
   dimming before the lock, clipboard history on/off.
@@ -254,16 +254,16 @@ already cover every monitor.
 
 ## Lock and login screens
 
-Both use the same calm, centred layout: the date and a big clock (12- or 24-hour, like your bar)
-near the top, then a greeting or your picture, your name and a password field.
-
-- **dusk-lock** blurs the whole wallpaper. Your profile picture (Settings → Lock screen →
-  Choose…: cropped to a square, made round, saved as `~/.face`) sits in a ring in the middle,
-  or your initial when there's none. The password pill shows calm dots and a round ⏎ button
-  (accent while typing, yellow while checking, red when wrong), and a **now playing** card near
+- **dusk-lock** is laid out like a Mac's: your wallpaper as it is (only a little darker, or
+  blurred: Settings → Lock screen → Blur the wallpaper), your
+  profile picture (Settings → Lock screen → Choose…: cropped to a square, made round, saved as
+  `~/.face`, or your initial when there's none) and name in the middle with "Enter Password"
+  under it, and a small status line in the top-right corner: keyboard layout, battery, Wi-Fi,
+  date and time (12- or 24-hour, like your bar). Start typing and a frosted password field
+  with dots and a round → appears; a wrong password shakes it. A **now playing** card near
   the bottom shows the cover, player, song and artist from Spotify, browsers, mpv… Starts on
-  idle, before suspend, and with `mod+Shift+x`. `dusk-lock --preview` shows it with any
-  password unlocking.
+  idle, before suspend, and with `mod+Shift+x`. `dusk-lock --preview` shows it; any password
+  unlocks it but `wrong`.
 - **dusk-greet** is drawn on the text console in the dusk palette: the date, a block clock, a
   greeting and your name, the password field (and the user field when changing user), and one
   quiet line at the bottom with the session, the keys and the machine's name. It switches the

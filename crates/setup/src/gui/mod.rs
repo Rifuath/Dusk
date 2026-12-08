@@ -1449,8 +1449,12 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         app.cfg.lock.idle_minutes = m as u32;
     }
     if app.cfg.lock.style == "dusk" {
-        let cy = row(ui, area, &mut y, "Blurred wallpaper", "Behind the clock (still frame, heavily blurred)");
+        let cy = row(ui, area, &mut y, "Wallpaper", "Your wallpaper behind the lock screen, a little darker");
         ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
+        if app.cfg.lock.show_wallpaper {
+            let cy = row(ui, area, &mut y, "Blur the wallpaper", "Soft, like frosted glass; nothing in the picture shows through");
+            ui.toggle("lockblur", right(area), cy, &mut app.cfg.lock.blur);
+        }
         let cy = row(ui, area, &mut y, "Now playing", "Song, artist and cover from Spotify, browsers, mpv…");
         ui.toggle("lockmedia", right(area), cy, &mut app.cfg.lock.show_media);
         profile_picture(ui, app, area, &mut y);

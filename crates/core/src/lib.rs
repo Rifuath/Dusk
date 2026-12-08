@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod gamma;
+pub mod glyphs;
 pub mod gpu;
 pub mod monitor;
 pub mod msi;
