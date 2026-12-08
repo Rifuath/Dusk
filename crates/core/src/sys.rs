@@ -107,9 +107,20 @@ pub fn battery() -> Option<Battery> {
         let cap = fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
         let status = fs::read_to_string(p.join("status")).unwrap_or_default();
         let s = status.trim();
-        return Some(Battery { percent: cap, charging: s == "Charging" || s == "Full" });
+        // plugged in counts too: the battery's own status lags a moment behind the charger,
+        // and says "Not charging" when a charge limit holds it
+        return Some(Battery { percent: cap, charging: s == "Charging" || s == "Full" || plugged_in() });
     }
     None
+}
+
+/// A charger (mains or USB power) is connected.
+pub fn plugged_in() -> bool {
+    let Ok(dir) = fs::read_dir("/sys/class/power_supply") else { return false };
+    dir.flatten().any(|e| {
+        let p = e.path();
+        matches!(fs::read_to_string(p.join("type")).unwrap_or_default().trim(), "Mains" | "USB") && fs::read_to_string(p.join("online")).unwrap_or_default().trim() == "1"
+    })
 }
 
 /// True only when a battery exists and no AC adapter reports online.

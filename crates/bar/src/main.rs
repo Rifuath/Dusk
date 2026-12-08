@@ -200,6 +200,7 @@ fn run() -> Res<()> {
         spawn_sys(tx.clone(), cfg.bar.sys_interval.max(1));
     }
     let (power_tx, power_rx) = channel::<()>();
+    let power_tx2 = power_tx.clone();
     {
         let poke = poke_tx.clone();
         std::thread::spawn(move || loop {
@@ -211,6 +212,8 @@ fn run() -> Res<()> {
             let _ = power_tx.send(());
         });
     }
+    // the charger in or out (the kernel says at once): the bar and the power thread look now
+    spawn_power_events(poke_tx.clone(), power_tx2);
     if child_of.is_none() {
         spawn_power(cfg.clone(), power_rx);
     }
@@ -499,6 +502,11 @@ fn spawn_power(cfg: Config, wake: Receiver<()>) {
             let batt = sys::on_battery();
             if on_battery != Some(batt) {
                 eco_on_battery(batt);
+                // plugged in (not at start-up): say so, with the level
+                if on_battery == Some(true) && !batt {
+                    let pc = sys::battery().map(|b| format!("Battery at {}%", b.percent)).unwrap_or_default();
+                    sys::spawn(&format!("notify-send -a Power -i battery-good-charging -t 3000 -h boolean:transient:true 'Charging' '{pc}'"));
+                }
                 on_battery = Some(batt);
             }
             let t = gamma::current_temp(&cfg.night);
@@ -671,6 +679,52 @@ fn eco_on_battery(battery: bool) {
             let _ = msi::set("mode", prev, None);
         }
     }
+}
+
+/// The kernel's device events (netlink uevents): when one is about a power supply (the charger
+/// going in or out, the battery's state), poke the bar and the power thread; a backlight
+/// change pokes the bar. Blocks in the
+/// kernel between events: no polling.
+fn spawn_power_events(poke: Sender<()>, power: Sender<()>) {
+    std::thread::spawn(move || {
+        // SAFETY: plain socket calls on a socket we own; the buffer outlives each recv.
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::NETLINK_KOBJECT_UEVENT) };
+        if fd < 0 {
+            return;
+        }
+        let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        sa.nl_family = libc::AF_NETLINK as u16;
+        sa.nl_groups = 1; // the kernel's own events
+        if unsafe { libc::bind(fd, &sa as *const libc::sockaddr_nl as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as u32) } < 0 {
+            unsafe { libc::close(fd) };
+            return;
+        }
+        let mut buf = vec![0u8; 8192];
+        loop {
+            let n = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            let msg = &buf[..n as usize];
+            let power_event = is_event(msg, b"power_supply");
+            if power_event {
+                let _ = power.send(());
+            }
+            // brightness changed (keys, a slider, another program): the bar shows it too
+            if (power_event || is_event(msg, b"backlight")) && poke.send(()).is_err() {
+                break;
+            }
+        }
+        unsafe { libc::close(fd) };
+    });
+}
+
+/// A uevent ("change@/devices/…\0ACTION=change\0SUBSYSTEM=power_supply\0…") from `subsystem`.
+fn is_event(msg: &[u8], subsystem: &[u8]) -> bool {
+    msg.split(|&b| b == 0).any(|f| f.strip_prefix(b"SUBSYSTEM=") == Some(subsystem))
 }
 
 /// Power saver: no compositor, the system's power-saver profile, a dimmer screen.
@@ -1616,6 +1670,13 @@ fn block_usr1() -> libc::sigset_t {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_events() {
+        assert!(is_event(b"change@/devices/LNXSYSTM:00/ACPI0003:00/power_supply/ADP1\0ACTION=change\0SUBSYSTEM=power_supply\0POWER_SUPPLY_ONLINE=1\0", b"power_supply"));
+        assert!(!is_event(b"add@/devices/usb1\0ACTION=add\0SUBSYSTEM=usb\0", b"power_supply"));
+        assert!(is_event(b"change@/x\0SUBSYSTEM=backlight\0", b"backlight"));
+    }
 
     #[test]
     fn newer_modules_all_join_the_right() {
