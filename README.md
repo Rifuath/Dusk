@@ -689,6 +689,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.38.0 | Login screen follows your settings on every Apply (blur, lock picture, profile picture) once Update login screen has run; clearer power buttons; vim keys there (Esc, h j k l, Enter twice, i to type). The picture chooser is a grid of thumbnails |
 | 0.37.1 | Login screen fixes: its display now starts (it falls back to text no more) and shows your wallpaper. A picture just for the lock and login screens (Settings → Lock screen → Picture), for when the desktop has a video or animation |
 | 0.37.0 | Graphical login screen: the lock screen's look (your wallpaper, picture and name, the accent password field, Sleep / Restart / Shut Down) on its own small display, with the text login as a fallback; Settings → Lock screen → Login screen (Graphical / Text, preview); Update login screen copies your wallpaper and picture |
 | 0.36.3 | Headphones stay switched: the sound no longer bounces back to the speaker when earbuds connect during a call (it follows only toward headphones and moves again when Meet puts it back); picking an output in the audio menu moves everything there; the earbuds' battery shows on the bar only at 15 % or below |
