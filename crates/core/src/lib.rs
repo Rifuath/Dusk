@@ -3,6 +3,7 @@
 pub mod config;
 pub mod gamma;
 pub mod gpu;
+pub mod monitor;
 pub mod msi;
 pub mod i3;
 pub mod icons;

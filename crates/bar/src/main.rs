@@ -1001,13 +1001,6 @@ impl Bar {
         (pad, ph, (ph * 0.28).round())
     }
 
-    /// CPU/RAM click: btop in the terminal (htop if btop isn't installed).
-    fn monitor_cmd(&self) -> String {
-        let on_path = |b: &str| std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(b).is_file())).unwrap_or(false);
-        let tool = if on_path("btop") || !on_path("htop") { "btop" } else { "htop" };
-        format!("{} -e {tool}", self.cfg.terminal)
-    }
-
     /// The shapes: both styles share the calm layout (status and system pills, plain icon
     /// buttons, the clock with its date). Kept as a switch for the drawing code's two paths.
     fn calm(&self) -> bool {
@@ -1153,11 +1146,11 @@ impl Bar {
             // (calm draws these as one "sys" pill instead)
             "cpu" => {
                 let warn = calm.then(|| if st.cpu >= 90 { p.red } else { p.peach });
-                (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Run(self.monitor_cmd())))
+                (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Picker("monitor")))
             }
             "mem" => {
                 let warn = calm.then(|| if st.mem_pct >= 90 { p.red } else { p.peach });
-                (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Run(self.monitor_cmd())))
+                (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Picker("monitor")))
             }
             "disk" => {
                 let warn = calm.then(|| if st.disk_pct >= 95 { p.red } else { p.peach });
@@ -1217,7 +1210,7 @@ impl Bar {
         // quiet unless high; colourful: CPU pink, memory green, disk peach
         let warn = |v: u8, hi: u8, top: u8, own: Rgb| if v >= top { p.red } else if v >= hi { p.peach } else if self.quiet() { p.subtext0 } else { own };
         let names = |n: &str| self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).any(|x| x == n);
-        let mon = Action::Run(self.monitor_cmd());
+        let mon = Action::Picker("monitor");
         let mut v = vec![];
         if names("cpu") {
             v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{}%", st.cpu), mon.clone()));

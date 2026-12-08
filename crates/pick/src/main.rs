@@ -33,6 +33,7 @@ mod sources;
 mod secret;
 mod switch;
 mod vault;
+mod monitor;
 mod storage;
 mod tray;
 mod updates;
@@ -145,6 +146,8 @@ fn run(args: Args) -> Res<()> {
         "packages" | "pkg" | "install" => packages::run(xc, &cfg, &args),
         // waiting updates and the Arch news
         "updates" | "update" => updates::run(xc, &cfg, &args),
+        // CPU, memory, GPU, network: graphs and the apps using them (the bar's CPU pill)
+        "monitor" | "system" | "top" | "sys" => monitor::run(xc, &cfg, &args),
         // what takes the space, what can go, the biggest files (the bar's disk icon)
         "storage" | "disk" | "clean" | "cleaner" => storage::run(xc, &cfg, &args),
         // the password vault (Bitwarden, through rbw)
