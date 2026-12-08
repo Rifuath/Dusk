@@ -180,7 +180,9 @@ fn graphical() -> bool {
         // xinit and Xorg write their files (.Xauthority, the log) in HOME
         .env("HOME", STATE)
         .env("DUSK_GREET_DONE", &done)
-        .stdin(Stdio::null())
+        // the console greetd gave us: Xorg's wrapper only lets console users start a display,
+        // and it tells by this
+        .stdin(Stdio::inherit())
         .stdout(out(&log))
         .stderr(out(&log))
         .status();

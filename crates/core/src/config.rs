@@ -1,7 +1,7 @@
 //! `~/.config/dusk/config.toml` — every field has a default, so the file is optional.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -263,6 +263,9 @@ pub struct LockConfig {
     pub show_wallpaper: bool,
     /// Blur that wallpaper (softly, like frosted glass) instead of showing it sharp.
     pub blur: bool,
+    /// A picture just for the lock and login screens; None = the desktop's wallpaper (its
+    /// first frame). Worth setting when the desktop has a video or a busy animation.
+    pub wallpaper: Option<PathBuf>,
     /// Show what's playing (MPRIS: Spotify, browsers, mpv…) on the lock screen.
     pub show_media: bool,
     /// The login screen: "graphical" (looks like the lock screen) or "text" (on the console).
@@ -277,7 +280,7 @@ impl Default for I3Config {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true, blur: false, show_media: true, login: "graphical".into() }
+        LockConfig { style: "dusk".into(), idle_minutes: 10, show_wallpaper: true, blur: false, wallpaper: None, show_media: true, login: "graphical".into() }
     }
 }
 
@@ -397,7 +400,32 @@ impl Default for WallConfig {
     }
 }
 
+/// "~/x" → your home's x; other paths as they are.
+pub fn expand_home(p: &Path) -> PathBuf {
+    match p.to_string_lossy().strip_prefix("~/") {
+        Some(r) => home().join(r),
+        None => p.to_path_buf(),
+    }
+}
+
+/// Is this a video (the desktop wallpaper can be one; the lock screen can't show it)?
+pub fn is_video(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "m4v", "webm", "mkv", "mov"].contains(&e.to_lowercase().as_str()))
+}
+
 impl Config {
+    /// The picture behind the lock and login screens: the lock's own one when set, else the
+    /// desktop's wallpaper (not a video). None for a plain background.
+    pub fn lock_wallpaper(&self) -> Option<PathBuf> {
+        if !self.lock.show_wallpaper {
+            return None;
+        }
+        match &self.lock.wallpaper {
+            Some(p) => Some(expand_home(p)),
+            None => self.wallpaper.path.as_deref().map(expand_home).filter(|p| !is_video(p)),
+        }
+    }
+
     pub fn path() -> PathBuf {
         config_dir().join("dusk/config.toml")
     }

@@ -196,7 +196,8 @@ pub fn background(wall: Option<&std::path::Path>, blur: bool, p: &Palette, sw: u
     let cr = cairo::Context::new(&surf).expect("cairo");
     x::set(&cr, p.base);
     let _ = cr.paint();
-    let img = wall.and_then(|p| image::open(p).ok()).map(|i| i.to_rgba8());
+    // by what's in the file, not its name (the login screen's copy has no extension)
+    let img = wall.and_then(|p| image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()).map(|i| i.to_rgba8());
     // blurred: 1/16 size, a small gaussian on the tiny copy, then smoothly scaled back up
     // (cheap and strong, and nothing private in the picture shows through)
     let img = img.map(|i| if blur { image::imageops::blur(&image::imageops::resize(&i, (i.width() / 16).max(2), (i.height() / 16).max(2), image::imageops::FilterType::Triangle), 1.6) } else { i });

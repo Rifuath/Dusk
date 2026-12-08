@@ -56,10 +56,7 @@ fn run() -> Res<()> {
 
     let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| dusk_core::sys::output("id", &["-un"]));
     let home = dusk_core::config::home();
-    let wall_path = cfg.lock.show_wallpaper.then(|| cfg.wallpaper.path.clone()).flatten().map(|p| match p.to_string_lossy().strip_prefix("~/") {
-        Some(r) => home.join(r),
-        None => p,
-    });
+    let wall_path = cfg.lock_wallpaper();
     let mut ui = Ui::new(&cfg, user, load_avatar(&[home.join(".face"), home.join(".face.icon")]), wall_path.is_some());
     // ---- window over every monitor
     let win = xc.conn.generate_id()?;

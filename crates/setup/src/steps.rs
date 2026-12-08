@@ -243,11 +243,7 @@ impl<'a> Ctx<'a> {
     pub fn update_greeter_theme(&self) -> Res {
         self.write_root("/etc/dusk/config.toml", &self.cfg.to_toml(), "644")?;
         let home = dusk_core::config::home();
-        let wall = self.cfg.wallpaper.path.clone().map(|p| match p.to_string_lossy().strip_prefix("~/") {
-            Some(r) => home.join(r),
-            None => p,
-        });
-        match wall.filter(|w| w.is_file()) {
+        match self.cfg.lock_wallpaper().filter(|w| w.is_file()) {
             Some(w) => self.sudo(&["install", "-D", "-m", "644", &w.to_string_lossy(), "/etc/dusk/wallpaper"])?,
             None => self.sudo(&["rm", "-f", "/etc/dusk/wallpaper"])?,
         }

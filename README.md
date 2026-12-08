@@ -255,7 +255,8 @@ already cover every monitor.
 ## Lock and login screens
 
 - **dusk-lock** is laid out like a Mac's: your wallpaper as it is (only a little darker, or
-  blurred: Settings → Lock screen → Blur the wallpaper), your
+  blurred: Settings → Lock screen → Blur the wallpaper; or a picture of its own: Lock screen →
+  Picture, handy when the desktop has a video or a busy animation), your
   profile picture (Settings → Lock screen → Choose…: cropped to a square, made round, saved as
   `~/.face`, or your initial when there's none) and name in the middle with "Enter Password"
   under it, and a small status line in the top-right corner: keyboard layout, battery, Wi-Fi,

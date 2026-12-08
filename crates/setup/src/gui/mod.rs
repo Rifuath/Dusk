@@ -168,6 +168,10 @@ pub(super) struct App {
     mod_drag: Option<barmods::Drag>,
     /// The file browser is choosing a profile picture (not a wallpaper).
     browse_avatar: bool,
+    /// The file browser is choosing the lock screen's picture.
+    browse_lock: bool,
+    /// A small preview of the lock screen's picture (the file it's of).
+    lock_thumb: Option<(PathBuf, Option<cairo::ImageSurface>)>,
     /// ~/.face as drawn in Settings (None = not loaded yet; Some(None) = there isn't one).
     avatar: Option<Option<cairo::ImageSurface>>,
     /// Top bar → Clock format: the list of formats is open; "Custom" was picked.
@@ -324,6 +328,8 @@ pub fn run() -> Res<()> {
         ffmpeg: None,
         mod_drag: None,
         browse_avatar: false,
+        browse_lock: false,
+        lock_thumb: None,
         avatar: None,
         clock_open: false,
         clock_custom: false,
@@ -1349,6 +1355,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) - bx, 30.0), &mut app.wall_text, "~/Pictures/night.gif  (empty = solid colour)", false);
     if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
         app.browse_avatar = false;
+        app.browse_lock = false;
         open_browser(app);
         ui.st.kbd = None;
     }
@@ -1452,6 +1459,7 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         let cy = row(ui, area, &mut y, "Wallpaper", "Your wallpaper behind the lock screen, a little darker");
         ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
         if app.cfg.lock.show_wallpaper {
+            lock_picture(ui, app, area, &mut y);
             let cy = row(ui, area, &mut y, "Blur the wallpaper", "Soft, like frosted glass; nothing in the picture shows through");
             ui.toggle("lockblur", right(area), cy, &mut app.cfg.lock.blur);
         }
@@ -1472,6 +1480,56 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         dusk_core::sys::spawn("dusk-greet --x --preview");
     }
     ui.text(&ui.f.small, "Previews log no one in (Esc closes). Applies on Apply.", area.x + 366.0, y + 16.0, ui.p.overlay1);
+}
+
+/// The lock and login screens' picture: the desktop's wallpaper (a still frame) unless you
+/// pick one, which is worth it when the desktop has a video or a busy animation.
+fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
+    let own = app.cfg.lock.wallpaper.clone();
+    let desktop_video = app.cfg.wallpaper.path.as_deref().is_some_and(dusk_core::config::is_video);
+    let home = dusk_core::config::home();
+    let desc = match &own {
+        Some(p) => p.strip_prefix(&home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| p.display().to_string()),
+        None if desktop_video => "Your desktop wallpaper is a video: choose a picture for here".to_string(),
+        None => "The desktop's wallpaper (a still frame)".to_string(),
+    };
+    let cy = row(ui, area, y, "Picture", &desc);
+    let p = ui.p;
+    let reset = R::new(right(area) - 120.0, cy - 15.0, 120.0, 30.0);
+    let choose = R::new(if own.is_some() { reset.x - 104.0 } else { right(area) - 96.0 }, cy - 15.0, 96.0, 30.0);
+    // a small preview, left of the buttons
+    let shown = app.cfg.lock_wallpaper();
+    if app.lock_thumb.as_ref().map(|t| Some(&t.0)) != Some(shown.as_ref()) {
+        app.lock_thumb = shown.map(|f| {
+            let t = image::ImageReader::open(&f).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.decode().ok()).map(|i| i.thumbnail(128, 72).to_rgba8()).and_then(|i| dusk_core::icons::from_rgba_rows(i.as_raw(), i.width(), i.height(), i.width() as usize * 4, 4));
+            (f, t)
+        });
+    }
+    let tr = R::new(choose.x - 76.0, cy - 18.0, 64.0, 36.0);
+    match app.lock_thumb.as_ref().and_then(|t| t.1.as_ref()) {
+        Some(t) => {
+            ui.cr.save().ok();
+            dusk_core::x::rounded(ui.cr, tr.x, tr.y, tr.w, tr.h, 6.0);
+            ui.cr.clip();
+            let s = (tr.w / t.width() as f64).max(tr.h / t.height() as f64);
+            ui.cr.translate(tr.x + (tr.w - t.width() as f64 * s) / 2.0, tr.y + (tr.h - t.height() as f64 * s) / 2.0);
+            ui.cr.scale(s, s);
+            let _ = ui.cr.set_source_surface(t, 0.0, 0.0);
+            ui.cr.source().set_filter(cairo::Filter::Good);
+            let _ = ui.cr.paint();
+            ui.cr.restore().ok();
+        }
+        None => ui.rect(tr, 6.0, p.surface1),
+    }
+    if ui.button("lockpic-choose", choose, "Choose…", false) {
+        app.browse_avatar = false;
+        app.browse_lock = true;
+        open_browser(app);
+    }
+    if own.is_some() && ui.button("lockpic-reset", reset, "Use desktop's", false) {
+        app.cfg.lock.wallpaper = None;
+        ui.changed = true;
+    }
 }
 
 /// Profile picture: a round preview of ~/.face, Choose… (the file browser) and Remove.
@@ -1510,6 +1568,7 @@ fn profile_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     }
     if ui.button("avatar-choose", choose, "Choose…", false) {
         app.browse_avatar = true;
+        app.browse_lock = false;
         open_browser(app);
     }
     if has && ui.button("avatar-remove", rem, "Remove", false) {
@@ -2155,7 +2214,8 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     ui.rect(pr, 12.0, p.surface0);
     ui.rect(R::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, pr.h - 2.0), 11.0, p.base);
     let avatar = app.browse_avatar;
-    ui.text(&ui.f.bold, if avatar { "Choose a profile picture" } else { "Choose a wallpaper" }, pr.x + 18.0, pr.y + 24.0, p.text);
+    let lock = app.browse_lock;
+    ui.text(&ui.f.bold, if avatar { "Choose a profile picture" } else if lock { "Choose the lock screen's picture" } else { "Choose a wallpaper" }, pr.x + 18.0, pr.y + 24.0, p.text);
     ui.text(&ui.f.small, "~/Pictures, ~/Wallpapers, ~/Downloads, ~/Desktop", pr.x + 18.0, pr.y + 44.0, p.overlay1);
     let close = R::new(pr.x + pr.w - 90.0, pr.y + 12.0, 74.0, 28.0);
     if ui.button("browser-close", close, "Close", false) {
@@ -2166,6 +2226,9 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     if avatar {
         // pictures only (it's cropped to the middle square and made round)
         files.retain(|f| f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_lowercase().as_str())));
+    } else if lock {
+        // pictures (a GIF shows its first frame): the lock screen stays still
+        files.retain(|f| f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif"].contains(&e.to_lowercase().as_str())));
     }
     let list = R::new(pr.x + 10.0, pr.y + 60.0, pr.w - 20.0, pr.h - 70.0);
     let rows = (list.h / 30.0) as usize;
@@ -2227,6 +2290,14 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
                     };
                 })
             });
+            return;
+        }
+        if clicked && lock {
+            app.cfg.lock.wallpaper = Some(PathBuf::from(&shown));
+            app.browser = None;
+            app.browse_lock = false;
+            ui.changed = true;
+            ui.st.kbd = None;
             return;
         }
         if clicked {
