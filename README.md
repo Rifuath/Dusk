@@ -667,6 +667,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.33.0 | Storage (`mod+Shift+d`, or click the disk on the bar): **Clean** (Rust build folders, old package downloads, AUR leftovers, thumbnails, temp files, crash reports, app caches, logs, unused packages, Trash; sizes shown, one password for all), **Space** (folder sizes, biggest first, like ncdu), **Big files** (50 MB and up); delete with `x` twice, settings and keys protected |
 | 0.32.3 | The bar shows the charger going in or out at once (it was up to 20 s), with a “Charging” notification on plug-in; brightness on the bar updates instantly; a charge limit (“Not charging”) still shows as plugged in |
 | 0.32.2 | Power: the bar uses about 76 % less CPU (Wi-Fi and Bluetooth over D-Bus instead of starting `nmcli` / `bluetoothctl` every 20 s), and the bar, notifications and password agent no longer wake twice a second for nothing; the updates check runs once after a series of installs instead of after each |
 | 0.32.1 | Fix: the updates count on the bar clears a few seconds after an update finishes (it was up to two minutes), however you update |
