@@ -270,6 +270,33 @@ pub fn default_sink() -> Option<String> {
     Some(sys::output("pactl", &["get-default-sink"]).trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// An output's name by its pulse index ("Event 'new' on sink #2476" → "bluez_output.…").
+pub fn sink_name(index: u64) -> Option<String> {
+    let json = sys::output("pactl", &["-f", "json", "list", "short", "sinks"]);
+    let v: Vec<serde_json::Value> = serde_json::from_str(&json).ok()?;
+    v.iter().find(|s| s["index"].as_u64() == Some(index))?["name"].as_str().map(String::from)
+}
+
+/// The sink index in a `pactl subscribe` line about a new output.
+pub fn new_sink_index(line: &str) -> Option<u64> {
+    line.strip_prefix("Event 'new' on sink #")?.trim().parse().ok()
+}
+
+/// Headphones just appeared (`name`, a Bluetooth output): make them the default output if the
+/// system didn't, then move everything playing to them. Like a phone does.
+pub fn switch_to_new_headphones(name: &str) {
+    // give WirePlumber a moment to pick them itself (and the device to settle)
+    std::thread::sleep(Duration::from_millis(1500));
+    if sink_name_exists(name) && default_sink().as_deref() != Some(name) {
+        let _ = Command::new("pactl").args(["set-default-sink", name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    follow_default();
+}
+
+fn sink_name_exists(name: &str) -> bool {
+    sys::output("pactl", &["list", "short", "sinks"]).lines().any(|l| l.split('\t').nth(1) == Some(name))
+}
+
 /// Streams playing somewhere other than `sink`: (pulse index, PipeWire id).
 pub fn strays(sinks_json: &str, inputs_json: &str, sink: &str) -> Vec<(u64, Option<String>)> {
     let parse = |t: &str| serde_json::from_str::<Vec<serde_json::Value>>(t).unwrap_or_default();
@@ -305,5 +332,8 @@ mod follow_tests {
         assert_eq!(super::strays(sinks, inputs, "bluez_output.DC.1"), vec![(2355, Some("79".into()))]);
         assert_eq!(super::strays(sinks, inputs, "alsa_output.pci"), vec![(2256, Some("65".into()))]);
         assert!(super::strays(sinks, inputs, "gone").is_empty());
+        assert_eq!(super::new_sink_index("Event 'new' on sink #2476"), Some(2476));
+        assert_eq!(super::new_sink_index("Event 'change' on sink #2476"), None);
+        assert_eq!(super::new_sink_index("Event 'new' on sink-input #12"), None);
     }
 }

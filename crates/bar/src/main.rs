@@ -215,6 +215,8 @@ fn run() -> Res<()> {
     }
     // the charger in or out (the kernel says at once): the bar and the power thread look now
     spawn_power_events(poke_tx.clone(), power_tx2);
+    // Bluetooth devices connecting and going: the bar at once, and a notification
+    sysbus::watch_bluetooth(poke_tx.clone());
     if child_of.is_none() {
         spawn_power(cfg.clone(), power_rx);
     }
@@ -864,6 +866,13 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
                 // every playing stream follows it, even ones an app pinned to a device
                 let mut default = dusk_core::volume::default_sink();
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    // Bluetooth headphones connected: switch to them even if the system
+                    // didn't make them the default (off this thread: it waits a moment)
+                    if let Some(name) = dusk_core::volume::new_sink_index(&line).and_then(dusk_core::volume::sink_name) {
+                        if name.starts_with("bluez_output.") {
+                            std::thread::spawn(move || dusk_core::volume::switch_to_new_headphones(&name));
+                        }
+                    }
                     if line.contains("on server") || line.contains("'new' on sink #") {
                         let now = dusk_core::volume::default_sink();
                         if now.is_some() && now != default {

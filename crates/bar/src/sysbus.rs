@@ -78,9 +78,85 @@ impl SysBus {
     }
 }
 
+/// What a BlueZ PropertiesChanged signal means for the bar.
+#[derive(Debug, PartialEq)]
+pub enum BtEvent {
+    /// A device connected (true) or went (false).
+    Connected(bool),
+    /// Something else worth a fresh look (a battery level, the adapter on or off).
+    Changed,
+    Nothing,
+}
+
+pub fn bt_event(iface: &str, changed: &HashMap<String, OwnedValue>) -> BtEvent {
+    match iface {
+        "org.bluez.Device1" => match changed.get("Connected").and_then(|v| bool::try_from(v).ok()) {
+            Some(c) => BtEvent::Connected(c),
+            None => BtEvent::Nothing,
+        },
+        "org.bluez.Battery1" => BtEvent::Changed,
+        "org.bluez.Adapter1" if changed.contains_key("Powered") => BtEvent::Changed,
+        _ => BtEvent::Nothing,
+    }
+}
+
+/// Bluetooth devices coming and going, as BlueZ says it (no polling): the bar looks again at
+/// once (`poke`), and a connect or disconnect shows a short notification with the device's
+/// name (and its battery when it reports one).
+pub fn watch_bluetooth(poke: std::sync::mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        let Some(bus) = SysBus::connect() else { return };
+        let Ok(rule) = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.bluez")
+            .and_then(|r| r.interface("org.freedesktop.DBus.Properties"))
+            .and_then(|r| r.member("PropertiesChanged"))
+            .map(|r| r.build())
+        else {
+            return;
+        };
+        let Ok(signals) = zbus::blocking::MessageIterator::for_match_rule(rule, &bus.conn, Some(64)) else { return };
+        for m in signals.flatten() {
+            let Some(path) = m.header().path().map(|p| p.to_string()) else { continue };
+            let Ok((iface, changed, _)) = m.body().deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>() else { continue };
+            match bt_event(&iface, &changed) {
+                BtEvent::Nothing => continue,
+                BtEvent::Changed => {}
+                BtEvent::Connected(on) => {
+                    const D: &str = "org.bluez.Device1";
+                    let name = bus.get::<String>("org.bluez", &path, D, "Alias").or_else(|| bus.get("org.bluez", &path, D, "Name")).unwrap_or_else(|| "Bluetooth device".into());
+                    let icon = bus.get::<String>("org.bluez", &path, D, "Icon").unwrap_or_else(|| "bluetooth".into());
+                    let battery = if on { bus.get::<u8>("org.bluez", &path, "org.bluez.Battery1", "Percentage") } else { None };
+                    let body = match battery {
+                        Some(b) => format!("{name} · battery {b}%"),
+                        None => name,
+                    };
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["-a", "Bluetooth", "-i", &icon, "-t", "3000", "-h", "boolean:transient:true", if on { "Connected" } else { "Disconnected" }, &body])
+                        .spawn();
+                }
+            }
+            if poke.send(()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bluez_signals() {
+        let one = |k: &str, v: OwnedValue| HashMap::from([(k.to_string(), v)]);
+        assert_eq!(bt_event("org.bluez.Device1", &one("Connected", OwnedValue::from(true))), BtEvent::Connected(true));
+        assert_eq!(bt_event("org.bluez.Device1", &one("Connected", OwnedValue::from(false))), BtEvent::Connected(false));
+        assert_eq!(bt_event("org.bluez.Device1", &one("RSSI", OwnedValue::from(-60i16))), BtEvent::Nothing);
+        assert_eq!(bt_event("org.bluez.Battery1", &one("Percentage", OwnedValue::from(40u8))), BtEvent::Changed);
+        assert_eq!(bt_event("org.bluez.Adapter1", &one("Powered", OwnedValue::from(true))), BtEvent::Changed);
+        assert_eq!(bt_event("org.bluez.Adapter1", &one("Discovering", OwnedValue::from(true))), BtEvent::Nothing);
+    }
 
     /// Run on a real machine: `cargo test -p dusk-bar same_as_the_tools -- --ignored --nocapture`
     #[test]
