@@ -123,7 +123,7 @@ fn run() -> Res<()> {
         glass,
         initial: Font::new(&format!("{family} Bold 34")),
         name: Font::new(&format!("{family} Bold 15")),
-        hint: Font::new(&format!("{family} 10")),
+        hint: Font::new(&format!("{family} 11")),
         bar: Font::new(&cfg.font),
         glyph: Font::new(&format!("{family} {}", bar_size + 2.0)),
         body: Font::new(&format!("{family} 11")),
@@ -435,7 +435,8 @@ fn background(cfg: &Config, p: &Palette, sw: u16, sh: u16, mons: &[x::Rect]) -> 
                 let _ = cr.paint();
                 let _ = cr.restore();
             }
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.18);
+            // a blur turns the picture into mid-tones: darken it more so white text stands out
+            cr.set_source_rgba(0.0, 0.0, 0.0, if cfg.lock.blur { 0.34 } else { 0.18 });
             let _ = cr.paint();
         }
     }
@@ -450,9 +451,15 @@ fn rgba(cr: &cairo::Context, c: Rgb, a: f64) {
 
 // Layout, relative to the primary monitor: you in the middle, the status line top-right,
 // the music card near the bottom.
-const PILL_W: f64 = 200.0;
-const PILL_H: f64 = 30.0;
-const CARD_W: f64 = 340.0;
+const PILL_W: f64 = 250.0;
+const PILL_H: f64 = 38.0;
+const CARD_W: f64 = 400.0;
+
+/// White text with a soft dark shadow under it, so it reads on any picture.
+fn lifted(cr: &cairo::Context, font: &Font, text: &str, cx: f64, cy: f64, c: Rgb) {
+    font.draw_centered(cr, text, cx, cy + 1.0, Rgb(0, 0, 0));
+    font.draw_centered(cr, text, cx, cy, c);
+}
 
 /// The status line's date and time in your bar's style: "Tue Dec 8  9:21 AM" or "… 21:21".
 fn status_time(fmt: &str) -> String {
@@ -503,6 +510,7 @@ fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
     let mut put = |text: &str, font: &Font, gap: f64| {
         let (w, _) = font.measure(cr, text);
         x -= w;
+        font.draw(cr, text, x, y + 1.0, Rgb(0, 0, 0));
         font.draw(cr, text, x, y, ui.fg);
         x -= gap;
     };
@@ -548,46 +556,51 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
             }
         }
         let ny = ay + r + 22.0;
-        ui.name.draw_centered(&cr, &ui.display_name, cx, ny, ui.fg);
+        lifted(&cr, &ui.name, &ui.display_name, cx, ny, ui.fg);
 
         let fy = ny + 34.0;
         let dx = ui.shake.map(|t| shake_offset(t.elapsed())).unwrap_or(0.0);
         let typing = !ui.pass.is_empty() || ui.status == Status::Checking;
-        if !typing {
-            let hint = match ui.status {
-                Status::Wrong(_) => "Wrong password — try again",
-                _ => "Enter Password",
-            };
-            ui.hint.draw_centered(&cr, hint, cx + dx, fy, ui.dim);
-        } else {
-            // the field in your accent: a dark glass with an accent edge, accent dots, and a
-            // round accent → on the right
-            let checking = ui.status == Status::Checking;
-            let (px, py) = (cx - PILL_W / 2.0 + dx, fy - PILL_H / 2.0);
-            rgba(&cr, p.crust, 0.45);
-            x::rounded(&cr, px, py, PILL_W, PILL_H, PILL_H / 2.0);
-            cr.fill()?;
-            rgba(&cr, p.accent, if checking { 0.45 } else { 0.9 });
-            cr.set_line_width(1.5);
-            x::rounded(&cr, px + 0.75, py + 0.75, PILL_W - 1.5, PILL_H - 1.5, PILL_H / 2.0);
-            cr.stroke()?;
-            let (bx, br) = (px + PILL_W - PILL_H / 2.0, PILL_H / 2.0 - 5.0);
+        // the field, always there: a dark glass pill. Empty, it says "Enter Password" (or what
+        // went wrong); typing, its edge turns your accent and accent dots fill it, with a round
+        // accent → on the right.
+        let checking = ui.status == Status::Checking;
+        let wrong = matches!(ui.status, Status::Wrong(_));
+        let (px, py) = (cx - PILL_W / 2.0 + dx, fy - PILL_H / 2.0);
+        rgba(&cr, p.crust, 0.62);
+        x::rounded(&cr, px, py, PILL_W, PILL_H, PILL_H / 2.0);
+        cr.fill()?;
+        match (typing, wrong) {
+            (true, _) => rgba(&cr, p.accent, if checking { 0.5 } else { 0.95 }),
+            (false, true) => rgba(&cr, p.red, 0.8),
+            (false, false) => rgba(&cr, p.accent, 0.45),
+        }
+        cr.set_line_width(1.5);
+        x::rounded(&cr, px + 0.75, py + 0.75, PILL_W - 1.5, PILL_H - 1.5, PILL_H / 2.0);
+        cr.stroke()?;
+        let (bx, br) = (px + PILL_W - PILL_H / 2.0, PILL_H / 2.0 - 6.0);
+        let mut end = bx - br - 8.0;
+        if typing {
             rgba(&cr, p.accent, if checking { 0.45 } else { 1.0 });
             cr.arc(bx, fy, br, 0.0, std::f64::consts::TAU);
             cr.fill()?;
             ui.small.draw_centered(&cr, G_ENTER, bx, fy, p.crust);
-            let mut end = bx - br - 8.0;
-            if ui.caps {
-                let (w, _) = ui.small.measure(&cr, G_CAPS);
-                ui.small.draw(&cr, G_CAPS, end - w, fy, p.peach);
-                end -= w + 8.0;
-            }
-            let (tx, gap) = (px + 16.0, 10.0);
+        }
+        if ui.caps {
+            let (w, _) = ui.small.measure(&cr, G_CAPS);
+            ui.small.draw(&cr, G_CAPS, end - w, fy, p.peach);
+            end -= w + 8.0;
+        }
+        if !typing {
+            let hint = if wrong { "Wrong password — try again" } else { "Enter Password" };
+            ui.hint.draw_centered(&cr, hint, cx + dx, fy, if wrong { p.red.mix(ui.fg, 0.35) } else { ui.dim });
+        } else {
+            let (tx, gap) = (px + 18.0, 12.0);
             let n = ui.pass.chars().count();
             let shown = n.min(((end - tx) / gap).max(0.0) as usize);
             rgba(&cr, p.accent, if checking { 0.5 } else { 1.0 });
             for i in 0..shown {
-                cr.arc(tx + i as f64 * gap, fy, 3.0, 0.0, std::f64::consts::TAU);
+                cr.arc(tx + i as f64 * gap, fy, 4.0, 0.0, std::f64::consts::TAU);
                 cr.fill()?;
             }
         }
@@ -595,16 +608,16 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
         let msg = match ui.status {
             Status::Checking => Some("Checking…".to_string()),
             Status::Wrong(n) if n > 1 && !typing => Some(format!("{n} wrong tries")),
-            _ if ui.caps && !typing => Some("Caps Lock is on".to_string()),
+            _ if ui.caps => Some("Caps Lock is on".to_string()),
             _ => None,
         };
         if let Some(m) = msg {
-            ui.small.draw_centered(&cr, &m, cx, fy + 26.0, if matches!(ui.status, Status::Wrong(_)) { p.peach.mix(ui.fg, 0.4) } else { ui.dim });
+            lifted(&cr, &ui.small, &m, cx, fy + PILL_H / 2.0 + 18.0, if wrong { p.peach.mix(ui.fg, 0.4) } else { ui.dim });
         }
 
         // ---- now playing, near the bottom
         if let Some(m) = &ui.media {
-            let card_y = (mh - CARD_H - 48.0).max(fy + 60.0);
+            let card_y = (mh - CARD_H - 48.0).max(fy + 70.0);
             draw_media(&cr, ui, m, cx - CARD_W / 2.0, card_y)?;
         }
     }
@@ -616,10 +629,10 @@ fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon
 fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, x0: f64, y0: f64) -> Res<()> {
     let p = &ui.pal;
     let w = CARD_W;
-    rgba(cr, Rgb(0, 0, 0), 0.22);
+    rgba(cr, p.crust, 0.66);
     x::rounded(cr, x0, y0, w, CARD_H, 18.0);
     cr.fill()?;
-    rgba(cr, ui.glass, 0.16);
+    rgba(cr, ui.glass, 0.14);
     cr.set_line_width(1.0);
     x::rounded(cr, x0 + 0.5, y0 + 0.5, w - 1.0, CARD_H - 1.0, 18.0);
     cr.stroke()?;
