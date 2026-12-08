@@ -8,8 +8,8 @@
 //!   settings fold into one status pill (each icon opens its own page, the rest of the pill
 //!   quick settings); utility buttons are plain icons that light up under the pointer; CPU /
 //!   RAM / disk only show when busy or nearly full.
-//! - "colourful": every module its own two-tone pill: a darker cell for the coloured icon, a
-//!   lighter one for the value.
+//! - "colourful": the same bar, with colour: each icon its own (Wi-Fi peach, volume sky,
+//!   battery teal, CPU pink…), the launchers and utility buttons a colour each.
 //! Which modules show, and where, is `[bar] left/center/right` in config.toml (or the Top bar
 //! page in Dusk Settings); the calm style draws the same list its own way.
 //!
@@ -1008,7 +1008,15 @@ impl Bar {
         format!("{} -e {tool}", self.cfg.terminal)
     }
 
+    /// The shapes: both styles share the calm layout (status and system pills, plain icon
+    /// buttons, the clock with its date). Kept as a switch for the drawing code's two paths.
     fn calm(&self) -> bool {
+        true
+    }
+
+    /// The colours: calm keeps icons one quiet colour (colour only for state); colourful gives
+    /// each its own.
+    fn quiet(&self) -> bool {
         self.cfg.bar.style != "colourful"
     }
 
@@ -1055,7 +1063,7 @@ impl Bar {
                     .launchers
                     .iter()
                     .enumerate()
-                    .map(|(i, [ic, cmd])| (Look::Icon { icon: ic.clone(), fg: if self.calm() { p.overlay1 } else { rainbow[i % rainbow.len()] }, on: false }, Some(Action::Run(cmd.clone()))))
+                    .map(|(i, [ic, cmd])| (Look::Icon { icon: ic.clone(), fg: if self.quiet() { p.overlay1 } else { rainbow[i % rainbow.len()] }, on: false }, Some(Action::Run(cmd.clone()))))
                     .collect()
             }
             "drives" => st
@@ -1063,7 +1071,7 @@ impl Bar {
                 .iter()
                 .map(|d| {
                     let mounted = d.mount().is_some();
-                    let c = match (mounted, self.calm()) {
+                    let c = match (mounted, self.quiet()) {
                         (false, _) => p.overlay1,
                         (true, true) => p.subtext0,
                         (true, false) => p.teal,
@@ -1078,17 +1086,18 @@ impl Bar {
     fn look(&self, name: &str, st: &State) -> Option<(Look, Option<Action>)> {
         let p = &self.pal;
         let calm = self.calm();
+        let quiet = self.quiet();
         let pill = |icon: &str, color: Rgb, text: String| Look::Pill { icon: icon.to_string(), color, text };
-        // calm: every icon the same quiet colour unless its state says otherwise
-        let tint = |rainbow: Rgb, state: Option<Rgb>| state.unwrap_or(if calm { p.subtext0 } else { rainbow });
-        // calm utility buttons: a plain glyph
-        let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: p.overlay1, on: false } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
+        // calm colours: every icon the same quiet colour unless its state says otherwise
+        let tint = |rainbow: Rgb, state: Option<Rgb>| state.unwrap_or(if quiet { p.subtext0 } else { rainbow });
+        // utility buttons: a plain glyph (in its own colour when colourful)
+        let button = |icon: &str, bg: Rgb| if calm { Look::Icon { icon: icon.into(), fg: if quiet { p.overlay1 } else { bg }, on: false } } else { Look::Button { icon: icon.into(), bg, fg: p.base } };
         Some(match name {
             "logo" => (Look::Logo, Some(Action::Picker("apps"))),
             "caffeine" => {
                 // off is the normal state: keep it quiet; on is a clear green cup
                 let l = match (st.caffeine, calm) {
-                    (true, true) => Look::Icon { icon: icons::COFFEE.into(), fg: p.accent, on: true },
+                    (true, true) => Look::Icon { icon: icons::COFFEE.into(), fg: if quiet { p.accent } else { p.green }, on: true },
                     (true, false) => Look::Button { icon: icons::COFFEE.into(), bg: p.green, fg: p.base },
                     (false, true) => Look::Icon { icon: icons::COFFEE_OFF.into(), fg: p.overlay1, on: false },
                     (false, false) => Look::Button { icon: icons::COFFEE_OFF.into(), bg: p.surface0, fg: p.overlay2 },
@@ -1166,7 +1175,7 @@ impl Bar {
             "brightness" => (pill(icons::SUN, tint(p.yellow, None), format!("{}%", st.light?)), Some(Action::Brightness)),
             "battery" => {
                 let b = st.bat.as_ref()?;
-                (pill(icons::battery(b.percent, b.charging), battery_colour(p, b, calm), format!("{}%", b.percent)), None)
+                (pill(icons::battery(b.percent, b.charging), battery_colour(p, b, quiet), format!("{}%", b.percent)), None)
             }
             "bluetooth" => {
                 let (on, dev) = st.bt.as_ref()?;
@@ -1205,18 +1214,19 @@ impl Bar {
     /// The calm system pill: CPU, memory used and disk free, quiet unless they're high.
     fn sys_items(&self, st: &State) -> Vec<(String, Rgb, String, Action)> {
         let p = &self.pal;
-        let warn = |v: u8, hi: u8, top: u8| if v >= top { p.red } else if v >= hi { p.peach } else { p.subtext0 };
+        // quiet unless high; colourful: CPU pink, memory green, disk peach
+        let warn = |v: u8, hi: u8, top: u8, own: Rgb| if v >= top { p.red } else if v >= hi { p.peach } else if self.quiet() { p.subtext0 } else { own };
         let names = |n: &str| self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).any(|x| x == n);
         let mon = Action::Run(self.monitor_cmd());
         let mut v = vec![];
         if names("cpu") {
-            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90), format!("{}%", st.cpu), mon.clone()));
+            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{}%", st.cpu), mon.clone()));
         }
         if names("mem") {
-            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90), st.mem.clone(), mon.clone()));
+            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), mon.clone()));
         }
         if names("disk") {
-            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95), st.disk.clone(), Action::Picker("storage")));
+            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95, p.peach.mix(p.yellow, 0.5)), st.disk.clone(), Action::Picker("storage")));
         }
         v
     }
@@ -1224,21 +1234,23 @@ impl Bar {
     /// The calm status pill: Wi-Fi, Bluetooth (when on), volume, battery with its percent.
     fn status_items(&self, st: &State) -> Vec<(String, Rgb, String, Action)> {
         let p = &self.pal;
-        let q = p.subtext0;
+        // quiet, or (colourful) the module's own colour
+        let quiet = self.quiet();
+        let own = |c: Rgb| if quiet { p.subtext0 } else { c };
         let mut v = vec![];
         if let Some(w) = &st.wifi {
             let (g, c) = if w.wired && w.ssid.is_none() {
-                (icons::ETHERNET, q)
+                (icons::ETHERNET, own(p.peach))
             } else if !w.enabled || w.ssid.is_none() {
                 (icons::WIFI_OFF, p.overlay1)
             } else {
-                (icons::wifi(w.signal), q)
+                (icons::wifi(w.signal), own(p.peach))
             };
             v.push((g.to_string(), c, String::new(), Action::Picker("wifi")));
         }
         if let Some((true, dev)) = &st.bt {
             let connected = dev.as_ref().is_some_and(|d| !d.is_empty());
-            v.push(((if connected { icons::BT_CONNECTED } else { icons::BT }).to_string(), if connected { p.text } else { q }, String::new(), Action::Picker("bluetooth")));
+            v.push(((if connected { icons::BT_CONNECTED } else { icons::BT }).to_string(), if connected && quiet { p.text } else { own(p.green) }, String::new(), Action::Picker("bluetooth")));
         }
         if let Some((vol, muted)) = st.vol {
             let (g, c, t) = if muted {
@@ -1246,12 +1258,12 @@ impl Bar {
             } else if vol > dusk_core::volume::SAFE {
                 (icons::volume(vol), p.peach, format!("{vol}%"))
             } else {
-                (icons::volume(vol), q, String::new())
+                (icons::volume(vol), own(p.sky), String::new())
             };
             v.push((g.to_string(), c, t, Action::Volume));
         }
         if let Some(b) = &st.bat {
-            v.push((icons::battery(b.percent, b.charging).to_string(), battery_colour(p, b, true), format!("{}%", b.percent), Action::Picker("quick")));
+            v.push((icons::battery(b.percent, b.charging).to_string(), battery_colour(p, b, quiet), format!("{}%", b.percent), Action::Picker("quick")));
         }
         v
     }
@@ -1330,7 +1342,7 @@ impl Bar {
             }
             Look::Clock { date, time } => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
-                let dw = self.font.draw(cr, date, x + 12.0, cy, p.overlay2);
+                let dw = self.font.draw(cr, date, x + 12.0, cy, if self.quiet() { p.overlay2 } else { p.sky });
                 self.bold.draw(cr, time, x + 12.0 + dw + 8.0, cy, p.text);
             }
             Look::Logo if calm => {

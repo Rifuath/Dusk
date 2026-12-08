@@ -98,7 +98,8 @@ pub fn shift(s: &mut [Vec<String>; 3], m: &str, by: i32) {
 /// Draw the arranger from `y`; returns the y below it.
 pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
     let p = ui.p;
-    let calm = app.cfg.bar.style != "colourful";
+    // both styles fold the status and system modules into shared pills
+    let calm = true;
     ui.text(&ui.f.small, "MODULES", area.x, y + 10.0, p.accent);
     ui.text_right(&ui.f.small, "drag to arrange · h l move · Enter on / off", area.x + area.w, y + 10.0, p.overlay0);
     y += 26.0;

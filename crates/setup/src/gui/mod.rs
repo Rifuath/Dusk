@@ -1197,7 +1197,7 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Top bar", "Event-driven — nothing polls faster than every few seconds");
     let cy = row(ui, area, &mut y, "Position", "");
     ui.segmented("pos", right(area), cy, &mut app.cfg.bar.position, &[("top", "Top"), ("bottom", "Bottom")]);
-    let cy = row(ui, area, &mut y, "Style", "Calm: one icon colour and a status pill · Colourful: a pill per module");
+    let cy = row(ui, area, &mut y, "Style", "The same bar: calm keeps the icons one quiet colour · colourful gives each its own");
     ui.segmented("barstyle", right(area), cy, &mut app.cfg.bar.style, &[("calm", "Calm"), ("colourful", "Colourful")]);
     let cy = row(ui, area, &mut y, "Height", "");
     let mut hh = app.cfg.bar.height as f64;
@@ -1236,7 +1236,7 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let preset = CLOCK_FORMATS.iter().find(|(f, _)| *f == fmt);
     let custom = app.clock_custom || preset.is_none();
     let name = if custom { "Custom".to_string() } else { preset.map(|p| p.1.to_string()).unwrap_or_default() };
-    let desc = if app.cfg.bar.style == "colourful" { "How the clock on the bar reads" } else { "The calm style shows the date before it" };
+    let desc = "How the clock on the bar reads (the date shows before it)";
     let cy = row(ui, area, y, "Clock format", desc);
     let br = R::new(right(area) - 300.0, cy - 15.0, 300.0, 30.0);
     let (hov, pressed) = ui.press("clockfmt", br);

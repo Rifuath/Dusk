@@ -304,10 +304,10 @@ pub struct BarConfig {
     /// Background opacity, 0.3–1.0. Below 1 the wallpaper shows through — needs the
     /// compositor; without one the bar stays solid. Modules keep their own colours.
     pub opacity: f64,
-    /// "calm": one quiet icon colour (colour only for state), volume / brightness / battery /
-    /// Bluetooth / Wi-Fi / quick settings folded into one status pill, plain utility icons,
-    /// CPU / RAM / disk only when busy or nearly full. "colourful": every module its own pill
-    /// and colour.
+    /// The colours; the layout is the same for both (volume / brightness / battery / Bluetooth /
+    /// Wi-Fi / quick settings folded into one status pill, CPU / RAM / disk into another, plain
+    /// utility icons). "calm": one quiet icon colour, colour only for state. "colourful": each
+    /// icon its own colour.
     pub style: String,
 }
 
