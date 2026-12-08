@@ -24,6 +24,14 @@ gif = "0.14"
 crossterm = "0.29"
 clap = { version = "4", features = ["derive"] }
 
+# Development and test builds: line numbers in panics and backtraces, no full debug info
+# (that made target/debug grow by tens of GB over many rebuilds); libraries without any.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
