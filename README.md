@@ -673,6 +673,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.36.1 | Bluetooth headphones: the sound switches to them when they connect even if the system doesn't make them the default; a notification on connect and disconnect (with the battery), and the bar updates at once |
 | 0.36.0 | Bluetooth battery (earbuds, headphones, mice): next to the Bluetooth icon on the bar (red at 15 % or below), in quick settings and the device list; a notification at 15 % and 5 % |
 | 0.35.1 | Lock screen easier to read on a blurred wallpaper: darker veil, the password field always shown (bigger, accent while typing, red when wrong), a darker and wider music card, shadows under the text |
 | 0.35.0 | Lock screen laid out like a Mac's: your wallpaper (sharp, or blurred in Settings), picture and name in the middle, a status line top-right (keyboard layout, battery, Wi-Fi, date and time) in the bar's font and icons, an accent password field that shakes on a wrong password. Audio follows the default output: connect headphones mid-call and every stream moves to them, even ones an app pinned to the speaker |
