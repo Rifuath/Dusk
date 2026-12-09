@@ -23,11 +23,14 @@ git clone https://github.com/Rifuath/Dusk.git && cd Dusk
 6. On laptops with NVIDIA (Turing or newer), lets the GPU power off fully when idle (RTD3).
 7. Swaps your login manager for `dusk-greet`. It asks before doing this.
 8. Not by default: `--grub` also gives the boot menu (GRUB) a Catppuccin Mocha look, laid
-   out like Catppuccin's GRUB theme: a plain Mocha background, the Arch logo in a ring of
-   Catppuccin colours, the entries under it (an icon each) and "Booting in 5 seconds", in
+   out like Catppuccin's GRUB theme: a plain dark background (#0d0f12, Dusk's own), the Arch logo in blue,
+   the entries under it (an icon each) and "Booting in 5 seconds", in
    GRUB's own Unifont. Only on machines that boot with GRUB (on EFI it asks the firmware
    which loader started). `dusk grub off` brings back the menu you had
-   (`/etc/default/grub.bak-dusk`). GRUB's keys are fixed: ↑ ↓ (also Ctrl+P / Ctrl+N),
+   (`/etc/default/grub.bak-dusk`). It also tidies the list: GRUB's "(EFI BootNext)" entries
+   (one per firmware boot entry, GRUB itself included) are turned off
+   (`GRUB_DISABLE_BOOTNEXT=true`), and Windows, when the firmware has it, gets one plain
+   "Windows" entry (`/etc/grub.d/35_dusk_windows`). GRUB's keys are fixed: ↑ ↓ (also Ctrl+P / Ctrl+N),
    Home / End, Enter, `e` edit, `c` console; it has no setting for `j` / `k`.
 
 Useful flags:

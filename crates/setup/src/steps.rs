@@ -233,11 +233,20 @@ impl<'a> Ctx<'a> {
         self.sudo(&["mkdir", "-p", "/boot/grub/themes"])?;
         self.sudo(&["cp", "-r", tmp.to_str().unwrap(), dir])?;
         let _ = std::fs::remove_dir_all(&tmp);
+        // Windows: one plain entry, in place of GRUB's "(EFI BootNext)" ones (turned off below)
+        let efi = std::process::Command::new("efibootmgr").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if crate::grub::has_windows(&efi) {
+            info("Windows found: it gets one entry");
+            self.write_root(crate::grub::WINDOWS_SCRIPT, &crate::grub::windows_script(), "755")?;
+        } else {
+            self.sudo(&["rm", "-f", crate::grub::WINDOWS_SCRIPT])?;
+        }
         // /etc/default/grub: the theme on (a copy of the old one is kept)
         let old = std::fs::read_to_string("/etc/default/grub").unwrap_or_default();
         let new = crate::grub::default_grub(&old, &format!("{dir}/theme.txt"));
         if new != old {
-            if !old.is_empty() && !old.contains("(dusk)") {
+            // the first backup is the one from before Dusk: never replace it
+            if !old.is_empty() && !old.contains("(dusk)") && !std::path::Path::new("/etc/default/grub.bak-dusk").exists() {
                 self.sudo(&["cp", "/etc/default/grub", "/etc/default/grub.bak-dusk"])?;
             }
             self.write_root("/etc/default/grub", &new, "644")?;
@@ -262,6 +271,7 @@ impl<'a> Ctx<'a> {
             return Ok(());
         }
         self.sudo(&["rm", "-rf", crate::grub::THEME_DIR])?;
+        self.sudo(&["rm", "-f", crate::grub::WINDOWS_SCRIPT])?;
         self.sudo(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])?;
         if bak.exists() {
             self.sudo(&["rm", "-f", "/etc/default/grub.bak-dusk"])?;
