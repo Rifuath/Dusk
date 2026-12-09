@@ -1,0 +1,1459 @@
+//! The editor: a text buffer with vim's keys. No drawing here (see main.rs), so it's easy to
+//! test.
+//!
+//! Normal: h j k l, w b e, W B E, 0 ^ $, gg G (with a count: that line), { }, f t F T ; ,
+//! x X r ~ J, d c y with any motion or iw aw (dd cc yy), D C Y s S, > < (>> <<), p P, o O,
+//! i a I A, u Ctrl+R, v V (then a motion and d c y x > <), / ? n N, : commands, Ctrl+D Ctrl+U,
+//! counts (3dd, 5j). Enter on a “- [ ]” line ticks it.
+//! Insert: typing, Enter (carries on a list), Backspace, Delete, Tab, Ctrl+W, Ctrl+U, arrows,
+//! Esc.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Insert,
+    Visual,
+    VisualLine,
+    /// Typing after `:`
+    Command,
+    /// Typing after `/` or `?`
+    Search,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum K {
+    Ch(char),
+    Ctrl(char),
+    Enter,
+    Esc,
+    Back,
+    Del,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PgUp,
+    PgDn,
+}
+
+/// What the app should do after a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// The text changed (save soon).
+    Changed,
+    Save,
+    Quit,
+    SaveQuit,
+    /// A `:` command the editor doesn't know (the app's: `:sum`, `:ask …`).
+    Cmd(String),
+    /// Copy this to the system clipboard too.
+    Copy(String),
+    /// Ctrl+V: paste from the system clipboard.
+    Paste,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Reg {
+    text: String,
+    linewise: bool,
+}
+
+#[derive(Clone)]
+struct Snap {
+    lines: Vec<String>,
+    row: usize,
+    col: usize,
+}
+
+pub struct Ed {
+    pub lines: Vec<String>,
+    pub row: usize,
+    /// In characters.
+    pub col: usize,
+    pub mode: Mode,
+    /// What's typed after : / ?
+    pub cmdline: String,
+    /// Where visual mode started.
+    pub anchor: (usize, usize),
+    /// A short message for the status line ("Pattern not found").
+    pub message: Option<String>,
+    /// Lines on screen (Ctrl+D / Ctrl+U move half of it).
+    pub page: usize,
+    want: usize,
+    pending: String,
+    count: String,
+    reg: Reg,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    search: String,
+    search_back: bool,
+    last_find: Option<(char, char)>,
+    /// A count was typed before the current command (for gg / G).
+    count_was: bool,
+    /// What the last delete or change took, for the app to put on the clipboard.
+    pub last_copy: Option<String>,
+}
+
+fn chars(s: &str) -> Vec<char> {
+    s.chars().collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Class {
+    Space,
+    Word,
+    Punct,
+}
+
+fn class(c: char, big: bool) -> Class {
+    if c.is_whitespace() {
+        Class::Space
+    } else if big || c.is_alphanumeric() || c == '_' {
+        Class::Word
+    } else {
+        Class::Punct
+    }
+}
+
+/// A motion's result: where to, and how an operator takes it.
+#[derive(Clone, Copy)]
+struct Mv {
+    to: (usize, usize),
+    linewise: bool,
+    inclusive: bool,
+}
+
+impl Ed {
+    pub fn new(text: &str) -> Ed {
+        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+        if lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        Ed {
+            lines,
+            row: 0,
+            col: 0,
+            mode: Mode::Normal,
+            cmdline: String::new(),
+            anchor: (0, 0),
+            message: None,
+            page: 30,
+            want: 0,
+            pending: String::new(),
+            count: String::new(),
+            reg: Reg::default(),
+            undo: vec![],
+            redo: vec![],
+            search: String::new(),
+            search_back: false,
+            last_find: None,
+            count_was: false,
+            last_copy: None,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let mut s = self.lines.join("\n");
+        s.push('\n');
+        s
+    }
+
+    fn len(&self, r: usize) -> usize {
+        self.lines[r].chars().count()
+    }
+
+    /// The last column the cursor may sit on in normal mode.
+    fn max_col(&self, r: usize) -> usize {
+        let n = self.len(r);
+        if self.mode == Mode::Insert {
+            n
+        } else {
+            n.saturating_sub(1)
+        }
+    }
+
+    fn clamp(&mut self) {
+        self.row = self.row.min(self.lines.len() - 1);
+        self.col = self.col.min(self.max_col(self.row));
+    }
+
+    fn snap(&mut self) {
+        self.undo.push(Snap { lines: self.lines.clone(), row: self.row, col: self.col });
+        if self.undo.len() > 300 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn set_line(&mut self, r: usize, cs: &[char]) {
+        self.lines[r] = cs.iter().collect();
+    }
+
+    /// The pending keys, shown in the status line ("2d").
+    pub fn pending(&self) -> String {
+        format!("{}{}", self.count, self.pending)
+    }
+
+    /// The visual selection, ordered: ((r1, c1), (r2, c2)) inclusive.
+    pub fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        match self.mode {
+            Mode::Visual | Mode::VisualLine => {
+                let (a, b) = (self.anchor, (self.row, self.col));
+                Some(if a <= b { (a, b) } else { (b, a) })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn key(&mut self, k: K) -> Effect {
+        self.message = None;
+        let fx = match self.mode {
+            Mode::Insert => self.insert_key(k),
+            Mode::Command | Mode::Search => self.line_key(k),
+            _ => self.normal_key(k),
+        };
+        if self.mode != Mode::Insert {
+            self.clamp();
+        }
+        fx
+    }
+
+    // ------------------------------------------------------------------ insert
+
+    fn insert_key(&mut self, k: K) -> Effect {
+        let r = self.row;
+        let mut cs = chars(&self.lines[r]);
+        match k {
+            K::Esc => {
+                self.mode = Mode::Normal;
+                self.col = self.col.saturating_sub(1);
+                self.want = self.col;
+                return Effect::Changed;
+            }
+            K::Ch(c) => {
+                cs.insert(self.col, c);
+                self.set_line(r, &cs);
+                self.col += 1;
+            }
+            K::Tab => {
+                // in a list: indent the item; else two spaces
+                if list_marker(&self.lines[r]).is_some() {
+                    self.lines[r].insert_str(0, "  ");
+                } else {
+                    cs.splice(self.col..self.col, [' ', ' ']);
+                    self.set_line(r, &cs);
+                }
+                self.col += 2;
+            }
+            K::Enter => {
+                let line: String = cs.iter().collect();
+                // an empty list item ends the list
+                if let Some(m) = list_marker(&line) {
+                    if line.trim() == m.trim() || line.trim_end() == m.trim_end() {
+                        self.lines[r] = String::new();
+                        self.col = 0;
+                        return Effect::Changed;
+                    }
+                }
+                let rest: String = cs[self.col..].iter().collect();
+                let head: String = cs[..self.col].iter().collect();
+                let carry = list_marker(&head).map(next_marker).unwrap_or_default();
+                self.lines[r] = head;
+                let ncol = carry.chars().count();
+                self.lines.insert(r + 1, format!("{carry}{rest}"));
+                self.row += 1;
+                self.col = ncol;
+            }
+            K::Back => {
+                if self.col > 0 {
+                    cs.remove(self.col - 1);
+                    self.set_line(r, &cs);
+                    self.col -= 1;
+                } else if r > 0 {
+                    let line = self.lines.remove(r);
+                    self.row -= 1;
+                    self.col = self.len(self.row);
+                    self.lines[self.row].push_str(&line);
+                }
+            }
+            K::Del => {
+                if self.col < cs.len() {
+                    cs.remove(self.col);
+                    self.set_line(r, &cs);
+                } else if r + 1 < self.lines.len() {
+                    let next = self.lines.remove(r + 1);
+                    self.lines[r].push_str(&next);
+                }
+            }
+            K::Ctrl('w') => {
+                let mut c = self.col;
+                while c > 0 && cs[c - 1].is_whitespace() {
+                    c -= 1;
+                }
+                let k = if c > 0 { class(cs[c - 1], false) } else { Class::Space };
+                while c > 0 && class(cs[c - 1], false) == k && k != Class::Space {
+                    c -= 1;
+                }
+                cs.drain(c..self.col);
+                self.set_line(r, &cs);
+                self.col = c;
+            }
+            K::Ctrl('u') => {
+                cs.drain(..self.col);
+                self.set_line(r, &cs);
+                self.col = 0;
+            }
+            K::Ctrl('v') => return Effect::Paste,
+            K::Left => self.col = self.col.saturating_sub(1),
+            K::Right => self.col = (self.col + 1).min(cs.len()),
+            K::Up if r > 0 => {
+                self.row -= 1;
+                self.col = self.col.min(self.len(self.row));
+            }
+            K::Down if r + 1 < self.lines.len() => {
+                self.row += 1;
+                self.col = self.col.min(self.len(self.row));
+            }
+            K::Home => self.col = 0,
+            K::End => self.col = cs.len(),
+            _ => return Effect::None,
+        }
+        Effect::Changed
+    }
+
+    /// Put text in at the cursor as if typed (pasting from the clipboard).
+    pub fn insert_text(&mut self, text: &str) {
+        if self.mode != Mode::Insert {
+            self.snap();
+        }
+        let mut cs = chars(&self.lines[self.row]);
+        let at = if self.mode == Mode::Insert { self.col } else { (self.col + 1).min(cs.len()) };
+        let tail: Vec<char> = cs.split_off(at);
+        let mut parts = text.split('\n');
+        let first = parts.next().unwrap_or("");
+        cs.extend(first.chars());
+        let mut row = self.row;
+        let mut col = cs.len();
+        self.set_line(row, &cs);
+        for p in parts {
+            row += 1;
+            self.lines.insert(row, p.to_string());
+            col = p.chars().count();
+        }
+        self.lines[row].push_str(&tail.iter().collect::<String>());
+        self.row = row;
+        self.col = if self.mode == Mode::Insert { col } else { col.saturating_sub(1) };
+    }
+
+    // ------------------------------------------------------------------ : / ?
+
+    fn line_key(&mut self, k: K) -> Effect {
+        match k {
+            K::Esc => {
+                self.mode = Mode::Normal;
+                self.cmdline.clear();
+            }
+            K::Back if self.cmdline.is_empty() => self.mode = Mode::Normal,
+            K::Back => {
+                self.cmdline.pop();
+            }
+            K::Ctrl('u') => self.cmdline.clear(),
+            K::Ch(c) => self.cmdline.push(c),
+            K::Enter => {
+                let line = std::mem::take(&mut self.cmdline);
+                let was = self.mode;
+                self.mode = Mode::Normal;
+                if was == Mode::Search {
+                    if !line.is_empty() {
+                        self.search = line;
+                    }
+                    self.find_next(self.search_back);
+                    return Effect::None;
+                }
+                return self.ex(line.trim());
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    fn ex(&mut self, cmd: &str) -> Effect {
+        match cmd {
+            "" => Effect::None,
+            "w" => Effect::Save,
+            "q" | "q!" => Effect::Quit,
+            "wq" | "x" => Effect::SaveQuit,
+            n if n.chars().all(|c| c.is_ascii_digit()) => {
+                self.row = n.parse::<usize>().unwrap_or(1).saturating_sub(1).min(self.lines.len() - 1);
+                self.first_non_blank();
+                Effect::None
+            }
+            other => Effect::Cmd(other.to_string()),
+        }
+    }
+
+    fn find_next(&mut self, back: bool) {
+        if self.search.is_empty() {
+            return;
+        }
+        let needle = self.search.to_lowercase();
+        let smart = self.search.chars().any(char::is_uppercase);
+        let hay = |s: &str| if smart { s.to_string() } else { s.to_lowercase() };
+        let needle = if smart { self.search.clone() } else { needle };
+        let n = self.lines.len();
+        for step in 0..=n {
+            let r = if back { (self.row + n * 2 - step) % n } else { (self.row + step) % n };
+            let line = hay(&self.lines[r]);
+            let cs: Vec<(usize, char)> = line.char_indices().collect();
+            let found: Vec<usize> = line.match_indices(&needle).map(|(b, _)| cs.iter().position(|(bi, _)| *bi == b).unwrap_or(0)).collect();
+            let pick = if back {
+                found.into_iter().rev().find(|c| step > 0 || *c < self.col)
+            } else {
+                found.into_iter().find(|c| step > 0 || *c > self.col)
+            };
+            if let Some(c) = pick {
+                self.row = r;
+                self.col = c;
+                self.want = c;
+                return;
+            }
+        }
+        self.message = Some(format!("Not found: {}", self.search));
+    }
+
+    // ------------------------------------------------------------------ normal and visual
+
+    fn first_non_blank(&mut self) {
+        self.col = self.lines[self.row].chars().take_while(|c| c.is_whitespace()).count();
+        self.want = self.col;
+    }
+
+    fn take_count(&mut self) -> usize {
+        let n = self.count.parse::<usize>().unwrap_or(1).max(1);
+        self.count.clear();
+        n
+    }
+
+    /// The next word start (`w`), across lines.
+    fn word_fwd(&self, (r, c): (usize, usize), big: bool) -> (usize, usize) {
+        let cs = chars(&self.lines[r]);
+        let mut c = c;
+        if c < cs.len() {
+            let k = class(cs[c], big);
+            while c < cs.len() && class(cs[c], big) == k && k != Class::Space {
+                c += 1;
+            }
+        }
+        while c < cs.len() && cs[c].is_whitespace() {
+            c += 1;
+        }
+        if c < cs.len() || r + 1 >= self.lines.len() {
+            return (r, c.min(cs.len()));
+        }
+        // the next line's first word (an empty line counts as a word)
+        let mut r = r + 1;
+        loop {
+            let cs = chars(&self.lines[r]);
+            let c = cs.iter().take_while(|c| c.is_whitespace()).count();
+            if c < cs.len() || cs.is_empty() || r + 1 >= self.lines.len() {
+                return (r, c);
+            }
+            r += 1;
+        }
+    }
+
+    fn word_end(&self, (r, c): (usize, usize), big: bool) -> (usize, usize) {
+        let (mut r, mut c) = (r, c + 1);
+        loop {
+            let cs = chars(&self.lines[r]);
+            while c < cs.len() && cs[c].is_whitespace() {
+                c += 1;
+            }
+            if c < cs.len() {
+                let k = class(cs[c], big);
+                while c + 1 < cs.len() && class(cs[c + 1], big) == k {
+                    c += 1;
+                }
+                return (r, c);
+            }
+            if r + 1 >= self.lines.len() {
+                return (r, cs.len().saturating_sub(1));
+            }
+            r += 1;
+            c = 0;
+        }
+    }
+
+    fn word_back(&self, (r, c): (usize, usize), big: bool) -> (usize, usize) {
+        let (mut r, mut c) = (r, c);
+        loop {
+            let cs = chars(&self.lines[r]);
+            while c > 0 && cs[c - 1].is_whitespace() {
+                c -= 1;
+            }
+            if c > 0 {
+                let k = class(cs[c - 1], big);
+                while c > 0 && class(cs[c - 1], big) == k {
+                    c -= 1;
+                }
+                return (r, c);
+            }
+            if r == 0 {
+                return (0, 0);
+            }
+            r -= 1;
+            c = self.len(r);
+            if c == 0 {
+                return (r, 0);
+            }
+        }
+    }
+
+    fn para(&self, fwd: bool) -> usize {
+        let blank = |r: usize| self.lines[r].trim().is_empty();
+        let mut r = self.row;
+        if fwd {
+            while r + 1 < self.lines.len() && blank(r) {
+                r += 1;
+            }
+            while r + 1 < self.lines.len() && !blank(r) {
+                r += 1;
+            }
+        } else {
+            while r > 0 && blank(r) {
+                r -= 1;
+            }
+            while r > 0 && !blank(r) {
+                r -= 1;
+            }
+        }
+        r
+    }
+
+    /// f t F T on this line. `again` (; ,): t and T skip the letter right next to the cursor,
+    /// like vim, so they don't get stuck.
+    fn find_char(&self, kind: char, ch: char, again: bool) -> Option<usize> {
+        let cs = chars(&self.lines[self.row]);
+        let c = self.col;
+        let skip = again as usize;
+        match kind {
+            'f' => (c + 1..cs.len()).find(|&i| cs[i] == ch),
+            't' => (c + 1 + skip..cs.len()).find(|&i| cs[i] == ch).map(|i| i - 1),
+            'F' => (0..c).rev().find(|&i| cs[i] == ch),
+            'T' => (0..c.saturating_sub(skip)).rev().find(|&i| cs[i] == ch).map(|i| i + 1),
+            _ => None,
+        }
+    }
+
+    /// A motion key (with `n` repeats). None: not a motion (or waiting for more keys).
+    fn motion(&mut self, k: &K, n: usize) -> Option<Mv> {
+        let (r, c) = (self.row, self.col);
+        let last = self.lines.len() - 1;
+        let ch = |m: (usize, usize)| Mv { to: m, linewise: false, inclusive: false };
+        let line = |r: usize| Mv { to: (r, self.col), linewise: true, inclusive: false };
+        // the second key of f t F T, g
+        if let Some(p) = self.pending.chars().last().filter(|p| "ftFT".contains(*p)) {
+            if let K::Ch(x) = k {
+                self.pending.pop();
+                self.last_find = Some((p, *x));
+                let mut at = None;
+                for _ in 0..n {
+                    let save = self.col;
+                    match self.find_char(p, *x, false) {
+                        Some(i) => {
+                            self.col = i;
+                            at = Some(i);
+                        }
+                        None => {
+                            self.col = save;
+                            break;
+                        }
+                    }
+                }
+                self.col = c;
+                return at.map(|i| Mv { to: (r, i), linewise: false, inclusive: true });
+            }
+            self.pending.pop();
+            return None;
+        }
+        if self.pending.ends_with('g') {
+            self.pending.pop();
+            return match k {
+                K::Ch('g') => Some(line(if self.count_given() { n - 1 } else { 0 }.min(last))),
+                K::Ch('e') => Some(Mv { to: self.word_back((r, c), false), linewise: false, inclusive: true }),
+                _ => None,
+            };
+        }
+        Some(match k {
+            K::Ch('h') | K::Left | K::Back => ch((r, c.saturating_sub(n))),
+            K::Ch('l') | K::Right | K::Ch(' ') => ch((r, (c + n).min(self.len(r)))),
+            K::Ch('j') | K::Down | K::Ctrl('n') => line((r + n).min(last)),
+            K::Ch('k') | K::Up | K::Ctrl('p') => line(r.saturating_sub(n)),
+            K::Ch('0') | K::Home => ch((r, 0)),
+            K::Ch('^') => ch((r, self.lines[r].chars().take_while(|c| c.is_whitespace()).count())),
+            K::Ch('$') | K::End => Mv { to: ((r + n - 1).min(last), self.len((r + n - 1).min(last)).saturating_sub(1)), linewise: false, inclusive: true },
+            K::Ch(w @ ('w' | 'W')) => {
+                let mut p = (r, c);
+                for _ in 0..n {
+                    p = self.word_fwd(p, *w == 'W');
+                }
+                ch(p)
+            }
+            K::Ch(e @ ('e' | 'E')) => {
+                let mut p = (r, c);
+                for _ in 0..n {
+                    p = self.word_end(p, *e == 'E');
+                }
+                Mv { to: p, linewise: false, inclusive: true }
+            }
+            K::Ch(b @ ('b' | 'B')) => {
+                let mut p = (r, c);
+                for _ in 0..n {
+                    p = self.word_back(p, *b == 'B');
+                }
+                ch(p)
+            }
+            K::Ch('G') => line(if self.count_given() { n - 1 } else { last }.min(last)),
+            K::Ch('}') => ch((self.para(true), 0)),
+            K::Ch('{') => ch((self.para(false), 0)),
+            K::Ch(';') | K::Ch(',') => {
+                let (p, x) = self.last_find?;
+                let p = if *k == K::Ch(',') {
+                    match p {
+                        'f' => 'F',
+                        'F' => 'f',
+                        't' => 'T',
+                        _ => 't',
+                    }
+                } else {
+                    p
+                };
+                let i = self.find_char(p, x, true)?;
+                Mv { to: (r, i), linewise: false, inclusive: true }
+            }
+            K::Ctrl('d') | K::PgDn => line((r + self.page / 2).min(last)),
+            K::Ctrl('u') | K::PgUp => line(r.saturating_sub(self.page / 2)),
+            K::Ch(p @ ('f' | 't' | 'F' | 'T' | 'g')) => {
+                self.pending.push(*p);
+                return None;
+            }
+            _ => return None,
+        })
+    }
+
+    fn count_given(&self) -> bool {
+        self.count_was
+    }
+
+    /// The range of `iw` / `aw` at the cursor (inclusive columns).
+    fn word_object(&self, around: bool) -> Option<(usize, usize)> {
+        let cs = chars(&self.lines[self.row]);
+        if cs.is_empty() {
+            return None;
+        }
+        let c = self.col.min(cs.len() - 1);
+        let k = class(cs[c], false);
+        let (mut a, mut b) = (c, c);
+        while a > 0 && class(cs[a - 1], false) == k {
+            a -= 1;
+        }
+        while b + 1 < cs.len() && class(cs[b + 1], false) == k {
+            b += 1;
+        }
+        if around {
+            if b + 1 < cs.len() && cs[b + 1].is_whitespace() {
+                while b + 1 < cs.len() && cs[b + 1].is_whitespace() {
+                    b += 1;
+                }
+            } else {
+                while a > 0 && cs[a - 1].is_whitespace() {
+                    a -= 1;
+                }
+            }
+        }
+        Some((a, b))
+    }
+
+    /// Text between two points (charwise; `to` exclusive).
+    fn take_range(&mut self, from: (usize, usize), to: (usize, usize), delete: bool) -> String {
+        let (a, b) = if from <= to { (from, to) } else { (to, from) };
+        let mut out = String::new();
+        if a.0 == b.0 {
+            let cs = chars(&self.lines[a.0]);
+            let e = b.1.min(cs.len());
+            let s = a.1.min(e);
+            out.extend(&cs[s..e]);
+            if delete {
+                let mut cs = cs;
+                cs.drain(s..e);
+                self.set_line(a.0, &cs);
+            }
+        } else {
+            let first = chars(&self.lines[a.0]);
+            let lastl = chars(&self.lines[b.0]);
+            out.extend(&first[a.1.min(first.len())..]);
+            for r in a.0 + 1..b.0 {
+                out.push('\n');
+                out.push_str(&self.lines[r]);
+            }
+            out.push('\n');
+            out.extend(&lastl[..b.1.min(lastl.len())]);
+            if delete {
+                let mut joined: Vec<char> = first[..a.1.min(first.len())].to_vec();
+                joined.extend(&lastl[b.1.min(lastl.len())..]);
+                self.lines.drain(a.0 + 1..=b.0);
+                self.set_line(a.0, &joined);
+            }
+        }
+        if delete {
+            self.row = a.0;
+            self.col = a.1;
+        }
+        out
+    }
+
+    fn take_lines(&mut self, r1: usize, r2: usize, delete: bool) -> String {
+        let (r1, r2) = (r1.min(r2), r1.max(r2));
+        let text = self.lines[r1..=r2].join("\n");
+        if delete {
+            self.lines.drain(r1..=r2);
+            if self.lines.is_empty() {
+                self.lines.push(String::new());
+            }
+            self.row = r1.min(self.lines.len() - 1);
+            self.first_non_blank();
+        }
+        text
+    }
+
+    fn indent(&mut self, r1: usize, r2: usize, more: bool) {
+        for r in r1.min(r2)..=r1.max(r2) {
+            if more {
+                if !self.lines[r].is_empty() {
+                    self.lines[r].insert_str(0, "  ");
+                }
+            } else {
+                let n = self.lines[r].chars().take(2).take_while(|c| *c == ' ').count();
+                self.lines[r].drain(..n);
+            }
+        }
+        self.row = r1.min(r2);
+        self.first_non_blank();
+    }
+
+    /// Run operator `op` (d c y > <) over a motion's range.
+    fn operate(&mut self, op: char, m: Mv) -> Effect {
+        let here = (self.row, self.col);
+        if op != 'y' {
+            self.snap();
+        }
+        let fx;
+        if m.linewise {
+            let (r1, r2) = (here.0, m.to.0);
+            match op {
+                '>' | '<' => {
+                    self.indent(r1, r2, op == '>');
+                    return Effect::Changed;
+                }
+                _ => {}
+            }
+            let text = self.take_lines(r1, r2, op != 'y');
+            self.reg = Reg { text: text.clone(), linewise: true };
+            if op == 'c' {
+                let at = r1.min(r2).min(self.lines.len());
+                self.lines.insert(at, String::new());
+                self.row = at;
+                self.col = 0;
+                self.mode = Mode::Insert;
+            } else if op == 'y' {
+                self.row = r1.min(r2);
+            }
+            fx = Effect::Copy(text);
+        } else {
+            let mut to = m.to;
+            if m.inclusive {
+                to.1 += 1;
+            }
+            // `cw` on a word acts like `ce`
+            let text = self.take_range(here, to, op != 'y');
+            self.reg = Reg { text: text.clone(), linewise: false };
+            match op {
+                'c' => self.mode = Mode::Insert,
+                'y' => {
+                    let (a, _) = if here <= to { (here, to) } else { (to, here) };
+                    self.row = a.0;
+                    self.col = a.1;
+                }
+                '>' | '<' => self.indent(here.0, m.to.0, op == '>'),
+                _ => {}
+            }
+            fx = Effect::Copy(text);
+        }
+        if op == 'y' {
+            fx
+        } else {
+            // the app saves, and copies (a delete fills the clipboard too, like vim's register)
+            match fx {
+                Effect::Copy(t) if op == 'd' || op == 'c' => {
+                    self.last_copy = Some(t);
+                    Effect::Changed
+                }
+                _ => Effect::Changed,
+            }
+        }
+    }
+
+    fn put(&mut self, before: bool) {
+        if self.reg.text.is_empty() && !self.reg.linewise {
+            return;
+        }
+        self.snap();
+        if self.reg.linewise {
+            let at = if before { self.row } else { self.row + 1 };
+            for (i, l) in self.reg.text.split('\n').enumerate() {
+                self.lines.insert(at + i, l.to_string());
+            }
+            self.row = at;
+            self.first_non_blank();
+        } else {
+            let len = self.len(self.row);
+            let at = if before || len == 0 { self.col } else { self.col + 1 };
+            let mut cs = chars(&self.lines[self.row]);
+            let tail = cs.split_off(at.min(len));
+            let text = self.reg.text.clone();
+            let mut parts = text.split('\n').peekable();
+            cs.extend(parts.next().unwrap_or("").chars());
+            let mut row = self.row;
+            let mut end = cs.len();
+            self.set_line(row, &cs);
+            for p in parts {
+                row += 1;
+                self.lines.insert(row, p.to_string());
+                end = p.chars().count();
+            }
+            self.lines[row].push_str(&tail.iter().collect::<String>());
+            self.row = row;
+            self.col = end.saturating_sub(1);
+        }
+    }
+
+    fn normal_key(&mut self, k: K) -> Effect {
+        // a count
+        if let K::Ch(d @ '0'..='9') = k {
+            if (d != '0' || !self.count.is_empty()) && !self.pending.ends_with(['f', 't', 'F', 'T', 'r']) {
+                self.count.push(d);
+                return Effect::None;
+            }
+        }
+        self.count_was = !self.count.is_empty();
+        let n = self.take_count();
+        let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
+
+        // r<c>
+        if self.pending == "r" {
+            self.pending.clear();
+            if let K::Ch(x) = k {
+                let mut cs = chars(&self.lines[self.row]);
+                if self.col + n <= cs.len() {
+                    self.snap();
+                    for i in 0..n {
+                        cs[self.col + i] = x;
+                    }
+                    self.set_line(self.row, &cs);
+                    self.col += n - 1;
+                    return Effect::Changed;
+                }
+            }
+            return Effect::None;
+        }
+
+        // an operator waiting for its motion: d c y > <
+        if let Some(op) = self.pending.chars().next().filter(|c| "dcy<>".contains(*c)) {
+            let rest = self.pending[1..].to_string();
+            // dd cc yy >> <<
+            if rest.is_empty() && k == K::Ch(op) {
+                self.pending.clear();
+                let last = (self.row + n - 1).min(self.lines.len() - 1);
+                return self.operate(op, Mv { to: (last, 0), linewise: true, inclusive: false });
+            }
+            // iw aw
+            if rest == "i" || rest == "a" {
+                self.pending.clear();
+                if k == K::Ch('w') {
+                    if let Some((a, b)) = self.word_object(rest == "a") {
+                        self.col = a;
+                        return self.operate(op, Mv { to: (self.row, b), linewise: false, inclusive: true });
+                    }
+                }
+                return Effect::None;
+            }
+            if rest.is_empty() && matches!(k, K::Ch('i' | 'a')) {
+                if let K::Ch(c) = k {
+                    self.pending.push(c);
+                }
+                return Effect::None;
+            }
+            if k == K::Esc {
+                self.pending.clear();
+                return Effect::None;
+            }
+            // the motion (keeping the operator in front while f / t / g wait for theirs)
+            self.pending = rest;
+            let m = self.motion(&k, n);
+            match m {
+                Some(mut m) => {
+                    self.pending.clear();
+                    // cw changes to the end of the word, like vim
+                    if op == 'c' && matches!(k, K::Ch('w' | 'W')) {
+                        let cs = chars(&self.lines[self.row]);
+                        if self.col < cs.len() && !cs[self.col].is_whitespace() {
+                            m = Mv { to: self.word_end_from_cursor(k == K::Ch('W'), n), linewise: false, inclusive: true };
+                        }
+                    }
+                    // dw at the end of a line stops at the line's end
+                    if !m.linewise && m.to.0 > self.row && matches!(k, K::Ch('w' | 'W')) {
+                        m.to = (self.row, self.len(self.row));
+                    }
+                    return self.operate(op, m);
+                }
+                None => {
+                    if self.pending.is_empty() {
+                        self.pending.clear();
+                    } else {
+                        self.pending.insert(0, op);
+                    }
+                    return Effect::None;
+                }
+            }
+        }
+
+        // a motion
+        if !matches!(k, K::Ch('d' | 'c' | 'y' | '<' | '>' | 'x' | 'X' | 'i' | 'a' | 'p' | 'P' | 'o' | 'O' | 'r' | '~' | 'J' | 'u' | 's' | 'S' | 'D' | 'C' | 'Y' | 'A' | 'I' | 'v' | 'V' | ':' | '/' | '?' | 'n' | 'N'))
+            || !self.pending.is_empty()
+        {
+            if let Some(m) = self.motion(&k, n) {
+                self.row = m.to.0;
+                if m.linewise {
+                    let max = self.max_col(self.row);
+                    self.col = self.want.min(max);
+                } else {
+                    self.col = m.to.1;
+                    self.want = self.col;
+                }
+                return Effect::None;
+            }
+            if !self.pending.is_empty() {
+                return Effect::None;
+            }
+        }
+
+        if visual {
+            return self.visual_key(k);
+        }
+
+        let r = self.row;
+        match k {
+            K::Ch('i') => self.start_insert(self.col),
+            K::Ch('a') => self.start_insert((self.col + 1).min(self.len(r))),
+            K::Ch('I') => {
+                let c = self.lines[r].chars().take_while(|c| c.is_whitespace()).count();
+                self.start_insert(c)
+            }
+            K::Ch('A') => self.start_insert(self.len(r)),
+            K::Ch(o @ ('o' | 'O')) => {
+                self.snap();
+                let carry = list_marker(&self.lines[r]).map(|m| if o == 'o' { next_marker(m) } else { m.to_string() }).unwrap_or_default();
+                let at = if o == 'o' { r + 1 } else { r };
+                self.lines.insert(at, carry.clone());
+                self.row = at;
+                self.mode = Mode::Insert;
+                self.col = carry.chars().count();
+                Effect::Changed
+            }
+            K::Ch('x') | K::Del => {
+                let mut cs = chars(&self.lines[r]);
+                if cs.is_empty() {
+                    return Effect::None;
+                }
+                self.snap();
+                let e = (self.col + n).min(cs.len());
+                let gone: String = cs.drain(self.col..e).collect();
+                self.reg = Reg { text: gone, linewise: false };
+                self.set_line(r, &cs);
+                Effect::Changed
+            }
+            K::Ch('X') if self.col > 0 => {
+                self.snap();
+                let mut cs = chars(&self.lines[r]);
+                let s = self.col.saturating_sub(n);
+                let gone: String = cs.drain(s..self.col).collect();
+                self.reg = Reg { text: gone, linewise: false };
+                self.set_line(r, &cs);
+                self.col = s;
+                Effect::Changed
+            }
+            K::Ch('D') | K::Ch('C') => {
+                let m = Mv { to: (r, self.len(r)), linewise: false, inclusive: false };
+                self.operate(if k == K::Ch('D') { 'd' } else { 'c' }, m)
+            }
+            K::Ch('s') => {
+                self.snap();
+                let mut cs = chars(&self.lines[r]);
+                let e = (self.col + n).min(cs.len());
+                cs.drain(self.col.min(e)..e);
+                self.set_line(r, &cs);
+                self.mode = Mode::Insert;
+                Effect::Changed
+            }
+            K::Ch('S') => {
+                self.pending.clear();
+                self.operate('c', Mv { to: ((r + n - 1).min(self.lines.len() - 1), 0), linewise: true, inclusive: false })
+            }
+            K::Ch('Y') => self.operate('y', Mv { to: ((r + n - 1).min(self.lines.len() - 1), 0), linewise: true, inclusive: false }),
+            K::Ch(op @ ('d' | 'c' | 'y' | '<' | '>')) => {
+                self.pending = op.to_string();
+                if n > 1 {
+                    self.count = n.to_string();
+                }
+                Effect::None
+            }
+            K::Ch('r') => {
+                self.pending = "r".into();
+                if n > 1 {
+                    self.count = n.to_string();
+                }
+                Effect::None
+            }
+            K::Ch('p') | K::Ch('P') => {
+                for _ in 0..n {
+                    self.put(k == K::Ch('P'));
+                }
+                Effect::Changed
+            }
+            K::Ctrl('v') => Effect::Paste,
+            K::Ch('~') => {
+                let mut cs = chars(&self.lines[r]);
+                if cs.is_empty() {
+                    return Effect::None;
+                }
+                self.snap();
+                for i in self.col..(self.col + n).min(cs.len()) {
+                    let c = cs[i];
+                    cs[i] = if c.is_uppercase() { c.to_lowercase().next().unwrap_or(c) } else { c.to_uppercase().next().unwrap_or(c) };
+                }
+                self.col = (self.col + n).min(cs.len() - 1);
+                self.set_line(r, &cs);
+                Effect::Changed
+            }
+            K::Ch('J') if r + 1 < self.lines.len() => {
+                self.snap();
+                for _ in 0..n.max(1) {
+                    if self.row + 1 >= self.lines.len() {
+                        break;
+                    }
+                    let next = self.lines.remove(self.row + 1);
+                    let cur = self.lines[self.row].trim_end().to_string();
+                    let next = next.trim_start();
+                    self.col = cur.chars().count();
+                    self.lines[self.row] = if next.is_empty() { cur } else { format!("{cur} {next}") };
+                }
+                Effect::Changed
+            }
+            K::Ch('u') => {
+                if let Some(s) = self.undo.pop() {
+                    self.redo.push(Snap { lines: self.lines.clone(), row: self.row, col: self.col });
+                    self.lines = s.lines;
+                    self.row = s.row;
+                    self.col = s.col;
+                    Effect::Changed
+                } else {
+                    self.message = Some("Nothing to undo".into());
+                    Effect::None
+                }
+            }
+            K::Ctrl('r') => {
+                if let Some(s) = self.redo.pop() {
+                    self.undo.push(Snap { lines: self.lines.clone(), row: self.row, col: self.col });
+                    self.lines = s.lines;
+                    self.row = s.row;
+                    self.col = s.col;
+                    Effect::Changed
+                } else {
+                    Effect::None
+                }
+            }
+            K::Ch('v') => {
+                self.mode = Mode::Visual;
+                self.anchor = (self.row, self.col);
+                Effect::None
+            }
+            K::Ch('V') => {
+                self.mode = Mode::VisualLine;
+                self.anchor = (self.row, self.col);
+                Effect::None
+            }
+            K::Ch(':') => {
+                self.mode = Mode::Command;
+                self.cmdline.clear();
+                Effect::None
+            }
+            K::Ch(s @ ('/' | '?')) => {
+                self.mode = Mode::Search;
+                self.search_back = s == '?';
+                self.cmdline.clear();
+                Effect::None
+            }
+            K::Ch('n') => {
+                self.find_next(self.search_back);
+                Effect::None
+            }
+            K::Ch('N') => {
+                self.find_next(!self.search_back);
+                Effect::None
+            }
+            // Enter on a task ticks it
+            K::Enter => {
+                if let Some(t) = toggle_task(&self.lines[r]) {
+                    self.snap();
+                    self.lines[r] = t;
+                    return Effect::Changed;
+                }
+                if r + 1 < self.lines.len() {
+                    self.row += 1;
+                    self.first_non_blank();
+                }
+                Effect::None
+            }
+            K::Esc => {
+                self.pending.clear();
+                self.count.clear();
+                Effect::None
+            }
+            _ => Effect::None,
+        }
+    }
+
+    fn word_end_from_cursor(&self, big: bool, n: usize) -> (usize, usize) {
+        let cs = chars(&self.lines[self.row]);
+        let mut p = (self.row, self.col);
+        for i in 0..n {
+            // on the last letter of a word already: `ce` there is that letter
+            let at_end = i == 0 && (p.1 + 1 >= cs.len() || class(cs[p.1 + 1], big) != class(cs[p.1], big));
+            if !at_end {
+                p = self.word_end(p, big);
+            }
+            if i + 1 < n {
+                p = self.word_end(p, big);
+            }
+        }
+        p
+    }
+
+    fn visual_key(&mut self, k: K) -> Effect {
+        let Some((a, b)) = self.selection() else { return Effect::None };
+        let linewise = self.mode == Mode::VisualLine;
+        let op = match k {
+            K::Esc | K::Ch('v') if self.mode == Mode::Visual => {
+                self.mode = Mode::Normal;
+                return Effect::None;
+            }
+            K::Esc | K::Ch('V') if linewise => {
+                self.mode = Mode::Normal;
+                return Effect::None;
+            }
+            K::Ch('v') => {
+                self.mode = Mode::Visual;
+                return Effect::None;
+            }
+            K::Ch('V') => {
+                self.mode = Mode::VisualLine;
+                return Effect::None;
+            }
+            K::Ch('o') => {
+                let here = (self.row, self.col);
+                (self.row, self.col) = self.anchor;
+                self.anchor = here;
+                return Effect::None;
+            }
+            K::Ch('d' | 'x') | K::Del => 'd',
+            K::Ch('c' | 's') => 'c',
+            K::Ch('y') => 'y',
+            K::Ch('>') => '>',
+            K::Ch('<') => '<',
+            K::Ch(':') => {
+                self.mode = Mode::Command;
+                return Effect::None;
+            }
+            _ => return Effect::None,
+        };
+        self.mode = Mode::Normal;
+        self.row = a.0;
+        self.col = a.1;
+        let m = if linewise { Mv { to: (b.0, 0), linewise: true, inclusive: false } } else { Mv { to: b, linewise: false, inclusive: true } };
+        self.operate(op, m)
+    }
+
+    fn start_insert(&mut self, col: usize) -> Effect {
+        self.snap();
+        self.mode = Mode::Insert;
+        self.col = col;
+        Effect::None
+    }
+}
+
+/// "- ", "* ", "- [ ] ", "1. " (with its indent) at the start of a line.
+pub fn list_marker(line: &str) -> Option<&str> {
+    let ind = line.len() - line.trim_start().len();
+    let rest = &line[ind..];
+    for m in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "> "] {
+        if rest.starts_with(m) {
+            return Some(&line[..ind + m.len()]);
+        }
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && rest[digits..].starts_with(". ") {
+        return Some(&line[..ind + digits + 2]);
+    }
+    None
+}
+
+/// The marker for the next item: a ticked task becomes an open one, 1. becomes 2.
+fn next_marker(m: &str) -> String {
+    let ind = m.len() - m.trim_start().len();
+    let rest = m.trim_start();
+    if rest.starts_with("- [x] ") || rest.starts_with("- [X] ") {
+        return format!("{}- [ ] ", &m[..ind]);
+    }
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if let Ok(n) = digits.parse::<u64>() {
+        return format!("{}{}. ", &m[..ind], n + 1);
+    }
+    m.to_string()
+}
+
+/// "- [ ] x" ⇄ "- [x] x"
+pub fn toggle_task(line: &str) -> Option<String> {
+    let ind = line.len() - line.trim_start().len();
+    let rest = &line[ind..];
+    if let Some(t) = rest.strip_prefix("- [ ] ") {
+        Some(format!("{}- [x] {t}", &line[..ind]))
+    } else {
+        rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")).map(|t| format!("{}- [ ] {t}", &line[..ind]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ed(text: &str) -> Ed {
+        Ed::new(text)
+    }
+
+    fn keys(e: &mut Ed, s: &str) {
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            let k = match c {
+                '\u{1b}' => K::Esc,
+                '\n' => K::Enter,
+                '\u{8}' => K::Back,
+                '^' if it.peek().is_some_and(|n| n.is_ascii_lowercase()) => K::Ctrl(it.next().unwrap()),
+                c => K::Ch(c),
+            };
+            e.key(k);
+        }
+    }
+
+    #[test]
+    fn moving_around() {
+        let mut e = ed("hello world foo\nsecond line\n\nfourth");
+        keys(&mut e, "w");
+        assert_eq!((e.row, e.col), (0, 6));
+        keys(&mut e, "e");
+        assert_eq!((e.row, e.col), (0, 10));
+        keys(&mut e, "$");
+        assert_eq!((e.row, e.col), (0, 14));
+        keys(&mut e, "w");
+        assert_eq!((e.row, e.col), (1, 0));
+        keys(&mut e, "b");
+        assert_eq!((e.row, e.col), (0, 12));
+        keys(&mut e, "G");
+        assert_eq!(e.row, 3);
+        keys(&mut e, "gg");
+        assert_eq!(e.row, 0);
+        keys(&mut e, "2G");
+        assert_eq!(e.row, 1);
+        keys(&mut e, "}");
+        assert_eq!(e.row, 2);
+        keys(&mut e, "gg0fw");
+        assert_eq!(e.col, 6);
+        keys(&mut e, "0to");
+        assert_eq!(e.col, 3);
+        keys(&mut e, ";");
+        assert_eq!(e.col, 6);
+        keys(&mut e, "3l");
+        assert_eq!(e.col, 9);
+        // j keeps the wanted column
+        let mut e = ed("abcdef\nab\nabcdef");
+        keys(&mut e, "4ljj");
+        assert_eq!((e.row, e.col), (2, 4));
+    }
+
+    #[test]
+    fn deleting_changing_yanking() {
+        let mut e = ed("one two three\nfour\nfive");
+        keys(&mut e, "dw");
+        assert_eq!(e.lines[0], "two three");
+        keys(&mut e, "cwTWO\u{1b}");
+        assert_eq!(e.lines[0], "TWO three");
+        keys(&mut e, "j");
+        keys(&mut e, "dd");
+        assert_eq!(e.lines, vec!["TWO three", "five"]);
+        keys(&mut e, "P");
+        assert_eq!(e.lines, vec!["TWO three", "four", "five"]);
+        keys(&mut e, "gg2dd");
+        assert_eq!(e.lines, vec!["five"]);
+        keys(&mut e, "u");
+        assert_eq!(e.lines, vec!["TWO three", "four", "five"]);
+        keys(&mut e, "^r");
+        assert_eq!(e.lines, vec!["five"]);
+        keys(&mut e, "u");
+        let mut e = ed("alpha beta gamma");
+        keys(&mut e, "wdiw");
+        assert_eq!(e.lines[0], "alpha  gamma");
+        let mut e = ed("alpha beta gamma");
+        keys(&mut e, "wdaw");
+        assert_eq!(e.lines[0], "alpha gamma");
+        keys(&mut e, "0yiwwP");
+        assert_eq!(e.lines[0], "alpha alphagamma");
+        let mut e = ed("abc def");
+        keys(&mut e, "D");
+        assert_eq!(e.lines[0], "");
+        let mut e = ed("abc def");
+        keys(&mut e, "wCxyz\u{1b}");
+        assert_eq!(e.lines[0], "abc xyz");
+        let mut e = ed("abcdef");
+        keys(&mut e, "3x");
+        assert_eq!(e.lines[0], "def");
+        keys(&mut e, "rX");
+        assert_eq!(e.lines[0], "Xef");
+        keys(&mut e, "~");
+        assert_eq!(e.lines[0], "xef");
+        let mut e = ed("a\nb");
+        keys(&mut e, "J");
+        assert_eq!(e.lines, vec!["a b"]);
+        let mut e = ed("x y z");
+        keys(&mut e, "dt ");
+        assert_eq!(e.lines[0], " y z");
+        keys(&mut e, "df ");
+        assert_eq!(e.lines[0], "z");
+    }
+
+    #[test]
+    fn inserting() {
+        let mut e = ed("");
+        keys(&mut e, "ihello\u{1b}");
+        assert_eq!(e.lines[0], "hello");
+        assert_eq!(e.col, 4);
+        keys(&mut e, "A world\nnext\u{1b}");
+        assert_eq!(e.lines, vec!["hello world", "next"]);
+        keys(&mut e, "Oabove\u{1b}");
+        assert_eq!(e.lines, vec!["hello world", "above", "next"]);
+        keys(&mut e, "Ix \u{1b}");
+        assert_eq!(e.lines[1], "x above");
+        keys(&mut e, "A two words^w\u{1b}");
+        assert_eq!(e.lines[1], "x above two ");
+        // Backspace at the start joins
+        let mut e = ed("ab\ncd");
+        keys(&mut e, "ji\u{8}\u{1b}");
+        assert_eq!(e.lines, vec!["abcd"]);
+    }
+
+    #[test]
+    fn lists_carry_on() {
+        let mut e = ed("- first");
+        // Enter on an empty item ends the list on that line
+        keys(&mut e, "A\nsecond\n\nafter\u{1b}");
+        assert_eq!(e.lines, vec!["- first", "- second", "after"]);
+        let mut e = ed("1. one");
+        keys(&mut e, "A\ntwo\u{1b}");
+        assert_eq!(e.lines, vec!["1. one", "2. two"]);
+        let mut e = ed("- [x] done");
+        keys(&mut e, "otodo\u{1b}");
+        assert_eq!(e.lines, vec!["- [x] done", "- [ ] todo"]);
+        keys(&mut e, "\n");
+        assert_eq!(e.lines[1], "- [x] todo");
+        keys(&mut e, "\n");
+        assert_eq!(e.lines[1], "- [ ] todo");
+    }
+
+    #[test]
+    fn visual_and_indent() {
+        let mut e = ed("one two three");
+        keys(&mut e, "wvey");
+        assert_eq!(e.reg.text, "two");
+        keys(&mut e, "0vlld");
+        assert_eq!(e.lines[0], " two three");
+        let mut e = ed("a\nb\nc");
+        keys(&mut e, "Vjd");
+        assert_eq!(e.lines, vec!["c"]);
+        let mut e = ed("a\nb");
+        keys(&mut e, ">>j>>");
+        assert_eq!(e.lines, vec!["  a", "  b"]);
+        keys(&mut e, "<<");
+        assert_eq!(e.lines, vec!["  a", "b"]);
+        let mut e = ed("a\nb\nc");
+        keys(&mut e, "Vj>");
+        assert_eq!(e.lines, vec!["  a", "  b", "c"]);
+    }
+
+    #[test]
+    fn commands_and_search() {
+        let mut e = ed("alpha\nbeta\ngamma beta");
+        keys(&mut e, "/beta\n");
+        assert_eq!((e.row, e.col), (1, 0));
+        keys(&mut e, "n");
+        assert_eq!((e.row, e.col), (2, 6));
+        keys(&mut e, "n");
+        assert_eq!((e.row, e.col), (1, 0));
+        keys(&mut e, "N");
+        assert_eq!((e.row, e.col), (2, 6));
+        assert_eq!(e.key(K::Ch(':')), Effect::None);
+        for c in "sum".chars() {
+            e.key(K::Ch(c));
+        }
+        assert_eq!(e.key(K::Enter), Effect::Cmd("sum".into()));
+        keys(&mut e, ":1\n");
+        assert_eq!(e.row, 0);
+        for (cmd, fx) in [("w", Effect::Save), ("q", Effect::Quit), ("wq", Effect::SaveQuit)] {
+            e.key(K::Ch(':'));
+            for c in cmd.chars() {
+                e.key(K::Ch(c));
+            }
+            assert_eq!(e.key(K::Enter), fx);
+        }
+    }
+
+    #[test]
+    fn pasting_text_from_outside() {
+        let mut e = ed("ab");
+        keys(&mut e, "a");
+        e.insert_text("XY\nZ");
+        assert_eq!(e.lines, vec!["aXY", "Zb"]);
+        assert_eq!((e.row, e.col), (1, 1));
+    }
+
+    #[test]
+    fn markers() {
+        assert_eq!(list_marker("  - item"), Some("  - "));
+        assert_eq!(list_marker("12. x"), Some("12. "));
+        assert_eq!(list_marker("plain"), None);
+        assert_eq!(next_marker("3. "), "4. ");
+        assert_eq!(toggle_task("  - [ ] a"), Some("  - [x] a".into()));
+        assert_eq!(toggle_task("- a"), None);
+    }
+}

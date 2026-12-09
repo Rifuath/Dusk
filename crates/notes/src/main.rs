@@ -1,0 +1,1739 @@
+//! dusk-notes: Markdown notes with vim keys, kept with your class days.
+//!
+//! Left: your notes (every context, or just the course you're in), #tags, and the dates that
+//! are coming up (from any note, yours or Claude's). Right: the note, in a vim editor, with the
+//! Markdown styled as you type and pictures shown under their line.
+//!
+//!   dusk-notes                 today's note of the running session, else every note
+//!   dusk-notes FILE.md         that note
+//!   dusk-notes --claude day|course|all [DIR]   ask Claude to write its note (no window)
+
+use cairo::{Context, Format, ImageSurface};
+use dusk_core::notebook::{self, Dated, Note};
+use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
+use dusk_core::{ctx, Config, Palette, Rgb};
+use dusk_notes::claude::{self, Scope};
+use dusk_notes::md;
+use dusk_notes::vim::{Ed, Effect, Mode, K};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::wrapper::ConnectionExt as _;
+
+const SIDE: f64 = 330.0;
+const ROW: f64 = 50.0;
+const STATUS: f64 = 30.0;
+
+const I_NOTES: &str = "\u{f082e}";
+const I_TAG: &str = "\u{f0423}";
+const I_DATE: &str = "\u{f00ed}";
+const I_CLAUDE: &str = "\u{f0674}";
+const I_NOTE: &str = "\u{f0219}";
+const I_SEARCH: &str = "\u{f0349}";
+
+enum Msg {
+    X(Event),
+    Claude(Result<String, String>, Scope, Option<String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum View {
+    Notes,
+    Tags,
+    Dates,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    List,
+    Editor,
+}
+
+struct Open {
+    path: PathBuf,
+    ed: Ed,
+    saved: String,
+    /// First line on screen.
+    top: usize,
+    /// When it last changed (autosave in insert mode after a pause).
+    edited: Option<Instant>,
+}
+
+struct Job {
+    scope: Scope,
+    ask: Option<String>,
+    started: Instant,
+    pid: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    Row(usize),
+    Tab(View),
+    Scope,
+    ClearTag,
+    Editor,
+}
+
+/// A line drawn in the editor, for clicks.
+struct Drawn {
+    row: usize,
+    x: f64,
+    y: f64,
+    h: f64,
+    layout: pango::Layout,
+}
+
+struct App {
+    pal: Palette,
+    font: Font,
+    all: Vec<Note>,
+    texts: HashMap<PathBuf, String>,
+    dates: Vec<Dated>,
+    view: View,
+    focus: Focus,
+    /// Only this course: (context, session).
+    scope: Option<(String, String)>,
+    tag: Option<String>,
+    query: String,
+    searching: bool,
+    sel: usize,
+    list_top: usize,
+    open: Option<Open>,
+    job: Option<Job>,
+    /// A message for a moment: (text, is it bad news).
+    note: Option<(String, bool)>,
+    images: HashMap<PathBuf, Option<ImageSurface>>,
+    hits: Vec<(f64, f64, f64, f64, Hit)>,
+    drawn: Vec<Drawn>,
+    mouse: (f64, f64),
+    quit: bool,
+}
+
+// ------------------------------------------------------------------ the notes and their list
+
+enum Row<'a> {
+    Note(&'a Note),
+    Tag(String, usize),
+    Date(&'a Dated),
+}
+
+impl App {
+    fn new(pal: Palette, font: Font) -> App {
+        App {
+            pal,
+            font,
+            all: vec![],
+            texts: HashMap::new(),
+            dates: vec![],
+            view: View::Notes,
+            focus: Focus::List,
+            scope: None,
+            tag: None,
+            query: String::new(),
+            searching: false,
+            sel: 0,
+            list_top: 0,
+            open: None,
+            job: None,
+            note: None,
+            images: HashMap::new(),
+            hits: vec![],
+            drawn: vec![],
+            mouse: (0.0, 0.0),
+            quit: false,
+        }
+    }
+
+    fn reload(&mut self) {
+        self.all = notebook::all();
+        self.texts = self.all.iter().filter_map(|n| std::fs::read_to_string(&n.path).ok().map(|t| (n.path.clone(), t.to_lowercase()))).collect();
+        self.dates = notebook::upcoming(&self.all, chrono::Local::now().date_naive());
+    }
+
+    fn in_scope(&self, n: &Note) -> bool {
+        match &self.scope {
+            Some((c, s)) => n.context == *c && n.session == *s,
+            None => true,
+        }
+    }
+
+    fn shown_notes(&self) -> Vec<&Note> {
+        let q = self.query.to_lowercase();
+        self.all
+            .iter()
+            .filter(|n| self.in_scope(n))
+            .filter(|n| self.tag.as_ref().is_none_or(|t| n.tags.contains(t)))
+            .filter(|n| {
+                q.is_empty() || n.title.to_lowercase().contains(&q) || n.place().to_lowercase().contains(&q) || self.texts.get(&n.path).is_some_and(|t| t.contains(&q))
+            })
+            .collect()
+    }
+
+    fn rows(&self) -> Vec<Row<'_>> {
+        match self.view {
+            View::Notes => self.shown_notes().into_iter().map(Row::Note).collect(),
+            View::Tags => {
+                let mut count: Vec<(String, usize)> = vec![];
+                for n in self.all.iter().filter(|n| self.in_scope(n)) {
+                    for t in &n.tags {
+                        match count.iter_mut().find(|(x, _)| x == t) {
+                            Some(c) => c.1 += 1,
+                            None => count.push((t.clone(), 1)),
+                        }
+                    }
+                }
+                count.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                count.into_iter().map(|(t, n)| Row::Tag(t, n)).collect()
+            }
+            View::Dates => self
+                .dates
+                .iter()
+                .filter(|d| self.all.iter().find(|n| n.path == d.note).is_some_and(|n| self.in_scope(n)))
+                .map(Row::Date)
+                .collect(),
+        }
+    }
+
+    fn scope_label(&self) -> String {
+        match &self.scope {
+            Some((c, s)) => format!("{c} › {s}"),
+            None => "Every context".into(),
+        }
+    }
+
+    fn say(&mut self, text: impl Into<String>, bad: bool) {
+        self.note = Some((text.into(), bad));
+    }
+
+    // -------------------------------------------------------------- opening and saving
+
+    fn save(&mut self) {
+        let Some(o) = &mut self.open else { return };
+        let text = o.ed.text();
+        if text == o.saved {
+            o.edited = None;
+            return;
+        }
+        // an empty note that was never saved isn't made
+        if !o.path.exists() && text.trim().is_empty() {
+            return;
+        }
+        if let Some(d) = o.path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        match std::fs::write(&o.path, &text) {
+            Ok(()) => {
+                o.saved = text;
+                o.edited = None;
+                self.reload();
+            }
+            Err(e) => self.say(format!("Couldn't save: {e}"), true),
+        }
+    }
+
+    fn open_path(&mut self, path: &Path, at_line: Option<usize>) {
+        self.save();
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut ed = Ed::new(&text);
+        let saved = if path.exists() { ed.text() } else { String::new() };
+        if let Some(l) = at_line {
+            ed.row = l.min(ed.lines.len() - 1);
+        }
+        self.open = Some(Open { path: path.to_path_buf(), ed, saved, top: at_line.unwrap_or(0).saturating_sub(3), edited: None });
+        self.focus = Focus::Editor;
+    }
+
+    fn open_note(&self) -> Option<&Note> {
+        let o = self.open.as_ref()?;
+        self.all.iter().find(|n| n.path == o.path)
+    }
+
+    /// What the open note is about, for Claude: its day, its course, or everything.
+    fn open_scope(&self) -> Scope {
+        if let Some(n) = self.open_note() {
+            return Scope::of(n);
+        }
+        // a new day note not saved yet
+        if let Some(o) = &self.open {
+            if let Some(s) = scope_of_path(&o.path) {
+                return s;
+            }
+        }
+        match &self.scope {
+            Some((c, s)) => ctx::session(c, s).map(|(_, x)| Scope::Session(x.dir, c.clone(), s.clone())).unwrap_or(Scope::All),
+            None => Scope::All,
+        }
+    }
+
+    /// `n`: today's note of the running session, else a new note in the course or in Normal.
+    fn new_note(&mut self) {
+        if let Some(a) = ctx::active() {
+            if self.scope.as_ref().is_none_or(|(c, s)| *c == a.context && *s == a.session) {
+                let p = notebook::day_note(&a.day);
+                self.open_path(&p, None);
+                if let Some(o) = &mut self.open {
+                    o.ed.row = o.ed.lines.len() - 1;
+                }
+                return;
+            }
+        }
+        let p = match &self.scope {
+            Some((c, s)) => match ctx::session(c, s) {
+                Some((_, x)) => {
+                    let n = notebook::new_normal_note();
+                    x.dir.join(n.file_name().unwrap_or_default())
+                }
+                None => notebook::new_normal_note(),
+            },
+            None => notebook::new_normal_note(),
+        };
+        self.open_path(&p, None);
+        if let Some(o) = &mut self.open {
+            o.ed.key(K::Ch('i'));
+            for c in "# ".chars() {
+                o.ed.key(K::Ch(c));
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Claude
+
+    fn ask_claude(&mut self, scope: Scope, ask: Option<String>, tx: &Sender<Msg>) {
+        if self.job.is_some() {
+            self.say("Claude is still on the last one (:stop to stop it)", true);
+            return;
+        }
+        self.save();
+        match claude::start(&scope, ask.as_deref()) {
+            Ok(child) => {
+                let pid = child.id();
+                self.job = Some(Job { scope: scope.clone(), ask: ask.clone(), started: Instant::now(), pid });
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let r = claude::finish(child);
+                    let _ = tx.send(Msg::Claude(r, scope, ask));
+                });
+            }
+            Err(e) => self.say(e, true),
+        }
+    }
+
+    fn claude_done(&mut self, r: Result<String, String>, scope: Scope, ask: Option<String>) {
+        let stopped = self.job.take().is_none();
+        self.reload();
+        match r {
+            Ok(answer) => {
+                let note = scope.note();
+                let what = match &ask {
+                    Some(_) => format!("Claude answered in {}", short_path(&note)),
+                    None => format!("Claude wrote its notes on {}", scope.label()),
+                };
+                notify(&what, ask.as_ref().map(|_| answer.as_str()).unwrap_or(""));
+                // show it (unless you're typing in another note)
+                let busy = self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Insert && o.path != note);
+                if !busy {
+                    let end = ask.is_some();
+                    self.open_path(&note, None);
+                    if let Some(o) = &mut self.open {
+                        if end {
+                            // the answer is the last section
+                            let at = o.ed.lines.iter().rposition(|l| l.starts_with("## Q:")).unwrap_or(0);
+                            o.ed.row = at;
+                            o.top = at;
+                        }
+                    }
+                }
+                self.say(what, false);
+            }
+            Err(_) if stopped => self.say("Stopped Claude", false),
+            Err(e) => self.say(format!("Claude: {e}"), true),
+        }
+    }
+
+    // -------------------------------------------------------------- commands (:sum, :ask …)
+
+    fn command(&mut self, cmd: &str, tx: &Sender<Msg>) {
+        let (name, arg) = cmd.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((cmd, ""));
+        match name {
+            "sum" | "summary" | "summarise" | "summarize" | "claude" => {
+                let s = self.open_scope();
+                self.ask_claude(s, None, tx);
+            }
+            "course" => {
+                let s = self.open_scope().course();
+                self.ask_claude(s, None, tx);
+            }
+            "overview" | "all" => self.ask_claude(Scope::All, None, tx),
+            "ask" if !arg.is_empty() => {
+                let s = self.open_scope().course();
+                self.ask_claude(s, Some(arg.to_string()), tx);
+            }
+            "ask" => self.say("Write the question after it: :ask when is the exam?", true),
+            "stop" => match &self.job {
+                Some(j) => {
+                    let _ = std::process::Command::new("kill").arg(j.pid.to_string()).status();
+                    self.job = None;
+                }
+                None => self.say("Claude isn't working on anything", false),
+            },
+            "shots" | "pics" => self.insert_shots(),
+            "new" => self.new_note(),
+            "e" | "edit" if !arg.is_empty() => {
+                let p = expand(arg, self.open.as_ref().map(|o| o.path.as_path()));
+                self.open_path(&p, None);
+            }
+            "folder" | "open" => {
+                if let Some(o) = &self.open {
+                    if let Some(d) = o.path.parent() {
+                        let _ = std::fs::create_dir_all(d);
+                        spawn("xdg-open", &[&d.to_string_lossy()]);
+                    }
+                }
+            }
+            _ => self.say(format!("Not a command: {cmd}  (try :sum :course :overview :ask … :shots :stop)"), true),
+        }
+    }
+
+    /// `:shots`: a picture line for each screenshot of the day that the note doesn't show yet.
+    fn insert_shots(&mut self) {
+        let Some(o) = &mut self.open else { return };
+        let Some(dir) = o.path.parent() else { return };
+        let shots = dir.join("Screenshots");
+        let mut files: Vec<String> = std::fs::read_dir(&shots)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| dusk_core::filekind::of(n) == Some(dusk_core::filekind::Kind::Picture))
+            .collect();
+        files.sort();
+        let text = o.ed.text();
+        let new: Vec<String> = files.into_iter().filter(|f| !text.contains(f.as_str()) && !text.contains(&f.replace(' ', "%20"))).map(|f| format!("![{}](<Screenshots/{f}>)", f.trim_end_matches(".png"))).collect();
+        if new.is_empty() {
+            self.say("No new screenshots today", false);
+            return;
+        }
+        let n = new.len();
+        let at = o.ed.row + 1;
+        for (i, l) in new.into_iter().enumerate() {
+            o.ed.lines.insert(at + i, l);
+        }
+        o.ed.row = at + n - 1;
+        o.edited = Some(Instant::now());
+        self.save();
+        self.say(format!("Added {n} screenshot{}", if n == 1 { "" } else { "s" }), false);
+    }
+
+    /// Ctrl+V: a picture on the clipboard is saved next to the note; text is typed in.
+    fn paste(&mut self) {
+        let Some(o) = &mut self.open else { return };
+        let targets = dusk_core::sys::output("xclip", &["-o", "-selection", "clipboard", "-t", "TARGETS"]);
+        if targets.lines().any(|t| t.trim() == "image/png") {
+            let dir = o.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let name = format!("Pasted {}.png", chrono::Local::now().format("%H-%M-%S"));
+            let _ = std::fs::create_dir_all(&dir);
+            let ok = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("xclip -o -selection clipboard -t image/png > {}", sh_quote(&dir.join(&name).to_string_lossy())))
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                let line = format!("![{}](<{name}>)", name.trim_end_matches(".png"));
+                if o.ed.lines[o.ed.row].trim().is_empty() {
+                    o.ed.lines[o.ed.row] = line;
+                } else {
+                    o.ed.lines.insert(o.ed.row + 1, line);
+                    o.ed.row += 1;
+                }
+                o.ed.col = 0;
+                o.edited = Some(Instant::now());
+            }
+        } else if let Some(t) = std::process::Command::new("xclip").args(["-o", "-selection", "clipboard"]).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) {
+            o.ed.insert_text(&t.replace("\r\n", "\n"));
+            o.edited = Some(Instant::now());
+        }
+    }
+
+    // -------------------------------------------------------------- keys
+
+    fn key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
+        self.note = None;
+        if self.focus == Focus::Editor && self.open.is_some() {
+            self.editor_key(key, ctrl, tx);
+        } else {
+            self.list_key(key, ctrl, tx);
+        }
+    }
+
+    fn editor_key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
+        let Some(o) = &mut self.open else { return };
+        let normal = o.ed.mode == Mode::Normal && o.ed.pending().is_empty();
+        // the app's own keys
+        if ctrl && key == Key::Char('s') {
+            self.save();
+            self.say("Saved", false);
+            return;
+        }
+        if normal && key == Key::Tab {
+            self.save();
+            self.focus = Focus::List;
+            return;
+        }
+        // gx / gf: open the link or file under the cursor
+        if o.ed.mode == Mode::Normal && o.ed.pending() == "g" && matches!(key, Key::Char('x' | 'f')) {
+            o.ed.key(K::Esc);
+            let line = &o.ed.lines[o.ed.row];
+            let at = line.char_indices().nth(o.ed.col).map_or(line.len(), |(b, _)| b);
+            let target = md::link_at(line, at).or_else(|| md::image(line).map(String::from));
+            match target {
+                Some(t) if t.starts_with("http") => spawn("xdg-open", &[&t]),
+                Some(t) => {
+                    let p = expand(&t, Some(&o.path));
+                    if p.extension().is_some_and(|e| e == "md") {
+                        let p = p.clone();
+                        self.open_path(&p, None);
+                    } else {
+                        spawn("xdg-open", &[&p.to_string_lossy()]);
+                    }
+                }
+                None => self.say("No link under the cursor", false),
+            }
+            return;
+        }
+        let k = match (key, ctrl) {
+            (Key::Char(c), true) => K::Ctrl(c.to_ascii_lowercase()),
+            (Key::Char(c), false) => K::Ch(c),
+            (Key::Enter, _) => K::Enter,
+            (Key::Escape, _) => K::Esc,
+            (Key::Backspace, _) => K::Back,
+            (Key::Delete, _) => K::Del,
+            (Key::Tab, _) => K::Tab,
+            (Key::Up, _) => K::Up,
+            (Key::Down, _) => K::Down,
+            (Key::Left, _) => K::Left,
+            (Key::Right, _) => K::Right,
+            (Key::Home, _) => K::Home,
+            (Key::End, _) => K::End,
+            (Key::PageUp, _) => K::PgUp,
+            (Key::PageDown, _) => K::PgDn,
+            _ => return,
+        };
+        // Ctrl+[ is Esc
+        let k = if k == K::Ctrl('[') { K::Esc } else { k };
+        let fx = o.ed.key(k);
+        if let Some(t) = o.ed.last_copy.take() {
+            copy(&t);
+        }
+        if o.ed.text() != o.saved {
+            o.edited.get_or_insert_with(Instant::now);
+        }
+        let insert = o.ed.mode == Mode::Insert;
+        if let Some(m) = o.ed.message.clone() {
+            self.say(m, false);
+        }
+        match fx {
+            Effect::Changed if !insert => self.save(),
+            Effect::Save => {
+                self.save();
+                self.say("Saved", false);
+            }
+            Effect::Quit | Effect::SaveQuit => {
+                self.save();
+                self.focus = Focus::List;
+            }
+            Effect::Copy(t) => copy(&t),
+            Effect::Paste => self.paste(),
+            Effect::Cmd(c) => self.command(&c, tx),
+            _ => {}
+        }
+    }
+
+    fn list_key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
+        let n = self.rows().len();
+        if self.searching {
+            match key {
+                Key::Escape => {
+                    self.searching = false;
+                    self.query.clear();
+                }
+                Key::Enter | Key::Down | Key::Tab => self.searching = false,
+                Key::Backspace => {
+                    if self.query.pop().is_none() {
+                        self.searching = false;
+                    }
+                }
+                Key::Char('u') if ctrl => self.query.clear(),
+                Key::Char(c) if !ctrl => self.query.push(c),
+                _ => {}
+            }
+            self.sel = 0;
+            return;
+        }
+        let k = match (key, ctrl) {
+            (Key::Char('d'), true) => Key::PageDown,
+            (Key::Char('u'), true) => Key::PageUp,
+            (Key::Char('['), true) | (Key::Char('c'), true) => Key::Escape,
+            (k, _) => k,
+        };
+        if self.quit_armed(&k) {
+            return;
+        }
+        match k {
+            Key::Char('j') | Key::Down => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
+            Key::Char('k') | Key::Up => self.sel = self.sel.saturating_sub(1),
+            Key::Char('g') | Key::Home => self.sel = 0,
+            Key::Char('G') | Key::End => self.sel = n.saturating_sub(1),
+            Key::PageDown => self.sel = (self.sel + 6).min(n.saturating_sub(1)),
+            Key::PageUp => self.sel = self.sel.saturating_sub(6),
+            Key::Enter | Key::Char('l') | Key::Right | Key::Char(' ') => self.choose(),
+            Key::Char('h') | Key::Left if self.view != View::Notes => self.set_view(View::Notes),
+            Key::Escape if self.view != View::Notes => self.set_view(View::Notes),
+            Key::Escape if self.tag.is_some() => {
+                self.tag = None;
+                self.sel = 0;
+            }
+            Key::Escape if !self.query.is_empty() => {
+                self.query.clear();
+                self.sel = 0;
+            }
+            Key::Escape | Key::Char('q') => {
+                self.save();
+                self.quit = true;
+            }
+            Key::Char('/') => {
+                self.set_view(View::Notes);
+                self.searching = true;
+            }
+            Key::Char('n') => self.new_note(),
+            Key::Char('t') => self.set_view(if self.view == View::Tags { View::Notes } else { View::Tags }),
+            Key::Char('d') => self.set_view(if self.view == View::Dates { View::Notes } else { View::Dates }),
+            Key::Char('a') => self.toggle_scope(),
+            Key::Char('x') => {
+                self.tag = None;
+                self.sel = 0;
+            }
+            Key::Char('r') => {
+                self.reload();
+                self.say("Read again", false);
+            }
+            Key::Tab if self.open.is_some() => self.focus = Focus::Editor,
+            Key::Char(c @ ('c' | 'C' | 'O')) => {
+                let base = match self.rows().get(self.sel) {
+                    Some(Row::Note(n)) => Scope::of(n),
+                    _ => self.open_scope(),
+                };
+                let s = match c {
+                    'c' => base,
+                    'C' => base.course(),
+                    _ => Scope::All,
+                };
+                self.ask_claude(s, None, tx);
+            }
+            Key::Char(d @ '1'..='9') => {
+                let i = d as usize - '1' as usize;
+                if i < n {
+                    self.sel = i;
+                    self.choose();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Nothing destructive here, so `q` just quits; kept as a hook for the footer.
+    fn quit_armed(&mut self, _k: &Key) -> bool {
+        false
+    }
+
+    fn set_view(&mut self, v: View) {
+        self.view = v;
+        self.sel = 0;
+        self.list_top = 0;
+    }
+
+    fn toggle_scope(&mut self) {
+        if self.scope.is_some() {
+            self.scope = None;
+        } else if let Some(a) = ctx::active() {
+            self.scope = Some((a.context, a.session));
+        } else {
+            let pick = match self.rows().get(self.sel) {
+                Some(Row::Note(n)) if !n.context.is_empty() => Some((n.context.clone(), n.session.clone())),
+                _ => self.open_note().filter(|n| !n.context.is_empty()).map(|n| (n.context.clone(), n.session.clone())),
+            };
+            match pick {
+                Some(p) => self.scope = Some(p),
+                None => self.say("Pick a note of a course first", false),
+            }
+        }
+        self.sel = 0;
+        self.list_top = 0;
+    }
+
+    fn choose(&mut self) {
+        let what = match self.rows().get(self.sel) {
+            Some(Row::Note(n)) => Some((n.path.clone(), None, None)),
+            Some(Row::Tag(t, _)) => Some((PathBuf::new(), None, Some(t.clone()))),
+            Some(Row::Date(d)) => Some((d.note.clone(), Some(d.line), None)),
+            None => None,
+        };
+        match what {
+            Some((_, _, Some(tag))) => {
+                self.tag = Some(tag);
+                self.set_view(View::Notes);
+            }
+            Some((p, line, None)) => self.open_path(&p, line),
+            None => {}
+        }
+    }
+
+    fn click(&mut self, x: f64, y: f64) {
+        self.note = None;
+        let hit = self.hits.iter().rev().find(|(hx, hy, w, h, _)| x >= *hx && x < hx + w && y >= *hy && y < hy + h).map(|h| h.4);
+        match hit {
+            Some(Hit::Row(i)) => {
+                self.focus = Focus::List;
+                self.sel = i;
+                self.choose();
+            }
+            Some(Hit::Tab(v)) => {
+                self.focus = Focus::List;
+                self.set_view(v);
+            }
+            Some(Hit::Scope) => self.toggle_scope(),
+            Some(Hit::ClearTag) => {
+                self.tag = None;
+                self.sel = 0;
+            }
+            Some(Hit::Editor) => {
+                self.focus = Focus::Editor;
+                let at = self.drawn.iter().find(|d| y >= d.y && y < d.y + d.h).map(|d| {
+                    let (inside, idx, trailing) = d.layout.xy_to_index(((x - d.x) * pango::SCALE as f64) as i32, ((y - d.y) * pango::SCALE as f64) as i32);
+                    let _ = inside;
+                    (d.row, idx as usize + trailing as usize)
+                });
+                if let (Some((row, byte)), Some(o)) = (at, &mut self.open) {
+                    if o.ed.mode != Mode::Insert {
+                        o.ed.key(K::Esc);
+                    }
+                    let line = &o.ed.lines[row];
+                    o.ed.row = row;
+                    o.ed.col = line[..byte.min(line.len())].chars().count().min(line.chars().count().saturating_sub(1));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn wheel(&mut self, down: bool) {
+        if self.mouse.0 < SIDE {
+            let n = self.rows().len();
+            self.sel = if down { (self.sel + 3).min(n.saturating_sub(1)) } else { self.sel.saturating_sub(3) };
+        } else if let Some(o) = &mut self.open {
+            let last = o.ed.lines.len() - 1;
+            o.top = if down { (o.top + 3).min(last) } else { o.top.saturating_sub(3) };
+            o.ed.row = o.ed.row.clamp(o.top, last);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn scope_of_path(p: &Path) -> Option<Scope> {
+    let day_dir = p.parent()?;
+    let session_dir = day_dir.parent()?;
+    let ctx_dir = session_dir.parent()?;
+    let name = |d: &Path| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ctx::parse_day(&name(day_dir))?;
+    Some(Scope::Day(day_dir.to_path_buf(), name(ctx_dir), name(session_dir)))
+}
+
+fn short_path(p: &Path) -> String {
+    let h = dusk_core::config::home();
+    match p.strip_prefix(&h) {
+        Ok(r) => format!("~/{}", r.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+/// A path as written in a note: ~/…, absolute, or next to the note; %20 decoded.
+fn expand(t: &str, note: Option<&Path>) -> PathBuf {
+    let t = percent_decode(t.trim());
+    if let Some(r) = t.strip_prefix("~/") {
+        return dusk_core::config::home().join(r);
+    }
+    let p = PathBuf::from(&t);
+    if p.is_absolute() {
+        return p;
+    }
+    note.and_then(Path::parent).map(|d| d.join(&p)).unwrap_or(p)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn spawn(prog: &str, args: &[&str]) {
+    let _ = std::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+/// Put text on the clipboard (xclip stays to serve it).
+fn copy(text: &str) {
+    use std::io::Write;
+    if let Ok(mut c) = std::process::Command::new("xclip").args(["-selection", "clipboard", "-i"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        if let Some(mut i) = c.stdin.take() {
+            let _ = i.write_all(text.as_bytes());
+        }
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        });
+    }
+}
+
+fn notify(title: &str, body: &str) {
+    let body: String = body.chars().take(300).collect();
+    spawn("notify-send", &["-a", "Notes", "-i", "accessories-text-editor", title, &body]);
+}
+
+/// A picture, scaled to fit (cairo surface, premultiplied).
+fn load_image(p: &Path, max_w: u32, max_h: u32) -> Option<ImageSurface> {
+    let img = image::open(p).ok()?;
+    let img = if img.width() > max_w || img.height() > max_h { img.thumbnail(max_w, max_h) } else { img };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut surf = ImageSurface::create(Format::ARgb32, w as i32, h as i32).ok()?;
+    let stride = surf.stride() as usize;
+    {
+        let mut data = surf.data().ok()?;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let p = rgba.get_pixel(x as u32, y as u32).0;
+                let a = p[3] as u32;
+                let o = y * stride + x * 4;
+                data[o] = (p[2] as u32 * a / 255) as u8;
+                data[o + 1] = (p[1] as u32 * a / 255) as u8;
+                data[o + 2] = (p[0] as u32 * a / 255) as u8;
+                data[o + 3] = a as u8;
+            }
+        }
+    }
+    Some(surf)
+}
+
+// ------------------------------------------------------------------ drawing
+
+fn c16(c: Rgb) -> (u16, u16, u16) {
+    (c.0 as u16 * 257, c.1 as u16 * 257, c.2 as u16 * 257)
+}
+
+fn fg(list: &pango::AttrList, c: Rgb, s: usize, e: usize) {
+    let (r, g, b) = c16(c);
+    let mut a = pango::AttrColor::new_foreground(r, g, b);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn bg(list: &pango::AttrList, c: Rgb, s: usize, e: usize) {
+    let (r, g, b) = c16(c);
+    let mut a = pango::AttrColor::new_background(r, g, b);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn weight(list: &pango::AttrList, w: pango::Weight, s: usize, e: usize) {
+    let mut a = pango::AttrInt::new_weight(w);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn italic(list: &pango::AttrList, s: usize, e: usize) {
+    let mut a = pango::AttrInt::new_style(pango::Style::Italic);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn strike(list: &pango::AttrList, s: usize, e: usize) {
+    let mut a = pango::AttrInt::new_strikethrough(true);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn underline(list: &pango::AttrList, s: usize, e: usize) {
+    let mut a = pango::AttrInt::new_underline(pango::Underline::Single);
+    a.set_start_index(s as u32);
+    a.set_end_index(e as u32);
+    list.insert(a);
+}
+
+fn byte_of(line: &str, col: usize) -> usize {
+    line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
+}
+
+/// The styled layout of one line of the note.
+fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>) -> (pango::Layout, md::Kind) {
+    let p = &app.pal;
+    let l = pangocairo::functions::create_layout(cr);
+    l.set_font_description(Some(&app.font.desc));
+    l.set_width((width * pango::SCALE as f64) as i32);
+    l.set_wrap(pango::WrapMode::WordChar);
+    let shown = if text.is_empty() { " " } else { text };
+    l.set_text(shown);
+    let list = pango::AttrList::new();
+    let (kind, spans) = md::line(text, fenced);
+    let all = shown.len();
+    match kind {
+        md::Kind::Heading(n) => {
+            let mut a = pango::AttrFloat::new_scale(match n {
+                1 => 1.5,
+                2 => 1.3,
+                3 => 1.15,
+                _ => 1.05,
+            });
+            a.set_start_index(0);
+            a.set_end_index(all as u32);
+            list.insert(a);
+            weight(&list, pango::Weight::Bold, 0, all);
+            fg(&list, if n == 1 { p.accent } else { p.text }, 0, all);
+        }
+        md::Kind::Quote => {
+            fg(&list, p.subtext0, 0, all);
+            italic(&list, 0, all);
+        }
+        md::Kind::Code => fg(&list, p.peach.mix(p.text, 0.25), 0, all),
+        md::Kind::Rule => fg(&list, p.surface2, 0, all),
+        md::Kind::Text => fg(&list, p.subtext1, 0, all),
+    }
+    if kind == md::Kind::Code && text.trim_start().starts_with("```") {
+        fg(&list, p.overlay0, 0, all);
+    }
+    for s in spans {
+        let (a, b) = (s.start, s.end.min(text.len()));
+        if a >= b {
+            continue;
+        }
+        match s.style {
+            md::Style::Mark => fg(&list, p.overlay0, a, b),
+            md::Style::Bold => {
+                weight(&list, pango::Weight::Bold, a, b);
+                fg(&list, p.text, a, b);
+            }
+            md::Style::Italic => {
+                italic(&list, a, b);
+                fg(&list, p.text, a, b);
+            }
+            md::Style::Code => {
+                fg(&list, p.peach, a, b);
+                bg(&list, p.surface0, a, b);
+            }
+            md::Style::Link => {
+                fg(&list, p.blue, a, b);
+                underline(&list, a, b);
+            }
+            md::Style::Tag => {
+                fg(&list, p.accent, a, b);
+                bg(&list, p.accent.mix(p.base, 0.82), a, b);
+            }
+            md::Style::Done => {
+                fg(&list, p.overlay1, a, b);
+                strike(&list, a, b);
+            }
+            md::Style::Todo => {
+                fg(&list, p.accent, a, b);
+                weight(&list, pango::Weight::Bold, a, b);
+            }
+            md::Style::Date => {
+                fg(&list, p.yellow, a, b);
+                weight(&list, pango::Weight::Bold, a, b);
+            }
+        }
+    }
+    if let Some((a, b)) = sel {
+        bg(&list, p.surface2, a, b.min(all).max(a));
+    }
+    l.set_attributes(Some(&list));
+    (l, kind)
+}
+
+fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
+    let p = app.pal.clone();
+    app.hits.clear();
+    app.drawn.clear();
+    x::set(cr, p.base);
+    let _ = cr.paint();
+    draw_side(cr, app, h);
+    draw_editor(cr, app, w, h);
+    // the window's thin edge
+    x::set(cr, p.surface0);
+    cr.rectangle(SIDE, 0.0, 1.0, h);
+    let _ = cr.fill();
+}
+
+fn draw_side(cr: &Context, app: &mut App, h: f64) {
+    let p = app.pal.clone();
+    let f = &app.font;
+    let small = f.sized(0.88);
+    let bold = f.bold();
+    let active = app.focus == Focus::List;
+    x::set(cr, p.mantle);
+    cr.rectangle(0.0, 0.0, SIDE, h);
+    let _ = cr.fill();
+
+    // header: icon, title, where
+    let (cx, cy) = (34.0, 32.0);
+    x::set(cr, p.accent.mix(p.mantle, 0.8));
+    cr.arc(cx, cy, 18.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    f.sized(1.3).draw_centered(cr, I_NOTES, cx, cy, p.accent);
+    bold.draw(cr, "Notes", 62.0, 24.0, p.text);
+    let n = app.shown_notes().len();
+    let sub = format!("{} · {} note{}", app.scope_label(), n, if n == 1 { "" } else { "s" });
+    small.draw_clipped(cr, &sub, 62.0, 42.0, SIDE - 80.0, p.overlay1);
+    app.hits.push((62.0, 30.0, SIDE - 70.0, 22.0, Hit::Scope));
+
+    // tabs
+    let mut tx = 14.0;
+    let ty = 62.0;
+    for (v, label, icon) in [(View::Notes, "Notes", I_NOTE), (View::Tags, "Tags", I_TAG), (View::Dates, "Coming up", I_DATE)] {
+        let text = format!("{icon}  {label}");
+        let (tw, _) = small.measure(cr, &text);
+        let bw = tw + 22.0;
+        let on = app.view == v;
+        let hover = app.mouse.0 >= tx && app.mouse.0 < tx + bw && app.mouse.1 >= ty && app.mouse.1 < ty + 26.0;
+        if on || hover {
+            x::fill_rounded(cr, tx, ty, bw, 26.0, 9.0, if on { p.surface0 } else { p.surface0.mix(p.mantle, 0.5) });
+        }
+        let font = if on { small.bold() } else { small.sized(1.0) };
+        font.draw(cr, &text, tx + 11.0, ty + 13.0, if on { p.text } else { p.overlay1 });
+        app.hits.push((tx, ty, bw, 26.0, Hit::Tab(v)));
+        tx += bw + 6.0;
+    }
+
+    // search and filters
+    let mut y = 98.0;
+    if app.searching || !app.query.is_empty() || app.tag.is_some() {
+        let fw = SIDE - 28.0;
+        x::fill_rounded(cr, 14.0, y, fw, 28.0, 14.0, p.base);
+        x::set(cr, if app.searching { p.accent } else { p.surface1 });
+        cr.set_line_width(1.0);
+        x::rounded(cr, 14.5, y + 0.5, fw - 1.0, 27.0, 13.5);
+        let _ = cr.stroke();
+        f.draw_centered(cr, I_SEARCH, 30.0, y + 14.0, p.overlay1);
+        let mut qx = 44.0;
+        if let Some(t) = &app.tag {
+            let chip = format!("#{t}  ×");
+            let (cw, _) = small.measure(cr, &chip);
+            x::fill_rounded(cr, qx, y + 4.0, cw + 14.0, 20.0, 10.0, p.accent.mix(p.base, 0.78));
+            small.draw(cr, &chip, qx + 7.0, y + 14.0, p.accent);
+            app.hits.push((qx, y + 4.0, cw + 14.0, 20.0, Hit::ClearTag));
+            qx += cw + 20.0;
+        }
+        if app.query.is_empty() && !app.searching {
+        } else if app.query.is_empty() {
+            small.draw(cr, "Search notes…", qx, y + 14.0, p.overlay0);
+        } else {
+            qx += f.draw_clipped(cr, &app.query, qx, y + 14.0, 14.0 + fw - qx - 12.0, p.text);
+        }
+        if app.searching {
+            x::set(cr, p.accent);
+            cr.rectangle(qx + 1.0, y + 7.0, 2.0, 14.0);
+            let _ = cr.fill();
+        }
+        y += 36.0;
+    }
+
+    // rows
+    let foot = 50.0;
+    let list_h = h - y - foot;
+    let fits = ((list_h / ROW).floor() as usize).max(1);
+    let rows_len = app.rows().len();
+    app.sel = app.sel.min(rows_len.saturating_sub(1));
+    if app.sel < app.list_top {
+        app.list_top = app.sel;
+    } else if app.sel >= app.list_top + fits {
+        app.list_top = app.sel + 1 - fits;
+    }
+    let today = chrono::Local::now().date_naive();
+    let open_path = app.open.as_ref().map(|o| o.path.clone());
+    let mut hits = vec![];
+    if rows_len == 0 {
+        let (msg, hint) = match app.view {
+            View::Notes if !app.query.is_empty() || app.tag.is_some() => ("Nothing matches", "Esc clears the search"),
+            View::Notes => ("No notes yet", "n writes one · c asks Claude"),
+            View::Tags => ("No #tags yet", "Write #anything in a note"),
+            View::Dates => ("Nothing coming up", "Dates in notes show here (2026-12-20)"),
+        };
+        f.sized(2.0).draw_centered(cr, I_NOTES, SIDE / 2.0, y + 60.0, p.surface2);
+        bold.draw_centered(cr, msg, SIDE / 2.0, y + 98.0, p.subtext1);
+        small.draw_centered(cr, hint, SIDE / 2.0, y + 120.0, p.overlay1);
+    }
+    let rows = app.rows();
+    for (i, row) in rows.iter().enumerate().skip(app.list_top).take(fits) {
+        let ry = y + (i - app.list_top) as f64 * ROW;
+        let (rx, rw) = (8.0, SIDE - 16.0);
+        let selected = i == app.sel;
+        let hover = app.mouse.0 >= rx && app.mouse.0 < rx + rw && app.mouse.1 >= ry && app.mouse.1 < ry + ROW - 4.0;
+        if selected && active {
+            x::fill_rounded(cr, rx, ry, rw, ROW - 4.0, 10.0, p.surface0);
+        } else if selected || hover {
+            x::fill_rounded(cr, rx, ry, rw, ROW - 4.0, 10.0, p.surface0.mix(p.mantle, 0.5));
+        }
+        hits.push((rx, ry, rw, ROW - 4.0, Hit::Row(i)));
+        let (icon, colour, title, line2, right): (&str, Rgb, String, String, String) = match row {
+            Row::Note(n) => {
+                let tags = n.tags.iter().take(3).map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
+                let l2 = if tags.is_empty() { n.place() } else { format!("{} · {tags}", n.place()) };
+                let (icon, colour) = if n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md") { (I_CLAUDE, p.peach) } else { (I_NOTE, p.blue) };
+                (icon, colour, n.title.clone(), l2, String::new())
+            }
+            Row::Tag(t, c) => (I_TAG, p.accent, format!("#{t}"), format!("{c} note{}", if *c == 1 { "" } else { "s" }), String::new()),
+            Row::Date(d) => {
+                let place = app.all.iter().find(|n| n.path == d.note).map(|n| n.place()).unwrap_or_default();
+                let soon = (d.date - today).num_days() <= 7;
+                (I_DATE, if soon { p.peach } else { p.yellow }, d.text.clone(), format!("{} · {place}", notebook::until(d.date, today)), String::new())
+            }
+        };
+        let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
+        let ccy = ry + (ROW - 4.0) / 2.0;
+        x::set(cr, colour.mix(p.mantle, if selected { 0.78 } else { 0.85 }));
+        cr.arc(rx + 22.0, ccy, 15.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+        f.sized(1.1).draw_centered(cr, icon, rx + 22.0, ccy, if selected { colour } else { colour.mix(p.overlay2, 0.35) });
+        let tx = rx + 46.0;
+        let mut tw = rw - 54.0;
+        if !right.is_empty() {
+            let rw2 = small.measure(cr, &right).0;
+            small.draw(cr, &right, rx + rw - rw2 - 10.0, ccy - 9.0, if matches!(row, Row::Date(d) if (d.date - today).num_days() <= 7) { p.peach } else { p.overlay1 });
+            tw -= rw2 + 10.0;
+        }
+        let tf = if selected || open_here { bold.sized(1.0) } else { f.sized(1.0) };
+        tf.draw_clipped(cr, &title, tx, ccy - 9.0, tw, if selected { p.text } else { p.subtext1 });
+        small.draw_clipped(cr, &line2, tx, ccy + 10.0, rw - 54.0, p.overlay1);
+        if open_here {
+            x::set(cr, p.accent);
+            x::rounded(cr, rx + 1.0, ccy - 9.0, 3.0, 18.0, 1.5);
+            let _ = cr.fill();
+        }
+
+    }
+    app.hits.extend(hits);
+    // scrollbar
+    if rows_len > fits {
+        let bh = (list_h * fits as f64 / rows_len as f64).max(24.0);
+        let by = y + (list_h - bh) * app.list_top as f64 / (rows_len - fits) as f64;
+        x::fill_rounded(cr, SIDE - 6.0, by, 3.0, bh, 1.5, p.surface2);
+    }
+
+    // footer: the keys for now
+    let (l1, l2) = if app.searching {
+        ("type to search", "⏎ done · Esc clear")
+    } else if !active {
+        ("Tab back to the list", "")
+    } else {
+        match app.view {
+            View::Notes => ("⏎ open · n new · / search · Tab editor", "t tags · d dates · a this course/all · c Claude"),
+            View::Tags => ("⏎ notes with this tag", "h back"),
+            View::Dates => ("⏎ open where it's written", "h back"),
+        }
+    };
+    x::set(cr, p.surface0);
+    cr.rectangle(0.0, h - foot, SIDE, 1.0);
+    let _ = cr.fill();
+    small.draw_clipped(cr, l1, 14.0, h - foot + 16.0, SIDE - 24.0, p.overlay0);
+    small.draw_clipped(cr, l2, 14.0, h - foot + 34.0, SIDE - 24.0, p.overlay0);
+}
+
+fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
+    let p = app.pal.clone();
+    let f = app.font.sized(1.0);
+    let small = f.sized(0.88);
+    let x0 = SIDE + 1.0;
+    let ew = w - x0;
+    app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
+    let Some(path) = app.open.as_ref().map(|o| o.path.clone()) else {
+        let cx = x0 + ew / 2.0;
+        f.sized(2.4).draw_centered(cr, I_NOTES, cx, h / 2.0 - 50.0, p.surface2);
+        f.bold().draw_centered(cr, "Pick a note on the left, or press n to write one", cx, h / 2.0, p.subtext1);
+        small.draw_centered(cr, "c asks Claude to sum up the class it's from · O an overview of everything", cx, h / 2.0 + 24.0, p.overlay1);
+        draw_status(cr, app, x0, w, h);
+        return;
+    };
+
+    // the title strip: where this note is
+    let place = app.open_note().map(|n| n.place()).or_else(|| scope_of_path(&path).map(|s| s.label())).unwrap_or_else(|| short_path(path.parent().unwrap_or(&path)));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_claude = name == notebook::CLAUDE || name == "Overview.md";
+    let top_h = 40.0;
+    let mut tx = x0 + 24.0;
+    if is_claude {
+        f.sized(1.1).draw_centered(cr, I_CLAUDE, tx + 6.0, top_h / 2.0, p.peach);
+        tx += 20.0;
+    }
+    tx += small.bold().draw(cr, &name, tx, top_h / 2.0, p.subtext0);
+    small.draw_clipped(cr, &format!("  ·  {place}"), tx, top_h / 2.0, w - tx - 20.0, p.overlay1);
+    x::set(cr, p.surface0);
+    cr.rectangle(x0, top_h, ew, 1.0);
+    let _ = cr.fill();
+
+    // the text
+    let pad = 28.0;
+    let text_x = x0 + pad;
+    let text_w = (ew - pad * 2.0).max(100.0);
+    let body_y = top_h + 12.0;
+    let body_h = h - STATUS - body_y - 6.0;
+    let focused = app.focus == Focus::Editor;
+
+    let (lines, row, col, mode, sel, mut top) = {
+        let o = app.open.as_ref().unwrap();
+        (o.ed.lines.clone(), o.ed.row, o.ed.col, o.ed.mode, o.ed.selection(), o.top)
+    };
+    let fences = md::fences(&lines);
+    let note_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let img_w = (text_w.min(640.0)) as u32;
+
+    // heights, for scrolling (pictures count)
+    let height_of = |app: &mut App, r: usize| -> (pango::Layout, f64, Option<ImageSurface>) {
+        let sel_r = sel.and_then(|(a, b)| {
+            if r < a.0 || r > b.0 {
+                return None;
+            }
+            let line = &lines[r];
+            if mode == Mode::VisualLine {
+                return Some((0, line.len().max(1)));
+            }
+            let s = if r == a.0 { byte_of(line, a.1) } else { 0 };
+            let e = if r == b.0 { byte_of(line, b.1 + 1) } else { line.len().max(1) };
+            Some((s, e))
+        });
+        let (l, kind) = line_layout(cr, app, &lines[r], fences[r], text_w, sel_r);
+        let mut hh = l.pixel_size().1 as f64 + if matches!(kind, md::Kind::Heading(_)) { 8.0 } else { 3.0 };
+        let img = md::image(&lines[r]).and_then(|t| {
+            let p = expand(t, Some(&note_dir.join("x")));
+            app.images.entry(p.clone()).or_insert_with(|| load_image(&p, img_w, 360)).clone()
+        });
+        if let Some(i) = &img {
+            hh += i.height() as f64 + 10.0;
+        }
+        (l, hh, img)
+    };
+    // keep the cursor's line on screen
+    if row < top {
+        top = row;
+    }
+    // (a screen never holds 200 lines: start near the cursor after a long jump)
+    top = top.max(row.saturating_sub(200));
+    let heights: Vec<f64> = (top..=row).map(|r| height_of(app, r).1).collect();
+    let mut sum: f64 = heights.iter().sum();
+    let mut i = 0;
+    while sum > body_h && top < row {
+        sum -= heights[i];
+        i += 1;
+        top += 1;
+    }
+    if let Some(o) = &mut app.open {
+        o.top = top;
+    }
+
+    cr.save().ok();
+    cr.rectangle(x0, top_h + 1.0, ew, h - STATUS - top_h - 1.0);
+    cr.clip();
+    let mut y = body_y;
+    let mut r = top;
+    let mut shown = 0;
+    while r < lines.len() && y < body_y + body_h {
+        let (l, hh, img) = height_of(app, r);
+        let (kind, _) = md::line(&lines[r], fences[r]);
+        // code blocks get a sunken band; a rule a line
+        if kind == md::Kind::Code {
+            x::set(cr, p.mantle);
+            cr.rectangle(text_x - 10.0, y - 1.5, text_w + 20.0, hh);
+            let _ = cr.fill();
+        }
+        if kind == md::Kind::Quote {
+            x::set(cr, p.accent.mix(p.base, 0.5));
+            cr.rectangle(text_x - 12.0, y, 3.0, l.pixel_size().1 as f64);
+            let _ = cr.fill();
+        }
+        if kind == md::Kind::Rule {
+            x::set(cr, p.surface1);
+            cr.rectangle(text_x, y + l.pixel_size().1 as f64 / 2.0, text_w, 1.0);
+            let _ = cr.fill();
+        }
+        // the cursor (under the text, so the letter stays readable)
+        if r == row && focused {
+            let b = byte_of(&lines[r], col);
+            let pos = l.index_to_pos(b as i32);
+            let s = pango::SCALE as f64;
+            let (cx, cy, ch) = (text_x + pos.x() as f64 / s, y + pos.y() as f64 / s, (pos.height() as f64 / s).max(14.0));
+            let cw = if pos.width() > 0 { pos.width() as f64 / s } else { f.measure(cr, "m").0 };
+            match mode {
+                Mode::Insert => {
+                    x::set(cr, p.accent);
+                    cr.rectangle(cx, cy, 2.0, ch);
+                }
+                _ => {
+                    x::set(cr, p.accent.mix(p.base, 0.45));
+                    cr.rectangle(cx, cy, cw, ch);
+                }
+            }
+            let _ = cr.fill();
+        } else if r == row {
+            x::set(cr, p.surface1);
+            let pos = l.index_to_pos(byte_of(&lines[r], col) as i32);
+            let s = pango::SCALE as f64;
+            cr.rectangle(text_x + pos.x() as f64 / s, y + pos.y() as f64 / s, 2.0, pos.height() as f64 / s);
+            let _ = cr.fill();
+        }
+        cr.move_to(text_x, y);
+        pangocairo::functions::show_layout(cr, &l);
+        let lh = l.pixel_size().1 as f64;
+        app.drawn.push(Drawn { row: r, x: text_x, y, h: hh, layout: l });
+        if let Some(i) = img {
+            let iy = y + lh + 5.0;
+            cr.save().ok();
+            x::rounded(cr, text_x, iy, i.width() as f64, i.height() as f64, 8.0);
+            cr.clip();
+            let _ = cr.set_source_surface(&i, text_x, iy);
+            let _ = cr.paint();
+            cr.restore().ok();
+        } else if md::image(&lines[r]).is_some() {
+            small.draw(cr, "picture not found", text_x, y + lh + 6.0, p.overlay0);
+        }
+        y += hh;
+        r += 1;
+        shown += 1;
+    }
+    cr.restore().ok();
+    if let Some(o) = &mut app.open {
+        o.ed.page = shown.max(4);
+    }
+    // scrollbar
+    if top > 0 || r < lines.len() {
+        let n = lines.len() as f64;
+        let bh = (body_h * shown as f64 / n).max(24.0);
+        let by = body_y + (body_h - bh) * top as f64 / (n - shown as f64).max(1.0);
+        x::fill_rounded(cr, w - 10.0, by, 3.0, bh, 1.5, p.surface2);
+    }
+    draw_status(cr, app, x0, w, h);
+}
+
+fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
+    let p = &app.pal;
+    let f = &app.font;
+    let small = f.sized(0.9);
+    let y = h - STATUS;
+    x::set(cr, p.mantle);
+    cr.rectangle(x0, y, w - x0, STATUS);
+    let _ = cr.fill();
+    let cy = y + STATUS / 2.0;
+    let mut x = x0 + 12.0;
+    if let Some(o) = &app.open {
+        // : and / typing take the whole line
+        if matches!(o.ed.mode, Mode::Command | Mode::Search) {
+            let lead = if o.ed.mode == Mode::Command { ":" } else { "/" };
+            let t = format!("{lead}{}", o.ed.cmdline);
+            let tw = f.draw(cr, &t, x, cy, p.text);
+            x::set(cr, p.accent);
+            cr.rectangle(x + tw + 1.0, cy - 7.0, 2.0, 14.0);
+            let _ = cr.fill();
+            if o.ed.mode == Mode::Command && o.ed.cmdline.is_empty() {
+                small.draw(cr, "   sum · course · overview · ask <question> · shots · stop · w · q", x + tw + 8.0, cy, p.overlay0);
+            }
+            return;
+        }
+        let (label, colour) = match o.ed.mode {
+            Mode::Insert => ("INSERT", p.green),
+            Mode::Visual => ("VISUAL", p.mauve),
+            Mode::VisualLine => ("V-LINE", p.mauve),
+            _ => ("NORMAL", p.accent),
+        };
+        let bf = small.bold();
+        let (lw, _) = bf.measure(cr, label);
+        let active = app.focus == Focus::Editor;
+        x::fill_rounded(cr, x, cy - 10.0, lw + 16.0, 20.0, 10.0, if active { colour } else { p.surface1 });
+        bf.draw(cr, label, x + 8.0, cy, if active { p.crust } else { p.overlay1 });
+        x += lw + 28.0;
+        let dirty = o.ed.text() != o.saved && !(o.saved.is_empty() && o.ed.text().trim().is_empty());
+        let (st, sc) = if dirty { ("● not saved yet", p.peach) } else { ("saved", p.overlay0) };
+        x += small.draw(cr, st, x, cy, sc) + 14.0;
+        let pend = o.ed.pending();
+        if !pend.is_empty() {
+            x += small.draw(cr, &pend, x, cy, p.yellow) + 14.0;
+        }
+        let pos = format!("{}:{}", o.ed.row + 1, o.ed.col + 1);
+        let pw = small.measure(cr, &pos).0;
+        small.draw(cr, &pos, w - pw - 14.0, cy, p.overlay1);
+    }
+    // Claude at work, or a message
+    let right_end = w - 80.0;
+    if let Some(j) = &app.job {
+        let s = j.started.elapsed().as_secs();
+        let what = if j.ask.is_some() { "answering" } else { "reading and writing" };
+        let t = format!("{I_CLAUDE}  Claude is {what} · {} · {}:{:02}  (:stop)", j.scope.label(), s / 60, s % 60);
+        small.draw_clipped(cr, &t, x, cy, right_end - x, p.peach);
+    } else if let Some((m, bad)) = &app.note {
+        small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
+    } else if app.open.is_some() && app.focus == Focus::Editor {
+        small.draw_clipped(cr, "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx open link", x, cy, right_end - x, p.overlay0);
+    }
+}
+
+// ------------------------------------------------------------------ the window
+
+fn claim_single_instance(xc: &Xc, win: Window) -> Res<bool> {
+    let sel = xc.conn.intern_atom(false, b"_DUSK_NOTES")?.reply()?.atom;
+    if xc.conn.get_selection_owner(sel)?.reply()?.owner != x11rb::NONE {
+        return Ok(false);
+    }
+    xc.conn.set_selection_owner(win, sel, x11rb::CURRENT_TIME)?;
+    Ok(xc.conn.get_selection_owner(sel)?.reply()?.owner == win)
+}
+
+fn headless(args: &[String]) -> i32 {
+    let what = args.get(2).map(String::as_str).unwrap_or("day");
+    let dir = args.get(3).map(PathBuf::from).or_else(|| ctx::active().map(|a| a.day));
+    let scope = match (what, dir) {
+        ("all", _) => Scope::All,
+        (_, None) => {
+            eprintln!("No session is running; give the folder");
+            return 2;
+        }
+        ("course", Some(d)) => match scope_of_path(&d.join("x")) {
+            Some(s) => s.course(),
+            None => {
+                let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                Scope::Session(d.clone(), d.parent().map(name).unwrap_or_default(), name(&d))
+            }
+        },
+        (_, Some(d)) => match scope_of_path(&d.join("x")) {
+            Some(s) => s,
+            None => {
+                eprintln!("{} isn't a class day folder", d.display());
+                return 2;
+            }
+        },
+    };
+    notify(&format!("Claude is reading {}", scope.label()), "Its notes show up in Notes when it's done.");
+    match claude::start(&scope, None).and_then(claude::finish) {
+        Ok(_) => {
+            notify(&format!("Claude wrote its notes on {}", scope.label()), &short_path(&scope.note()));
+            0
+        }
+        Err(e) => {
+            notify("Claude couldn't finish", &e);
+            1
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--claude") {
+        std::process::exit(headless(&args));
+    }
+    if let Err(e) = run(args.get(1).map(PathBuf::from)) {
+        eprintln!("dusk-notes: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run(file: Option<PathBuf>) -> Res<()> {
+    let cfg = Config::load();
+    let pal = cfg.palette();
+    let xc = Arc::new(Xc::connect()?);
+    let mon = xc.primary_monitor();
+    let (mut w, mut h) = ((1180u16).min(mon.w.saturating_sub(80)), (760u16).min(mon.h.saturating_sub(100)));
+    let win = xc.conn.generate_id()?;
+    let base = pal.base;
+    xc.conn.create_window(
+        xc.depth,
+        win,
+        xc.root,
+        mon.x + (mon.w as i16 - w as i16) / 2,
+        mon.y + (mon.h as i16 - h as i16) / 2,
+        w,
+        h,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        xc.visual,
+        &CreateWindowAux::new().background_pixel(((base.0 as u32) << 16) | ((base.1 as u32) << 8) | base.2 as u32).event_mask(
+            EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY,
+        ),
+    )?;
+    xc.set_title(win, "Notes", "dusk-notes")?;
+    xc.conn.change_property32(PropMode::REPLACE, win, xc.atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[xc.atoms.WM_DELETE_WINDOW])?;
+    let mut hints = [0u32; 18];
+    hints[0] = 16;
+    hints[5] = 760;
+    hints[6] = 480;
+    xc.conn.change_property32(PropMode::REPLACE, win, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &hints)?;
+    let gc = xc.conn.generate_id()?;
+    xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+    if !claim_single_instance(&xc, win)? {
+        if let Ok(mut i3) = dusk_core::i3::I3::connect() {
+            let _ = i3.command(r#"[class="dusk-notes"] focus"#);
+        }
+        return Ok(());
+    }
+    xc.conn.map_window(win)?;
+    xc.conn.flush()?;
+    let keymap = Keymap::load(&xc)?;
+
+    let mut app = App::new(pal, Font::new(&cfg.font));
+    app.reload();
+    // what to show first
+    match file {
+        Some(f) => {
+            let f = if f.is_absolute() { f } else { std::env::current_dir().unwrap_or_default().join(f) };
+            app.open_path(&f, None);
+        }
+        None => {
+            if let Some(a) = ctx::active() {
+                app.scope = Some((a.context.clone(), a.session.clone()));
+                app.new_note();
+            }
+        }
+    }
+
+    let (tx, rx) = channel::<Msg>();
+    {
+        let (xc, tx) = (xc.clone(), tx.clone());
+        std::thread::spawn(move || {
+            while let Ok(e) = xc.conn.wait_for_event() {
+                if tx.send(Msg::X(e)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    let mut redraw = true;
+    loop {
+        if redraw {
+            let surf = x::new_surface(w, h);
+            {
+                let cr = Context::new(&surf)?;
+                render(&cr, &mut app, w as f64, h as f64);
+            }
+            surf.flush();
+            xc.put_surface(win, gc, &surf, 0, 0)?;
+            xc.conn.flush()?;
+        }
+        redraw = false;
+        // wake up each second while Claude works (its clock) or a note waits to be saved
+        let waiting = app.job.is_some() || app.open.as_ref().is_some_and(|o| o.edited.is_some());
+        let first = if waiting {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(m) => Some(m),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
+        };
+        if first.is_none() {
+            // saved after two quiet seconds of typing
+            if app.open.as_ref().and_then(|o| o.edited).is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+                app.save();
+            }
+            redraw = true;
+            continue;
+        }
+        let mut batch: Vec<Msg> = first.into_iter().collect();
+        while let Ok(m) = rx.try_recv() {
+            batch.push(m);
+        }
+        for msg in batch {
+            match msg {
+                Msg::X(Event::Expose(e)) => redraw |= e.count == 0,
+                Msg::X(Event::ConfigureNotify(e)) => {
+                    if (e.width, e.height) != (w, h) {
+                        w = e.width;
+                        h = e.height;
+                        redraw = true;
+                    }
+                }
+                Msg::X(Event::ClientMessage(e)) => {
+                    if e.type_ == xc.atoms.WM_PROTOCOLS && e.data.as_data32()[0] == xc.atoms.WM_DELETE_WINDOW {
+                        app.save();
+                        app.quit = true;
+                    }
+                }
+                Msg::X(Event::MotionNotify(e)) => {
+                    app.mouse = (e.event_x as f64, e.event_y as f64);
+                    redraw = true;
+                }
+                Msg::X(Event::ButtonPress(e)) => {
+                    app.mouse = (e.event_x as f64, e.event_y as f64);
+                    match e.detail {
+                        1 => app.click(app.mouse.0, app.mouse.1),
+                        4 => app.wheel(false),
+                        5 => app.wheel(true),
+                        _ => {}
+                    }
+                    redraw = true;
+                }
+                Msg::X(Event::KeyPress(e)) => {
+                    let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                    if key != Key::Other {
+                        app.key(key, ctrl, &tx);
+                        redraw = true;
+                    }
+                }
+                Msg::Claude(r, scope, ask) => {
+                    app.claude_done(r, scope, ask);
+                    redraw = true;
+                }
+                _ => {}
+            }
+        }
+        if app.quit {
+            break;
+        }
+    }
+    // Claude keeps going if it's working: its note still lands
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pictures of each view, from sample notes in a made-up home:
+    /// DUSK_NOTES_PNG=/some/dir cargo test -p dusk-notes pictures -- --nocapture
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_NOTES_PNG") else { return };
+        let out = PathBuf::from(out);
+        let home = out.join("home");
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_STATE_HOME", home.join(".local/state"));
+        let day = home.join("Context/College/Mathematics/09_Dec_2026");
+        std::fs::create_dir_all(day.join("Screenshots")).unwrap();
+        std::fs::create_dir_all(home.join("Context/College/Physics/08_Dec_2026")).unwrap();
+        std::fs::create_dir_all(home.join("Context/Notes")).unwrap();
+        // a screenshot: a little board drawing
+        let img = ImageSurface::create(Format::Rgb24, 900, 420).unwrap();
+        {
+            let cr = Context::new(&img).unwrap();
+            cr.set_source_rgb(0.12, 0.2, 0.17);
+            let _ = cr.paint();
+            cr.set_source_rgb(0.9, 0.9, 0.85);
+            cr.set_line_width(4.0);
+            cr.move_to(60.0, 340.0);
+            cr.curve_to(250.0, 40.0, 500.0, 40.0, 840.0, 330.0);
+            let _ = cr.stroke();
+            cr.move_to(40.0, 360.0);
+            cr.line_to(860.0, 360.0);
+            let _ = cr.stroke();
+        }
+        let mut f = std::fs::File::create(day.join("Screenshots/Mathematics - 09_Dec_2026 - 10-42-15.png")).unwrap();
+        img.write_to_png(&mut f).unwrap();
+        std::fs::write(
+            day.join("Notes.md"),
+            "# Integrals, part 2\n#calculus #integrals\n\nThe **area under a curve** is the limit of sums. See *Riemann* sums.\n\n- [x] Read chapter 5\n- [ ] Problems 1 to 12, due 2026-12-14\n- Midterm on 20 Dec 2026, room 4\n\n> Ask about `u = g(x)` substitution\n\n![board](<Screenshots/Mathematics - 09_Dec_2026 - 10-42-15.png>)\n\nLecture video: https://example.org/lecture-7\n",
+        )
+        .unwrap();
+        std::fs::write(
+            day.join("Claude.md"),
+            "# Mathematics · 9 Dec 2026\n#calculus #integrals #substitution\n\n## Summary\nThe class moved from Riemann sums to the definite integral.\n\n## Important dates\n- 2026-12-14 — Problems 1 to 12 due\n- 2026-12-20 — Midterm exam, room 4\n\n## Revise\n- [ ] What does the definite integral measure?\n  - Answer: the signed area under the curve.\n",
+        )
+        .unwrap();
+        std::fs::write(home.join("Context/College/Physics/08_Dec_2026/Notes.md"), "# Waves\n#physics #waves\nLab report due 2026-12-11.\n").unwrap();
+        std::fs::write(home.join("Context/Notes/Ideas.md"), "# Things to try\n#ideas\n- a reading list for January\n").unwrap();
+
+        let pal = Config::default().palette();
+        let mut app = App::new(pal, Font::new("JetBrainsMono Nerd Font 10"));
+        app.reload();
+        let shot = |app: &mut App, name: &str| {
+            let surf = x::new_surface(1180, 760);
+            {
+                let cr = Context::new(&surf).unwrap();
+                render(&cr, app, 1180.0, 760.0);
+            }
+            let mut f = std::fs::File::create(out.join(format!("{name}.png"))).unwrap();
+            surf.write_to_png(&mut f).unwrap();
+        };
+        let (tx, _rx) = channel::<Msg>();
+        shot(&mut app, "1-list");
+        app.open_path(&day.join("Notes.md"), None);
+        for c in "jjj".chars() {
+            app.key(Key::Char(c), false, &tx);
+        }
+        shot(&mut app, "2-editor");
+        for c in "wvee".chars() {
+            app.key(Key::Char(c), false, &tx);
+        }
+        shot(&mut app, "3-visual");
+        app.key(Key::Escape, false, &tx);
+        app.key(Key::Char('o'), false, &tx);
+        for c in "typing here #exam".chars() {
+            app.key(Key::Char(c), false, &tx);
+        }
+        shot(&mut app, "4-insert");
+        app.key(Key::Escape, false, &tx);
+        app.key(Key::Char(':'), false, &tx);
+        shot(&mut app, "5-command");
+        app.key(Key::Escape, false, &tx);
+        app.key(Key::Tab, false, &tx);
+        app.key(Key::Char('t'), false, &tx);
+        shot(&mut app, "6-tags");
+        app.key(Key::Char('d'), false, &tx);
+        shot(&mut app, "7-dates");
+        app.key(Key::Char('h'), false, &tx);
+        app.key(Key::Char('/'), false, &tx);
+        for c in "midterm".chars() {
+            app.key(Key::Char(c), false, &tx);
+        }
+        shot(&mut app, "8-search");
+        app.searching = false;
+        app.query.clear();
+        app.open_path(&day.join("Claude.md"), None);
+        app.job = Some(Job { scope: Scope::Day(day.clone(), "College".into(), "Mathematics".into()), ask: None, started: Instant::now(), pid: 0 });
+        shot(&mut app, "9-claude");
+        // the edit was saved
+        assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
+    }
+
+    #[test]
+    fn paths_in_notes() {
+        let note = Path::new("/h/Context/C/S/09_Dec_2026/Notes.md");
+        assert_eq!(expand("Screenshots/a%20b.png", Some(note)), PathBuf::from("/h/Context/C/S/09_Dec_2026/Screenshots/a b.png"));
+        assert_eq!(expand("/x/y.png", Some(note)), PathBuf::from("/x/y.png"));
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%é"), "%é");
+    }
+}

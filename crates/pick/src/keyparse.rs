@@ -305,6 +305,9 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             k => ("Apps".into(), format!("dusk-pick {k}")),
         };
     }
+    if w.contains(&"dusk-notes") {
+        return ("Apps".into(), "Notes (today's class while a session runs)".into());
+    }
     if let Some(i) = w.iter().position(|x| *x == "dusk-osd") {
         let what = w[i + 1..].join(" ");
         let d = match what.as_str() {

@@ -23,6 +23,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
 | `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them), **contexts** (sessions for classes and work: new downloads and screenshots moved into the day's folder, a PDF at the end) |
+| `dusk-notes` | **Notes**: Markdown with vim keys, kept with your class days; #tags, pictures, and what's coming up (dates from any note); Claude reads a class's files and writes a summary, key points, revision questions and the dates it found |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -300,11 +301,53 @@ the left of the bar) opens the menu.
 
 Keys: `j` `k` move · Enter or `l` open / start · `h` back · `n` new · `e` edit · `x` remove ·
 `w` this week · `1`–`9` · Esc / `q`. While a session runs the menu opens on it: `e` end,
-`o` today's folder, `s` switch. In the forms: `j` `k` move, Enter or `i` to type (`c` clears
+`n` today's notes, `c` ask Claude to sum it up, `o` today's folder, `s` switch. In the forms: `j` `k` move, Enter or `i` to type (`c` clears
 first), `h` `l` change a switch or choice, Ctrl+V pastes, Ctrl+S saves.
 
 From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathematics"`,
 `dusk-pick ctx --mode end`.
+
+## Notes
+
+**Super+Y** opens Notes. While a session runs it opens on today's note for that class
+(`~/Context/College/Mathematics/09_Dec_2026/Notes.md`); otherwise it shows every note. In
+Normal, notes go to `~/Context/Notes`. They're plain Markdown files: they stay with the
+class's files, and any editor can open them.
+
+- **The list** (left): every note, newest class first. `a` switches between this course and
+  every context. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
+  its notes. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,
+  `20 Dec 2026`, `Dec 20, 2026`), soonest first. Enter opens the note at that line.
+- **The editor** (right) has vim keys:
+  - Moving: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `{ }`, `f t ; ,`, counts, `Ctrl+D/U`.
+  - Changing: `i a I A o O`, `x r ~ J`, `d c y` with a motion or `iw aw` (`dd cc yy`),
+    `D C Y s S`, `> <`, `p P`, `u` and `Ctrl+R`.
+  - Selecting and searching: `v V`, `/ ? n N`.
+  - Lists carry on when you press Enter, and Enter on `- [ ] task` ticks it.
+  - Markdown is styled as you type: headings, **bold**, *italic*, `code`, links, #tags and
+    dates. A picture line (`![name](file.png)`) shows the picture under it.
+  - **Ctrl+V** pastes a copied picture into the note (saved next to it), and `:shots` adds
+    today's screenshots. `gx` opens the link or file under the cursor.
+  - It saves by itself: when you leave insert mode, and after two quiet seconds of typing.
+    `:w` and Ctrl+S also save. `Tab` goes back to the list.
+- **Claude** uses the Claude Code you already have (`claude`; your subscription, no key). It
+  works in the class's folder: it reads the PDFs, pictures, screenshots, subtitle files
+  (`.srt`, `.vtt`) and the links in your notes, then writes **Claude.md** next to them. That
+  note has a summary, key points, the important dates (exams, deadlines), revision questions
+  with answers, and #tags. It may only read and write files, and it changes nothing but its
+  own note.
+  - `:sum` (or `c` in the list) sums up the note's class day.
+  - `:course` writes an overview of the whole course: topics so far, dates, a revision plan
+    and harder questions.
+  - `:overview` (or `O`) writes `~/Context/Notes/Overview.md`, across every context: what's
+    coming up and this week's plan.
+  - `:ask when is the midterm?` answers from the course's files and adds the answer to its
+    Claude.md.
+  - `:stop` stops it.
+  - The dates Claude finds show under *coming up* with yours.
+  - From the session menu (**Super+X**), *Ask Claude to sum it up* does the same without
+    opening Notes: `dusk-notes --claude day|course|all [folder]`.
+  - Videos aren't read yet. Give it a subtitle file or a transcript instead.
 
 ## Lock and login screens
 
@@ -496,6 +539,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
+| `mod+y` | Notes (today's class while a session runs) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
@@ -733,6 +777,7 @@ crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding); its look (face.rs) is shared with dusk-greet
 crates/osd     dusk-osd (volume / brightness popup, dim before lock)
 crates/clip    dusk-clip (clipboard history recorder)
+crates/notes   dusk-notes (vim editor, Markdown styling, Claude through the claude CLI)
 crates/setup   dusk (Settings GUI + installer)
 templates/     i3, kitty, zsh, picom, btop, xinitrc, greetd — rendered with your settings
 ```

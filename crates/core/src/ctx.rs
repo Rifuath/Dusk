@@ -139,8 +139,11 @@ fn write_toml<T: Serialize>(p: &Path, v: &T) -> Result<(), String> {
     fs::write(&tmp, s).and_then(|_| fs::rename(&tmp, p)).map_err(|e| format!("Couldn't save {}: {e}", p.display()))
 }
 
+/// ~/Context/Notes: notes written in Normal (not a context).
+pub const NOTES_DIR: &str = "Notes";
+
 pub fn contexts() -> Vec<Context> {
-    subdirs(&root()).into_iter().map(|dir| Context { name: file_name(&dir), s: read_toml(&dir.join(".context")), dir }).collect()
+    subdirs(&root()).into_iter().filter(|d| file_name(d) != NOTES_DIR).map(|dir| Context { name: file_name(&dir), s: read_toml(&dir.join(".context")), dir }).collect()
 }
 
 pub fn context(name: &str) -> Option<Context> {
@@ -165,6 +168,9 @@ pub fn check_name(name: &str) -> Result<String, String> {
     }
     if n.contains('/') || n.starts_with('.') || n.chars().any(|c| c.is_control()) {
         return Err("A name can't have “/” or start with “.”".into());
+    }
+    if n == NOTES_DIR {
+        return Err("“Notes” is where Normal's notes live; pick another name".into());
     }
     if n.chars().count() > 60 {
         return Err("That name is too long (60 letters at most)".into());

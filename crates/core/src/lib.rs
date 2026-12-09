@@ -11,6 +11,7 @@ pub mod msi;
 pub mod i3;
 pub mod icons;
 pub mod input;
+pub mod notebook;
 pub mod notes;
 pub mod root;
 pub mod storage;

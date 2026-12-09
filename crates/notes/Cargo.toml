@@ -1,0 +1,20 @@
+[package]
+name = "dusk-notes"
+description = "Notes for dusk: Markdown with vim keys, #tags, pictures, and Claude's notes on your classes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dusk-notes"
+path = "src/main.rs"
+
+[dependencies]
+dusk-core.workspace = true
+x11rb.workspace = true
+cairo-rs.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

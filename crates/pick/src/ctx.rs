@@ -45,6 +45,8 @@ const G_TRASH: &str = "\u{f0a7a}";
 const G_PLAY: &str = "\u{f040a}";
 const G_CAMERA: &str = "\u{f0100}";
 const G_NORMAL: &str = "\u{f02dc}";
+const G_NOTES: &str = "\u{f082e}";
+const G_CLAUDE: &str = "\u{f0674}";
 
 // ------------------------------------------------------------------ headless
 
@@ -128,6 +130,10 @@ enum Act {
     Running,
     Archive,
     Forever,
+    /// dusk-notes (today's note while a session runs).
+    Notes,
+    /// Claude sums up today's class.
+    Claude,
 }
 
 struct Row {
@@ -250,6 +256,7 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             }
             v.push(row(G_ADD, p.green, "New context".into(), "College, Work, a hobby…".into(), Act::NewCtx));
             let n = week.len();
+            v.push(row(G_NOTES, p.lavender, "Notes".into(), "Every note, #tags and what's coming up".into(), Act::Notes));
             v.push(row(G_WEEK, p.blue, "This week".into(), if n == 0 { "Nothing scheduled".into() } else { plural(n, "class", "classes") }, Act::Week));
         }
         View::Ctx(name) => {
@@ -283,6 +290,8 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
         View::Running => {
             let Some(a) = &active else { return v };
             v.push(row(G_STOP, p.red, "End session".into(), if a.pdf { "Back to Normal · makes the PDF of the screenshots".into() } else { "Back to Normal".into() }, Act::End));
+            v.push(row(G_NOTES, p.lavender, "Today's notes".into(), "Write about this class (Markdown, vim keys)".into(), Act::Notes));
+            v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
             v.push(row(G_FOLDER, p.yellow, "Open today's folder".into(), tilde(&a.day), Act::OpenFolder));
             v.push(row(G_SWITCH, p.sky, "Switch session".into(), "This one ends when you start another".into(), Act::Switch));
         }
@@ -638,7 +647,7 @@ fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], p: &Palette, fx: &Fon
             Some(Act::Start(..)) => "⏎ start · n new · e edit · x remove · h back".into(),
             _ => "j k · ⏎ choose · n new session · h back".into(),
         },
-        View::Running => "⏎ choose · 1 end · 2 folder · 3 switch · q close".into(),
+        View::Running => "⏎ choose · e end · n notes · c Claude · o folder · s switch · q".into(),
         View::Week => if rs.len() > 1 { "j k · ⏎ start · h back".into() } else { "Nothing scheduled · h back".into() },
         View::Remove { .. } => if st.armed { "⏎ again deletes it · Esc keeps it".into() } else { "⏎ choose · Esc back".into() },
         View::Form(_) => String::new(),
@@ -937,6 +946,12 @@ fn act(st: &mut St, p: &Palette, a: Act) -> Out {
         Act::Switch => go(st, View::Home),
         Act::Start(cx, s) => return Out::Then(Box::new(move || start_and_tell(&cx, &s))),
         Act::End => return Out::Then(Box::new(end_and_tell)),
+        Act::Notes => return Out::Then(Box::new(|| dusk_core::sys::spawn("dusk-notes"))),
+        Act::Claude => {
+            if let Some(a) = c::active() {
+                return Out::Then(Box::new(move || dusk_core::sys::spawn(&format!("dusk-notes --claude day {}", c::sh_quote(&a.day.display().to_string())))));
+            }
+        }
         Act::OpenFolder => {
             if let Some(a) = c::active() {
                 return Out::Then(Box::new(move || dusk_core::sys::spawn(&format!("xdg-open {}", c::sh_quote(&a.day.display().to_string())))));
@@ -1044,6 +1059,8 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
         Key::Char('e') if matches!(st.view, View::Running) => return act(st, p, Act::End),
         Key::Char('o') if matches!(st.view, View::Running) => return act(st, p, Act::OpenFolder),
         Key::Char('s') if matches!(st.view, View::Running) => return act(st, p, Act::Switch),
+        Key::Char('n') if matches!(st.view, View::Running) => return act(st, p, Act::Notes),
+        Key::Char('c') if matches!(st.view, View::Running) => return act(st, p, Act::Claude),
         _ => return Out::Stay,
     }
     clamp(st, n);
