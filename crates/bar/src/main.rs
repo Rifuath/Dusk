@@ -96,6 +96,8 @@ enum Action {
     Volume,
     Brightness,
     Caffeine,
+    /// The keyboard language: a click goes to the next.
+    Keyboard,
     /// The calm style's status pill: quick settings; scroll changes the volume.
     Status,
     Media(&'static str),
@@ -129,6 +131,8 @@ struct State {
     vol: Option<(u8, bool)>,
     media: Option<Media>,
     caffeine: bool,
+    /// The keyboard language in use ("us").
+    kb: String,
     drives: Vec<drives::Drive>,
     tray: Vec<tray::Item>,
     /// (updates waiting, unread Arch news)
@@ -270,7 +274,7 @@ fn run() -> Res<()> {
     }
 
     let (fam, size) = cfg.font_parts();
-    let mut st = State { caffeine: sys::caffeine_file().exists(), ..Default::default() };
+    let mut st = State { caffeine: sys::caffeine_file().exists(), kb: dusk_core::keyboard::current(), ..Default::default() };
     let mut bar = Bar {
         xc: xc.clone(),
         win,
@@ -349,7 +353,9 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Slow(w, b, bt, l) => {
             // keep-awake can be switched from the quick settings panel too
             let cafe = sys::caffeine_file().exists();
-            replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe)
+            // the keyboard language can be switched with the keys or `dusk kb`
+            let kb = dusk_core::keyboard::current();
+            replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe) | replace(&mut st.kb, kb)
         }
         Msg::Volume(v) => replace(&mut st.vol, v),
         Msg::Media(m) => replace(&mut st.media, m),
@@ -1087,7 +1093,7 @@ fn with_newer_modules(cfg: &Config, names: &[String]) -> Vec<String> {
     if names != cfg.bar.right {
         return names;
     }
-    for extra in ["packages", "updates", "tray", "drives"] {
+    for extra in ["keyboard", "packages", "updates", "tray", "drives"] {
         if all().any(|n| n == extra) {
             continue;
         }
@@ -1098,6 +1104,7 @@ fn with_newer_modules(cfg: &Config, names: &[String]) -> Vec<String> {
                 || (extra == "tray" && n == "drives")
                 || (extra == "updates" && (n == "tray" || n == "drives"))
                 || (extra == "packages" && (n == "updates" || n == "tray" || n == "drives"))
+                || (extra == "keyboard" && (n == "packages" || n == "updates" || n == "tray" || n == "drives"))
         };
         let at = names.iter().position(before).unwrap_or(names.len());
         names.insert(at, extra.into());
@@ -1297,6 +1304,9 @@ impl Bar {
             }
             "sys" => (Look::Status(self.sys_items(st)), None),
             "theme" => (button(icons::PALETTE, p.mauve), Some(Action::Run("dusk".into()))),
+            // the keyboard language, when there's more than one: a click switches
+            "keyboard" if self.cfg.keyboard.layouts.len() < 2 => return None,
+            "keyboard" => (pill(icons::KEYBOARD, tint(p.teal, None), dusk_core::keyboard::label(&st.kb)), Some(Action::Keyboard)),
             "status" => (Look::Status(self.status_items(st)), Some(Action::Status)),
             "volume" => {
                 let (v, muted) = st.vol?;
@@ -1722,6 +1732,12 @@ impl Bar {
                 sys::spawn("brightnessctl -q set 5%-");
                 let _ = poke.send(());
             }
+            (Action::Keyboard, 1 | 3) => {
+                if let Ok(k) = dusk_core::keyboard::next(&self.cfg.keyboard.layouts) {
+                    st.kb = k;
+                }
+                return true;
+            }
             (Action::Caffeine, 1) => {
                 st.caffeine = !st.caffeine;
                 sys::set_caffeine(st.caffeine, &self.cfg);
@@ -1839,7 +1855,7 @@ mod tests {
         cfg.bar.center = vec!["workspaces".into()];
         cfg.bar.right = vec!["theme".into(), "volume".into(), "wifi".into(), "clock".into()];
         let r = with_newer_modules(&cfg, &cfg.bar.right);
-        assert_eq!(r, vec!["theme", "packages", "updates", "tray", "drives", "volume", "wifi", "clock"]);
+        assert_eq!(r, vec!["theme", "keyboard", "packages", "updates", "tray", "drives", "volume", "wifi", "clock"]);
         // other sections are left alone (and an empty workspace with the focus is noticed)
         let ws = |win: bool| serde_json::json!({"nodes":[{"type":"workspace","focused":true,"nodes": if win { serde_json::json!([{"type":"con","window":7,"nodes":[]}]) } else { serde_json::json!([]) }}]});
         assert!(focused_workspace_is_empty(&ws(false)));

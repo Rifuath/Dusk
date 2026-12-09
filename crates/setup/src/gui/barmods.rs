@@ -35,6 +35,7 @@ fn short(m: &str) -> &str {
         "updates" => "Updates",
         "packages" => "Installing",
         "theme" => "Settings",
+        "keyboard" => "Keyboard",
         "volume" => "Volume",
         "brightness" => "Brightness",
         "battery" => "Battery",

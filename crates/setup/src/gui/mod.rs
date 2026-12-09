@@ -68,7 +68,7 @@ const PAGES: [(Page, &str, &str); 12] = [
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 27] = [
+const MODULES: [(&str, &str); 28] = [
     ("logo", "Logo (app launcher)"),
     ("context", "Contexts (sessions)"),
     ("launchers", "Launcher icons"),
@@ -85,6 +85,7 @@ const MODULES: [(&str, &str); 27] = [
     ("updates", "Updates (when there are some)"),
     ("packages", "Package installing (while one runs)"),
     ("theme", "Settings button"),
+    ("keyboard", "Keyboard language (with more than one)"),
     ("volume", "Volume"),
     ("brightness", "Brightness"),
     ("battery", "Battery"),
@@ -152,6 +153,9 @@ pub(super) struct App {
     /// Fonts in ~/.local/share/fonts (None = reload on next view).
     fonts_added: Option<Vec<fonts::Added>>,
     fonts_added_loading: bool,
+    /// Keyboard languages X knows (code, name), read once; and what's typed to add one.
+    kb_all: Option<Vec<(String, String)>>,
+    kb_query: String,
     fonts_scroll: usize,
     /// Added font waiting for a second click to confirm deletion.
     font_confirm: Option<String>,
@@ -236,6 +240,58 @@ struct Search {
     entries: Vec<find::Entry>,
 }
 
+/// The settings window's state, before anything is shown.
+fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
+    let queue = work::Queue::new(tx.clone());
+    App {
+        saved: cfg.to_toml(),
+        wall_text: cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+        cfg,
+        page: Page::Appearance,
+        status: (String::new(), false),
+        hw: None,
+        queue,
+        password: String::new(),
+        job_running: false,
+        log: vec![],
+        browser: None,
+        browser_scroll: 0,
+        page_scroll: (Page::Appearance, 0.0),
+        browser_loading: false,
+        pics: None,
+        wall: None,
+        fonts_installed: None,
+        fonts_new: vec![],
+        fonts_job: false,
+        font_path: String::new(),
+        fonts_added: None,
+        fonts_added_loading: false,
+        kb_all: None,
+        kb_query: String::new(),
+        fonts_scroll: 0,
+        font_confirm: None,
+        drop_over: false,
+        screen_w,
+        side: SIDEBAR_MIN,
+        conv_job: false,
+        conv_ctl: job::Job::default(),
+        conv_line: String::new(),
+        ffmpeg: None,
+        mod_drag: None,
+        browse_avatar: false,
+        browse_lock: false,
+        lock_thumb: None,
+        thumbs: Default::default(),
+        avatar: None,
+        clock_open: false,
+        clock_custom: false,
+        icons: icons::IconState::default(),
+        search: None,
+        accent_before: None,
+        quit_armed: false,
+    }
+}
+
 pub fn run() -> Res<()> {
     let cfg = Config::load();
     let xc = Arc::new(Xc::connect()?);
@@ -296,52 +352,7 @@ pub fn run() -> Res<()> {
         });
     }
 
-    let queue = work::Queue::new(tx.clone());
-    let mut app = App {
-        saved: cfg.to_toml(),
-        wall_text: cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
-        cfg,
-        page: Page::Appearance,
-        status: (String::new(), false),
-        hw: None,
-        queue,
-        password: String::new(),
-        job_running: false,
-        log: vec![],
-        browser: None,
-        browser_scroll: 0,
-        page_scroll: (Page::Appearance, 0.0),
-        browser_loading: false,
-        pics: None,
-        wall: None,
-        fonts_installed: None,
-        fonts_new: vec![],
-        fonts_job: false,
-        font_path: String::new(),
-        fonts_added: None,
-        fonts_added_loading: false,
-        fonts_scroll: 0,
-        font_confirm: None,
-        drop_over: false,
-        screen_w: xc.primary_monitor().w,
-        side: SIDEBAR_MIN,
-        conv_job: false,
-        conv_ctl: job::Job::default(),
-        conv_line: String::new(),
-        ffmpeg: None,
-        mod_drag: None,
-        browse_avatar: false,
-        browse_lock: false,
-        lock_thumb: None,
-        thumbs: Default::default(),
-        avatar: None,
-        clock_open: false,
-        clock_custom: false,
-        icons: icons::IconState::default(),
-        search: None,
-        accent_before: None,
-        quit_armed: false,
-    };
+    let mut app = new_app(cfg, &tx, xc.primary_monitor().w);
     // the slow checks run behind the first frame
     refresh_hw(&app);
     refresh_fonts(&mut app);
@@ -1649,6 +1660,8 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     let cy = row(ui, area, &mut y, "Terminal", "Opened with mod+Enter");
     ui.text_input("term", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.terminal, "kitty", false);
     y += 8.0;
+    keyboard_languages(ui, app, area, &mut y);
+    y += 8.0;
     section(ui, area, &mut y, "Shortcuts");
     let keys = [
         ("mod+Enter", "terminal"),
@@ -1671,6 +1684,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Shift+s", "screenshot area"),
         ("mod+p", "eyedropper"),
         ("mod+comma", "these settings"),
+        ("mod+Ctrl+space", "next keyboard language"),
         ("mod+slash", "all shortcuts"),
         ("mod+q", "close window"),
         ("mod+r", "resize mode"),
@@ -1683,6 +1697,76 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
         ui.index_row(&format!("{k}: {d}"), "Shortcut", R::new(cx, cy - 9.0, colw, 18.0));
+    }
+}
+
+/// The keyboard languages to switch between (the bar, mod+Ctrl+Space); the first at login.
+fn keyboard_languages(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
+    section(ui, area, y, "Keyboard languages");
+    let all = app.kb_all.get_or_insert_with(dusk_core::keyboard::all).clone();
+    let name = |c: &str| all.iter().find(|(x, _)| x == c).map(|(_, n)| n.clone()).unwrap_or_else(|| c.to_string());
+    if app.cfg.keyboard.layouts.is_empty() {
+        app.cfg.keyboard.layouts.push("us".into());
+    }
+    let layouts = app.cfg.keyboard.layouts.clone();
+    let n = layouts.len();
+    let mut remove = None;
+    let mut first = None;
+    for (i, code) in layouts.iter().enumerate() {
+        let desc = match (i, n) {
+            (0, 1) => "Add another to switch with mod+Ctrl+Space or the bar".to_string(),
+            (0, _) => "First: used at login".to_string(),
+            _ => String::new(),
+        };
+        let label = format!("{}   {}", name(code), dusk_core::keyboard::label(code));
+        let cy = row(ui, area, y, &label, &desc);
+        let mut bx = right(area);
+        if n > 1 {
+            let w = 84.0;
+            bx -= w;
+            if ui.button(&format!("kbrm{i}"), R::new(bx, cy - 14.0, w, 28.0), "Remove", false) {
+                remove = Some(i);
+            }
+            bx -= 8.0;
+        }
+        if i > 0 {
+            let w = 104.0;
+            bx -= w;
+            if ui.button(&format!("kbfirst{i}"), R::new(bx, cy - 14.0, w, 28.0), "Make first", false) {
+                first = Some(i);
+            }
+        }
+    }
+    if let Some(i) = remove {
+        app.cfg.keyboard.layouts.remove(i);
+    }
+    if let Some(i) = first {
+        let c = app.cfg.keyboard.layouts.remove(i);
+        app.cfg.keyboard.layouts.insert(0, c);
+    }
+    // add one: type a name or a code, pick from what matches
+    let cy = row(ui, area, y, "Add a language", "Type its name or code: Arabic, Dhivehi, de…");
+    ui.text_input("kbadd", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.kb_query, "Search layouts", false);
+    let q = app.kb_query.trim().to_lowercase();
+    if !q.is_empty() {
+        let hits: Vec<&(String, String)> = all
+            .iter()
+            .filter(|(c, n)| !app.cfg.keyboard.layouts.contains(c) && (c.to_lowercase() == q || n.to_lowercase().contains(&q)))
+            .take(6)
+            .collect();
+        if hits.is_empty() {
+            let cy = *y + 16.0;
+            ui.text_right(&ui.f.small, "No layout by that name", right(area), cy, ui.p.overlay1);
+            *y += 32.0;
+        }
+        for (i, (c, n)) in hits.into_iter().enumerate() {
+            let r = R::new(right(area) - 360.0, *y + 3.0, 360.0, 30.0);
+            if ui.button(&format!("kbhit{i}"), r, &format!("+  {n}  ({c})"), false) {
+                app.cfg.keyboard.layouts.push(c.clone());
+                app.kb_query.clear();
+            }
+            *y += 36.0;
+        }
     }
 }
 
@@ -2494,5 +2578,42 @@ mod avatar_tests {
         assert_eq!(out.get_pixel(128, 128)[3], 255);
         assert_eq!(std::fs::read_link(dir.join(".face.icon")).unwrap(), std::path::PathBuf::from(".face"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod pictures {
+    use super::*;
+
+    /// A page of Settings as a picture: DUSK_SETUP_PNG=out.png DUSK_SETUP_PAGE=keyboard cargo test -p dusk-setup page_picture
+    #[test]
+    fn page_picture() {
+        let Ok(out) = std::env::var("DUSK_SETUP_PNG") else { return };
+        let (tx, _rx) = channel::<Msg>();
+        let mut cfg = Config::load();
+        cfg.keyboard.layouts = vec!["us".into(), "mv".into(), "ara".into()];
+        let mut app = new_app(cfg, &tx, 1920);
+        app.page = match std::env::var("DUSK_SETUP_PAGE").as_deref() {
+            Ok("bar") => Page::Bar,
+            _ => Page::Keyboard,
+        };
+        app.kb_query = std::env::var("DUSK_SETUP_TYPED").unwrap_or_default();
+        let (w, h) = (860.0, 900.0);
+        let pal = app.cfg.palette();
+        let (family, _) = app.cfg.font_parts();
+        let fonts = Fonts::new(&family);
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, w as i32, h as i32).unwrap();
+        let cr = cairo::Context::new(&surf).unwrap();
+        x::set(&cr, pal.base);
+        cr.paint().unwrap();
+        let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
+        let mut st = Persist::default();
+        {
+            let mut ui = Ui::new(&cr, &pal, &fonts, &mut inp, &mut st);
+            let area = R::new(28.0, 22.0, w - 56.0, h - 44.0);
+            render_page(&mut ui, &mut app, area, &tx);
+        }
+        drop(cr);
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
     }
 }

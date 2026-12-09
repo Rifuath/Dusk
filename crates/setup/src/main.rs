@@ -36,6 +36,11 @@ enum Cmd {
     Greeter(Opts),
     /// Apply the touchpad and mouse settings to every connected pointer
     Input,
+    /// Keyboard languages: show the one in use, `next` switches, `set <code>` picks one
+    Kb {
+        action: Option<String>,
+        code: Option<String>,
+    },
     /// Show detected hardware and missing pieces
     Doctor,
     /// Turn the NVIDIA card off completely or back on (hybrid laptops), or show its state
@@ -95,7 +100,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "kb", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -128,7 +133,34 @@ fn main() {
             for l in dusk_core::input::apply(&cfg.touchpad, &cfg.mouse) {
                 println!("{l}");
             }
+            // keyboard: your first language at login
+            if let Some(first) = cfg.keyboard.layouts.first() {
+                if let Err(e) = dusk_core::keyboard::set(first) {
+                    println!("{e}");
+                }
+            }
             Ok(())
+        }
+        Cmd::Kb { action, code } => {
+            let layouts = dusk_core::Config::load().keyboard.layouts;
+            match action.as_deref().unwrap_or("show") {
+                "next" => dusk_core::keyboard::next(&layouts).map(|c| println!("{} ({c})", dusk_core::keyboard::name(&c))).map_err(Into::into),
+                "set" => match code {
+                    Some(c) => dusk_core::keyboard::set(&c).map_err(Into::into),
+                    None => Err("dusk kb set <code>, like: dusk kb set ara".into()),
+                },
+                "list" => {
+                    for (c, n) in dusk_core::keyboard::all() {
+                        println!("{c:10} {n}");
+                    }
+                    Ok(())
+                }
+                _ => {
+                    let c = dusk_core::keyboard::current();
+                    println!("{} ({c}) · yours: {}", dusk_core::keyboard::name(&c), layouts.join(", "));
+                    Ok(())
+                }
+            }
         }
         Cmd::Gpu { action, o } => match action.as_deref().unwrap_or("status") {
             "status" => {

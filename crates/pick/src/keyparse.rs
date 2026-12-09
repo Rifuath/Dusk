@@ -325,6 +325,7 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
     }
     match w.as_slice() {
         ["dusk"] | ["dusk", "settings"] => return g("System", "Dusk settings"),
+        ["dusk", "kb", "next"] => return g("System", "Next keyboard language"),
         ["loginctl", "lock-session", ..] | ["dusk-lock", ..] | ["i3lock", ..] => return g("System", "Lock screen"),
         ["playerctl", "play-pause", ..] => return g("Hardware keys", "Play / pause"),
         ["playerctl", "next", ..] => return g("Hardware keys", "Next track"),

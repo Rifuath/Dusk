@@ -31,6 +31,20 @@ pub struct Config {
     pub localsend: LocalSendConfig,
     pub term: TermConfig,
     pub notes: NotesConfig,
+    pub keyboard: KeyboardConfig,
+}
+
+/// Keyboard languages: X layout codes ("us", "ara", "mv"); the first is used at login.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardConfig {
+    pub layouts: Vec<String>,
+}
+
+impl Default for KeyboardConfig {
+    fn default() -> Self {
+        KeyboardConfig { layouts: vec!["us".into()] }
+    }
 }
 
 /// Notes (dusk-notes) and Claude in it.
@@ -434,6 +448,7 @@ impl Default for Config {
             mouse: MouseConfig::default(),
             localsend: LocalSendConfig::default(),
             notes: NotesConfig::default(),
+            keyboard: KeyboardConfig::default(),
             term: TermConfig::default(),
         }
     }

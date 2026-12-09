@@ -40,7 +40,19 @@ struct Track {
 }
 
 fn main() {
-    if let Err(e) = run() {
+    // your password in your first keyboard language (English), whatever you were typing in;
+    // yours again once you're back
+    let langs = Config::load().keyboard.layouts;
+    let was = dusk_core::keyboard::current();
+    let switched = langs.len() > 1 && langs.first().is_some_and(|f| *f != was) && !std::env::args().any(|a| a == "--preview");
+    if switched {
+        let _ = dusk_core::keyboard::set(&langs[0]);
+    }
+    let r = run();
+    if switched {
+        let _ = dusk_core::keyboard::set(&was);
+    }
+    if let Err(e) = r {
         eprintln!("dusk-lock: {e}");
         // Non-zero exit tells xss-lock the screen is NOT locked.
         std::process::exit(1);

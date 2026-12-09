@@ -46,6 +46,7 @@ a ratchet. Turn it off with `volume_sound = false` (Settings → Panels & alerts
 or use your own short sound file with `click_sound = "~/path/to/click.wav"`. The keys, scrolling
 on the bar, quick settings and the audio picker all behave this way.
 | `mod+comma` | Dusk Settings |
+| `mod+Ctrl+space` | next keyboard language (Settings › Keyboard & apps) |
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
 | `mod+1…0` | workspaces |

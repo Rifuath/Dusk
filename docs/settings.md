@@ -26,7 +26,13 @@ reloads in place.
   card, preview button.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
   dimming before the lock, clipboard history on/off.
-- **Keyboard & apps:** modifier key, terminal, and a shortcut cheat sheet.
+- **Keyboard & apps:** modifier key, terminal, **keyboard languages**, and a shortcut cheat
+  sheet. Add a language by typing its name or code (Arabic, Dhivehi, `de`…) and clicking it;
+  **Make first** picks the one used at login (English by default), **Remove** takes one away.
+  With more than one, the bar shows the one in use (`EN`, `DV`, `AR`…): click it, or press
+  `mod+Ctrl+Space`, for the next. The lock screen always takes your password in the first one
+  (and gives yours back after). From a terminal: `dusk kb` (the one in use), `dusk kb next`,
+  `dusk kb set ara`, `dusk kb list` (every layout).
 - **Mouse & touchpad:** tap to click (one finger = left click, two = right, three = middle;
   or swap two and three), disable while typing, natural scrolling and pointer speed for the
   touchpad and for mice. Applied with `xinput` at login and on Apply (`dusk input` does it by hand).

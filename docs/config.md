@@ -83,6 +83,9 @@ path = "~/Pictures/night.gif"
 max_fps = 15
 pause_on_battery = true
 pause_when_covered = true
+
+[keyboard]
+layouts = ["us", "mv"]   # keyboard languages (X layout codes); the first at login
 ```
 
 After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
