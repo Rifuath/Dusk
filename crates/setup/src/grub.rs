@@ -11,7 +11,7 @@
 
 use dusk_core::x::Font;
 use dusk_core::{Config, Palette, Rgb};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -158,20 +158,19 @@ fn logo(cfg: &Config, p: &Palette, out: &Path) -> Res {
     png(&s, out)
 }
 
-/// The lit row: surface0, a little rounded, cut into GRUB's nine pieces (select_nw.png …).
+/// The lit row, as Catppuccin's: a 36 px surface0 bar (select_c.png, stretched), its ends
+/// slightly rounded (select_w.png, select_e.png).
 fn select(p: &Palette, dir: &Path) -> Res {
-    let (r, size) = (6, 16);
-    let full = argb(size, size)?;
+    let (r, h) = (6.0, ITEM_H);
+    let full = argb(24, h)?;
     {
         let cr = cairo::Context::new(&full)?;
-        dusk_core::x::fill_rounded(&cr, 0.0, 0.0, size as f64, size as f64, r as f64, p.surface0);
+        dusk_core::x::fill_rounded(&cr, 0.0, 0.0, 24.0, h as f64, r, p.surface0);
     }
-    let m = size - 2 * r;
-    let parts = [("nw", 0, 0, r, r), ("n", r, 0, m, r), ("ne", r + m, 0, r, r), ("w", 0, r, r, m), ("c", r, r, m, m), ("e", r + m, r, r, m), ("sw", 0, r + m, r, r), ("s", r, r + m, m, r), ("se", r + m, r + m, r, r)];
-    for (name, x, y, w, h) in parts {
+    for (name, x, w) in [("w", 0, 6), ("c", 6, 12), ("e", 18, 6)] {
         let piece = argb(w, h)?;
         let cr = cairo::Context::new(&piece)?;
-        cr.set_source_surface(&full, -x as f64, -y as f64)?;
+        cr.set_source_surface(&full, -x as f64, 0.0)?;
         cr.paint()?;
         drop(cr);
         png(&piece, &dir.join(format!("select_{name}.png")))?;
@@ -237,7 +236,7 @@ terminal-border: "0"
     selected_item_color = "{text}"
     icon_width = {ICON}
     icon_height = {ICON}
-    item_icon_space = 16
+    item_icon_space = 20
     item_height = {ITEM_H}
     item_padding = 5
     item_spacing = 10
@@ -296,7 +295,7 @@ fn preview(_cfg: &Config, dir: &Path, (w, h): (u32, u32), entries: &[(&str, &str
             cr.set_source_surface(&ic, mx + 5.0, y + (ITEM_H - ICON) as f64 / 2.0)?;
             cr.paint()?;
         }
-        f.draw(&cr, label, mx + 5.0 + ICON as f64 + 16.0, y + ITEM_H as f64 / 2.0, p.text);
+        f.draw(&cr, label, mx + 5.0 + ICON as f64 + 20.0, y + ITEM_H as f64 / 2.0, p.text);
         y += (ITEM_H + 10) as f64;
     }
     let _ = fw;
@@ -356,7 +355,7 @@ mod tests {
     #[test]
     fn pictures() {
         let Ok(out) = std::env::var("DUSK_GRUB_PNG") else { return };
-        let out = PathBuf::from(out);
+        let out = std::path::PathBuf::from(out);
         let cfg = Config::load();
         let dir = out.join("theme");
         build(&cfg, &dir, (1920, 1080)).unwrap();
