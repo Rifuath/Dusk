@@ -135,6 +135,8 @@ enum Act {
     Notes,
     /// Claude sums up today's class.
     Claude,
+    /// Open this note in Notes (Claude's, once it's written).
+    OpenNote(std::path::PathBuf),
 }
 
 struct Row {
@@ -329,8 +331,28 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             let Some(a) = &active else { return v };
             v.push(row(G_STOP, p.red, "End session".into(), if a.pdf { "Back to Normal · makes the PDF of the screenshots".into() } else { "Back to Normal".into() }, Act::End));
             v.push(row(G_NOTES, p.lavender, "Today's notes".into(), "Write about this class (Markdown, vim keys)".into(), Act::Notes));
-            if Config::load().notes.claude_ready() {
-                v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
+            // Claude: working (its step, live), just done, or ready to ask
+            match dusk_core::notebook::progress() {
+                Some(pr) if pr.working() => {
+                    let mut r = row(G_CLAUDE, p.peach, "Claude is writing its notes".to_string(), format!("{}… · {} file{} read", pr.now(), pr.files, if pr.files == 1 { "" } else { "s" }), Act::Notes);
+                    r.sub_color = Some(p.peach);
+                    r.tag = Some((pr.clock(), p.peach));
+                    v.push(r);
+                }
+                Some(pr) if pr.error.is_empty() => {
+                    let mut r = row(G_CLAUDE, p.green, "Claude's notes are ready".into(), format!("{} · took {} · ⏎ opens them", pr.label, pr.clock()), Act::OpenNote(pr.note.clone()));
+                    r.tag = Some(("done".into(), p.green));
+                    v.push(r);
+                }
+                Some(pr) if Config::load().notes.claude_ready() => {
+                    let mut r = row(G_CLAUDE, p.red, "Ask Claude to sum it up".into(), format!("Last time: {} · ⏎ tries again", pr.error), Act::Claude);
+                    r.sub_color = Some(p.red);
+                    v.push(r);
+                }
+                _ if Config::load().notes.claude_ready() => {
+                    v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
+                }
+                _ => {}
             }
             v.push(row(G_FOLDER, p.yellow, "Open today's folder".into(), tilde(&a.day), Act::OpenFolder));
             v.push(row(G_SWITCH, p.sky, "Switch session".into(), "This one ends when you start another".into(), Act::Switch));
@@ -879,7 +901,26 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(&xc, win, gc, &mut st, &p, &fx, h)?;
     let mut then: Option<Box<dyn FnOnce()>> = None;
     loop {
-        let ev = xc.conn.wait_for_event()?;
+        // while Claude works, the menu shows its steps: look again every second
+        let busy = matches!(st.view, View::Running) && dusk_core::notebook::progress().is_some_and(|p| p.working());
+        let ev = if busy {
+            let t = std::time::Instant::now();
+            loop {
+                if let Some(e) = xc.conn.poll_for_event()? {
+                    break Some(e);
+                }
+                if t.elapsed() >= std::time::Duration::from_secs(1) {
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        } else {
+            Some(xc.conn.wait_for_event()?)
+        };
+        let Some(ev) = ev else {
+            draw(&xc, win, gc, &mut st, &p, &fx, h)?;
+            continue;
+        };
         let out = match ev {
             Event::Expose(_) => Out::Stay,
             Event::KeyPress(e) => {
@@ -1018,8 +1059,12 @@ fn act(st: &mut St, p: &Palette, a: Act) -> Out {
         Act::Switch => go(st, View::Home),
         Act::Start(cx, s) => return Out::Then(Box::new(move || start_and_tell(&cx, &s))),
         Act::End => return Out::Then(Box::new(end_and_tell)),
-        Act::Notes => return Out::Then(Box::new(|| dusk_core::sys::spawn("dusk-notes"))),
+        Act::Notes => return Out::Then(Box::new(|| dusk_core::sys::spawn("dusk-notes --show"))),
+        Act::OpenNote(n) => return Out::Then(Box::new(move || dusk_core::sys::spawn(&format!("dusk-notes {}", c::sh_quote(&n.display().to_string()))))),
         Act::Claude => {
+            if dusk_core::notebook::progress().is_some_and(|p| p.working()) {
+                return Out::Then(Box::new(|| dusk_core::sys::spawn("dusk-notes --show")));
+            }
             if let Some(a) = c::active() {
                 return Out::Then(Box::new(move || dusk_core::sys::spawn(&format!("dusk-notes --claude day {}", c::sh_quote(&a.day.display().to_string())))));
             }

@@ -43,11 +43,17 @@ pub struct NotesConfig {
     pub claude_path: String,
     /// "" (Claude Code's own choice), "opus", "sonnet" or "haiku".
     pub model: String,
+    /// Where Super+Y shows it: "window" (in the middle) or "right" (a panel down the right side).
+    pub place: String,
+    /// The panel's width, % of the screen.
+    pub width: u8,
+    /// The background's opacity (0.5–1); the text stays solid. Needs the compositor.
+    pub opacity: f64,
 }
 
 impl Default for NotesConfig {
     fn default() -> Self {
-        NotesConfig { claude: true, claude_path: String::new(), model: String::new() }
+        NotesConfig { claude: true, claude_path: String::new(), model: String::new(), place: "window".into(), width: 40, opacity: 1.0 }
     }
 }
 

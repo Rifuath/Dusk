@@ -487,7 +487,39 @@ fn draw_login(cr: &cairo::Context, ui: &Ui, l: &Login, mw: f64, mh: f64) -> Res<
         }
         cr.stroke()?;
         ui.power.draw_centered(cr, g, x0, y0, if armed { p.crust } else { Rgb(255, 255, 255) });
-        lifted(cr, &ui.body, if armed { "Again to confirm" } else { label }, x0, y0 + r + 18.0, if armed { p.red.mix(ui.fg, 0.3) } else { Rgb(255, 255, 255) });
+        // asked: the button says what it will do ("Restart?"), in white like the others
+        let text = if armed { format!("{label}?") } else { label.to_string() };
+        let bold = ui.body.bold();
+        lifted(cr, if armed { &bold } else { &ui.body }, &text, x0, y0 + r + 18.0, Rgb(255, 255, 255));
+    }
+    // and a clear line above the buttons: what pressing it again does, and how not to
+    if let Some(i) = l.armed {
+        let (_, label, _) = POWER[i];
+        let (x0, y0, r) = power_buttons(mw, mh)[i];
+        let _ = x0;
+        let what = match label {
+            "Sleep" => "Press Sleep again to sleep now",
+            "Restart" => "Press Restart again to restart now",
+            _ => "Press Shut Down again to turn the computer off",
+        };
+        let keys = "Esc or wait to cancel";
+        let (tw, th) = ui.body.measure(cr, what);
+        let (kw, _) = ui.small.measure(cr, keys);
+        let pw = tw + kw + 72.0;
+        let (px, py) = (mw / 2.0 - pw / 2.0, y0 - r - 30.0 - th - 12.0);
+        let ph = th + 16.0;
+        rgba(cr, p.crust, 0.88);
+        x::rounded(cr, px, py, pw, ph, ph / 2.0);
+        cr.fill()?;
+        x::set(cr, p.red.mix(p.crust, 0.3));
+        cr.set_line_width(1.5);
+        x::rounded(cr, px + 0.75, py + 0.75, pw - 1.5, ph - 1.5, ph / 2.0 - 0.75);
+        cr.stroke()?;
+        x::set(cr, p.red);
+        cr.arc(px + 18.0, py + ph / 2.0, 4.0, 0.0, std::f64::consts::TAU);
+        cr.fill()?;
+        ui.body.draw(cr, what, px + 32.0, py + ph / 2.0, Rgb(255, 255, 255));
+        ui.small.draw(cr, keys, px + 32.0 + tw + 20.0, py + ph / 2.0, ui.dim);
     }
     // the keys, bottom-right
     let hint = if l.nav { "h j k l  move   ⏎  press   i  type" } else { "Esc  move with h j k l" };
@@ -558,3 +590,28 @@ pub fn player_name(raw: &str) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod picture {
+    use super::*;
+
+    /// The login screen's power buttons with Restart asked about:
+    /// DUSK_FACE_PNG=/some/file.png cargo test -p dusk-lock confirm_picture
+    #[test]
+    fn confirm_picture() {
+        let Ok(out) = std::env::var("DUSK_FACE_PNG") else { return };
+        let ui = Ui::new(&dusk_core::Config::default(), "rifey".into(), None, true);
+        let (w, h) = (1280.0, 720.0);
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, w as i32, h as i32).unwrap();
+        let cr = cairo::Context::new(&surf).unwrap();
+        let g = cairo::LinearGradient::new(0.0, 0.0, w, h);
+        g.add_color_stop_rgb(0.0, 0.35, 0.3, 0.55);
+        g.add_color_stop_rgb(1.0, 0.85, 0.6, 0.5);
+        cr.set_source(&g).unwrap();
+        cr.paint().unwrap();
+        let l = Login { others: false, session: Some("i3".into()), hot: None, armed: Some(1), nav: true, focus: Some(1) };
+        draw_login(&cr, &ui, &l, w, h).unwrap();
+        drop(cr);
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
+    }
+}

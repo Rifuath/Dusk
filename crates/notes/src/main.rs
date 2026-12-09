@@ -67,12 +67,9 @@ struct Open {
 }
 
 struct Job {
-    scope: Scope,
-    ask: Option<String>,
-    started: Instant,
     pid: u32,
-    /// What it has done so far, oldest first: (seconds in, what).
-    steps: Vec<(u64, String)>,
+    /// What it has done so far (shared with the session menu).
+    prog: notebook::Progress,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,11 +111,22 @@ struct App {
     job: Option<Job>,
     /// A message for a moment: (text, is it bad news).
     note: Option<(String, bool)>,
-    images: HashMap<PathBuf, Option<ImageSurface>>,
+    images: HashMap<(PathBuf, u32), Option<ImageSurface>>,
     hits: Vec<(f64, f64, f64, f64, Hit)>,
     drawn: Vec<Drawn>,
     mouse: (f64, f64),
     quit: bool,
+    /// The open note while it isn't saved yet (today's note before you write in it): listed
+    /// first, so the list shows what's open.
+    draft: Option<Note>,
+    /// The session Notes last looked at (context, session): when it changes, Notes follows.
+    followed: Option<(String, String)>,
+    /// The list on the left shown (Ctrl+B hides it; it's always there when no note is open).
+    side: bool,
+    /// The background's opacity (1 = solid); the text is always solid.
+    alpha: f64,
+    /// Claude working for someone else (the session menu): shown the same way.
+    outside: Option<notebook::Progress>,
     /// The note `x` (or `:delete`) was pressed on once: the next press moves it to the bin.
     armed: Option<PathBuf>,
 }
@@ -157,6 +165,11 @@ impl App {
             mouse: (0.0, 0.0),
             quit: false,
             armed: None,
+            outside: None,
+            draft: None,
+            side: true,
+            alpha: 1.0,
+            followed: None,
         }
     }
 
@@ -175,8 +188,9 @@ impl App {
 
     fn shown_notes(&self) -> Vec<&Note> {
         let q = self.query.to_lowercase();
-        self.all
-            .iter()
+        let draft = self.draft.iter().filter(|d| !self.all.iter().any(|n| n.path == d.path));
+        draft
+            .chain(self.all.iter())
             .filter(|n| self.in_scope(n))
             .filter(|n| self.tag.as_ref().is_none_or(|t| n.tags.contains(t)))
             .filter(|n| {
@@ -252,6 +266,14 @@ impl App {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut ed = Ed::new(&text);
         let saved = if path.exists() { ed.text() } else { String::new() };
+        self.draft = (!path.exists()).then(|| {
+            let (context, session, day) = match scope_of_path(path) {
+                Some(Scope::Day(d, c, s)) => (c, s, d.file_name().and_then(|n| ctx::parse_day(&n.to_string_lossy()))),
+                _ => (String::new(), String::new(), None),
+            };
+            let title = if day == Some(chrono::Local::now().date_naive()) { "Today's note (not written yet)" } else { "New note (not written yet)" };
+            Note { path: path.to_path_buf(), context, session, day, claude: false, title: title.into(), tags: vec![], modified: chrono::Local::now().timestamp() }
+        });
         if let Some(l) = at_line {
             ed.row = l.min(ed.lines.len() - 1);
         }
@@ -325,7 +347,11 @@ impl App {
         match claude::start(&scope, ask.as_deref(), &self.notes) {
             Ok(child) => {
                 let pid = child.id();
-                self.job = Some(Job { scope: scope.clone(), ask: ask.clone(), started: Instant::now(), pid, steps: vec![(0, "Starting".into())] });
+                let mut prog = notebook::Progress::new(&scope.label(), &scope.note(), ask.as_deref());
+                prog.pid = pid;
+                prog.save();
+                self.outside = None;
+                self.job = Some(Job { pid, prog });
                 let tx = tx.clone();
                 std::thread::spawn(move || {
                     let tx2 = tx.clone();
@@ -340,7 +366,10 @@ impl App {
     }
 
     fn claude_done(&mut self, r: Result<String, String>, scope: Scope, ask: Option<String>) {
-        let stopped = self.job.take().is_none();
+        let stopped = self.job.is_none();
+        if let Some(mut j) = self.job.take() {
+            j.prog.finish(r.as_ref().err().cloned());
+        }
         self.reload();
         match r {
             Ok(answer) => {
@@ -368,6 +397,31 @@ impl App {
             }
             Err(_) if stopped => self.say("Stopped Claude", false),
             Err(e) => self.say(format!("Claude: {e}"), true),
+        }
+    }
+
+    /// Claude started from the session menu: follow it, and show its note when it's done.
+    fn follow_outside(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let was = self.outside.as_ref().is_some_and(|o| o.working());
+        self.outside = notebook::progress();
+        let now = self.outside.as_ref().is_some_and(|o| o.working());
+        if was && !now {
+            self.reload();
+            if let Some(o) = self.outside.clone() {
+                if o.error.is_empty() {
+                    let open_is_it = self.open.as_ref().is_some_and(|x| x.path == o.note);
+                    let busy = self.open.as_ref().is_some_and(|x| x.ed.mode == Mode::Insert || x.ed.text() != x.saved);
+                    if open_is_it || !busy {
+                        self.open_path(&o.note, None);
+                    }
+                    self.say(format!("Claude wrote its notes on {}", o.label), false);
+                } else {
+                    self.say(format!("Claude: {}", o.error), true);
+                }
+            }
         }
     }
 
@@ -404,9 +458,10 @@ impl App {
                 }
                 None => self.say("Open the note first", false),
             },
-            "stop" => match &self.job {
+            "stop" => match &mut self.job {
                 Some(j) => {
                     let _ = std::process::Command::new("kill").arg(j.pid.to_string()).status();
+                    j.prog.finish(Some("stopped".into()));
                     self.job = None;
                 }
                 None => self.say("Claude isn't working on anything", false),
@@ -498,6 +553,13 @@ impl App {
         if !deleting {
             self.armed = None;
         }
+        if ctrl && key == Key::Char('b') {
+            self.toggle_side();
+            return;
+        }
+        if !self.shows_side() {
+            self.focus = Focus::Editor;
+        }
         if self.focus == Focus::Editor && self.open.is_some() {
             self.editor_key(key, ctrl, tx);
         } else {
@@ -516,6 +578,10 @@ impl App {
         }
         if normal && key == Key::Tab {
             self.save();
+            if !self.side {
+                self.side = true;
+                save_side(true);
+            }
             self.focus = Focus::List;
             return;
         }
@@ -626,8 +692,16 @@ impl App {
             Key::Char('G') | Key::End => self.sel = n.saturating_sub(1),
             Key::PageDown => self.sel = (self.sel + 6).min(n.saturating_sub(1)),
             Key::PageUp => self.sel = self.sel.saturating_sub(6),
-            Key::Enter | Key::Char('l') | Key::Right | Key::Char(' ') => self.choose(),
-            Key::Char('h') | Key::Left if self.view != View::Notes => self.set_view(View::Notes),
+            Key::Enter | Key::Char(' ') => self.choose(),
+            // h l: the tabs (Notes, Tags, Coming up)
+            Key::Char('l') | Key::Right => self.set_view(match self.view {
+                View::Notes => View::Tags,
+                _ => View::Dates,
+            }),
+            Key::Char('h') | Key::Left => self.set_view(match self.view {
+                View::Dates => View::Tags,
+                _ => View::Notes,
+            }),
             Key::Escape if self.view != View::Notes => self.set_view(View::Notes),
             Key::Escape if self.tag.is_some() => {
                 self.tag = None;
@@ -720,6 +794,47 @@ impl App {
         false
     }
 
+    /// Shown again: if the session changed since Notes last looked, go with it (the new class
+    /// and today's note for it; every note once it ended). The same session: left as it was.
+    fn follow_session(&mut self) {
+        let now = ctx::active().map(|a| (a.context, a.session));
+        if now == self.followed {
+            return;
+        }
+        self.save();
+        self.followed = now.clone();
+        self.scope = now;
+        self.tag = None;
+        self.query.clear();
+        self.searching = false;
+        self.set_view(View::Notes);
+        if self.scope.is_some() {
+            self.new_note();
+        } else {
+            self.focus = Focus::List;
+        }
+    }
+
+    /// Is the list on screen, and how wide.
+    fn shows_side(&self) -> bool {
+        self.side || self.open.is_none()
+    }
+
+    fn side_w(&self) -> f64 {
+        if self.shows_side() { SIDE } else { 0.0 }
+    }
+
+    /// Ctrl+B: the list away (more room to write) or back, remembered for next time.
+    fn toggle_side(&mut self) {
+        if self.shows_side() && self.open.is_some() {
+            self.side = false;
+            self.focus = Focus::Editor;
+        } else {
+            self.side = true;
+        }
+        save_side(self.side);
+    }
+
     fn set_view(&mut self, v: View) {
         self.view = v;
         self.sel = 0;
@@ -801,7 +916,7 @@ impl App {
     }
 
     fn wheel(&mut self, down: bool) {
-        if self.mouse.0 < SIDE {
+        if self.mouse.0 < self.side_w() {
             let n = self.rows().len();
             self.sel = if down { (self.sel + 3).min(n.saturating_sub(1)) } else { self.sel.saturating_sub(3) };
         } else if let Some(o) = &mut self.open {
@@ -1098,15 +1213,29 @@ fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
     let p = app.pal.clone();
     app.hits.clear();
     app.drawn.clear();
-    x::set(cr, p.base);
-    let _ = cr.paint();
-    draw_side(cr, app, h);
+    fill_bg(cr, p.base, app.alpha, 0.0, 0.0, w, h);
+    if app.shows_side() {
+        draw_side(cr, app, h);
+    }
     draw_editor(cr, app, w, h);
     draw_job(cr, app, w, h);
-    // the window's thin edge
-    x::set(cr, p.surface0);
-    cr.rectangle(SIDE, 0.0, 1.0, h);
+    // the list's thin edge
+    if app.shows_side() {
+        x::set(cr, p.surface0);
+        cr.rectangle(SIDE, 0.0, 1.0, h);
+        let _ = cr.fill();
+    }
+}
+
+/// A background: replaces what's there, at the window's opacity (so it's see-through when set).
+fn fill_bg(cr: &Context, c: Rgb, alpha: f64, x0: f64, y0: f64, w: f64, h: f64) {
+    let (r, g, b) = c.f();
+    cr.save().ok();
+    cr.set_operator(cairo::Operator::Source);
+    cr.set_source_rgba(r * alpha, g * alpha, b * alpha, alpha);
+    cr.rectangle(x0, y0, w, h);
     let _ = cr.fill();
+    cr.restore().ok();
 }
 
 fn draw_side(cr: &Context, app: &mut App, h: f64) {
@@ -1115,9 +1244,7 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let small = f.sized(0.88);
     let bold = f.bold();
     let active = app.focus == Focus::List;
-    x::set(cr, p.mantle);
-    cr.rectangle(0.0, 0.0, SIDE, h);
-    let _ = cr.fill();
+    fill_bg(cr, p.mantle, app.alpha, 0.0, 0.0, SIDE, h);
 
     // header: icon, title, where
     let (cx, cy) = (34.0, 32.0);
@@ -1187,6 +1314,12 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let list_h = h - y - foot;
     let fits = ((list_h / ROW).floor() as usize).max(1);
     let rows_len = app.rows().len();
+    // while you're in the editor, the list lights the note that's open
+    if app.focus == Focus::Editor && app.view == View::Notes {
+        if let Some(i) = app.open.as_ref().and_then(|o| app.rows().iter().position(|r| matches!(r, Row::Note(n) if n.path == o.path))) {
+            app.sel = i;
+        }
+    }
     app.sel = app.sel.min(rows_len.saturating_sub(1));
     if app.sel < app.list_top {
         app.list_top = app.sel;
@@ -1271,9 +1404,9 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
         ("Tab back to the list", "")
     } else {
         match app.view {
-            View::Notes => ("⏎ open · n new · / search · Tab editor", if app.notes.claude { "t tags · d dates · a all · x delete · c Claude" } else { "t tags · d dates · a this course/all · x delete" }),
-            View::Tags => ("⏎ notes with this tag", "h back"),
-            View::Dates => ("⏎ open where it's written", "h back"),
+            View::Notes => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "a all · x delete · c Claude · ^B hide" } else { "a this course/all · x delete · ^B hide" }),
+            View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab editor · ^B hide the list"),
+            View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab editor · ^B hide the list"),
         }
     };
     x::set(cr, p.surface0);
@@ -1287,7 +1420,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     let p = app.pal.clone();
     let f = app.font.sized(1.0);
     let small = f.sized(0.88);
-    let x0 = SIDE + 1.0;
+    let x0 = if app.shows_side() { SIDE + 1.0 } else { 0.0 };
     let ew = w - x0;
     app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
     let Some(path) = app.open.as_ref().map(|o| o.path.clone()) else {
@@ -1351,7 +1484,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let mut hh = l.pixel_size().1 as f64 + if matches!(kind, md::Kind::Heading(_)) { 8.0 } else { 3.0 };
         let img = md::image(&lines[r]).and_then(|t| {
             let p = expand(t, Some(&note_dir.join("x")));
-            app.images.entry(p.clone()).or_insert_with(|| load_image(&p, img_w, 360)).clone()
+            app.images.entry((p.clone(), img_w)).or_insert_with(|| load_image(&p, img_w, 360)).clone()
         });
         if let Some(i) = &img {
             hh += i.height() as f64 + 10.0;
@@ -1461,7 +1594,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
 
 /// While Claude works: a card above the status line with what it has done and what it's on.
 fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
-    let Some(j) = &app.job else { return };
+    let Some(j) = app.job.as_ref().map(|j| &j.prog).or(app.outside.as_ref().filter(|o| o.working())) else { return };
     let p = &app.pal;
     let f = &app.font;
     let small = f.sized(0.9);
@@ -1484,24 +1617,18 @@ fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
     cr.arc(cx + 30.0, cy + 30.0, 16.0, 0.0, std::f64::consts::TAU);
     let _ = cr.fill();
     f.sized(1.15).draw_centered(cr, I_CLAUDE, cx + 30.0, cy + 30.0, p.peach);
-    let what = match &j.ask {
-        Some(q) => format!("Answering “{q}”"),
-        None => format!("Notes on {}", j.scope.label()),
-    };
+    let what = if j.ask.is_empty() { format!("Notes on {}", j.label) } else { format!("Answering “{}”", j.ask) };
     f.bold().draw_clipped(cr, &what, cx + 56.0, cy + 22.0, cw - 130.0, p.text);
-    let reads = j.steps.iter().filter(|(_, s)| s.starts_with("Reading")).count();
+    let reads = j.files;
     let sub = format!("{reads} file{} read so far", if reads == 1 { "" } else { "s" });
     small.draw(cr, &sub, cx + 56.0, cy + 40.0, p.overlay1);
-    let s = j.started.elapsed().as_secs();
-    let clock = format!("{}:{:02}", s / 60, s % 60);
+    let s = j.seconds();
+    let clock = j.clock();
     let tw = small.measure(cr, &clock).0;
     small.bold().draw(cr, &clock, cx + cw - tw - 16.0, cy + 22.0, p.peach);
     // the steps: done ones ticked, the last one going
     let mut y = cy + 62.0;
-    if first > 0 {
-        small.draw(cr, &format!("… {first} earlier"), cx + 40.0, y - 6.0, p.overlay0);
-    }
-    for (i, (_, text)) in j.steps.iter().enumerate().skip(first) {
+    for (i, text) in j.steps.iter().enumerate().skip(first) {
         let now = i + 1 == n;
         let ry = y + 11.0;
         if now {
@@ -1517,7 +1644,8 @@ fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
         font.draw_clipped(cr, text, cx + 44.0, ry, cw - 60.0, if now { p.text } else { p.overlay1 });
         y += 22.0;
     }
-    small.draw(cr, ":stop stops it · you can keep writing", cx + 18.0, cy + ch - 18.0, p.overlay0);
+    let foot = if app.job.is_some() { ":stop stops it · you can keep writing" } else { "started from the session menu · you can keep writing" };
+    small.draw(cr, foot, cx + 18.0, cy + ch - 18.0, p.overlay0);
 }
 
 fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
@@ -1525,9 +1653,7 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     let f = &app.font;
     let small = f.sized(0.9);
     let y = h - STATUS;
-    x::set(cr, p.mantle);
-    cr.rectangle(x0, y, w - x0, STATUS);
-    let _ = cr.fill();
+    fill_bg(cr, p.mantle, app.alpha, x0, y, w - x0, STATUS);
     let cy = y + STATUS / 2.0;
     let mut x = x0 + 12.0;
     if let Some(o) = &app.open {
@@ -1570,15 +1696,13 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     }
     // Claude at work, or a message
     let right_end = w - 80.0;
-    if let Some(j) = &app.job {
-        let s = j.started.elapsed().as_secs();
-        let now = j.steps.last().map(|(_, t)| t.as_str()).unwrap_or("Starting");
-        let t = format!("{I_CLAUDE}  {now}… · {}:{:02}", s / 60, s % 60);
+    if let Some(j) = app.job.as_ref().map(|j| &j.prog).or(app.outside.as_ref().filter(|o| o.working())) {
+        let t = format!("{I_CLAUDE}  {}… · {}", j.now(), j.clock());
         small.draw_clipped(cr, &t, x, cy, right_end - x, p.peach);
     } else if let Some((m, bad)) = &app.note {
         small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
     } else if app.open.is_some() && app.focus == Focus::Editor {
-        let hint = if app.notes.claude { "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx open link" } else { "Tab list · Ctrl+V picture · :shots · gx open link" };
+        let hint = if app.notes.claude { "Tab list · Ctrl+B hide list · :sum Claude · :ask … · Ctrl+V picture · gx link" } else { "Tab list · Ctrl+B hide list · Ctrl+V picture · :shots · gx link" };
         small.draw_clipped(cr, hint, x, cy, right_end - x, p.overlay0);
     }
 }
@@ -1620,19 +1744,22 @@ fn headless(args: &[String]) -> i32 {
     };
     // one notification that follows along: what it's doing, how long so far
     let title = format!("Claude · {}", scope.label());
+    if notebook::progress().is_some_and(|p| p.working()) {
+        notify("Claude is already working", "Super+X shows how far it is");
+        return 1;
+    }
     let id = notify_id(&title, "Starting…", None);
-    let started = Instant::now();
-    let mut files = 0;
+    let mut prog = notebook::Progress::new(&scope.label(), &scope.note(), None);
     let r = claude::start(&scope, None, &Config::load().notes).and_then(|child| {
+        prog.pid = child.id();
+        prog.save();
         claude::follow(child, |s| {
-            if s.starts_with("Reading") {
-                files += 1;
-            }
-            let t = started.elapsed().as_secs();
-            let body = format!("{s}…\n{files} file{} read · {}:{:02}", if files == 1 { "" } else { "s" }, t / 60, t % 60);
+            prog.step(&s);
+            let body = format!("{s}…\n{} file{} read · {}", prog.files, if prog.files == 1 { "" } else { "s" }, prog.clock());
             notify_id(&title, &body, id);
         })
     });
+    prog.finish(r.as_ref().err().cloned());
     match r {
         Ok(_) => {
             notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+Y) to read it", short_path(&scope.note())), id);
@@ -1645,27 +1772,160 @@ fn headless(args: &[String]) -> i32 {
     }
 }
 
+// ------------------------------------------------------------------ shown and hidden (i3)
+
+const WIN: &str = r#"[class="dusk-notes"]"#;
+
+/// Where the Notes window is right now.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Missing,
+    /// In the scratchpad (hidden), or on another workspace.
+    Hidden,
+    /// On this workspace but something else has the focus.
+    Visible,
+    Focused,
+}
+
+fn find<'a>(v: &'a serde_json::Value, ws: Option<&'a str>, out: &mut Option<(&'a serde_json::Value, Option<&'a str>)>) {
+    use serde_json::Value;
+    let ws = if v.get("type").and_then(Value::as_str) == Some("workspace") { v.get("name").and_then(Value::as_str) } else { ws };
+    if v.pointer("/window_properties/class").and_then(Value::as_str) == Some("dusk-notes") {
+        *out = Some((v, ws));
+        return;
+    }
+    for k in ["nodes", "floating_nodes"] {
+        for c in v.get(k).and_then(Value::as_array).into_iter().flatten() {
+            find(c, ws, out);
+            if out.is_some() {
+                return;
+            }
+        }
+    }
+}
+
+fn seen(c: &mut dusk_core::i3::I3) -> Seen {
+    let Ok(tree) = c.tree() else { return Seen::Missing };
+    let mut hit = None;
+    find(&tree, None, &mut hit);
+    let Some((node, ws)) = hit else { return Seen::Missing };
+    let here = c.workspaces().ok().and_then(|w| w.into_iter().find(|w| w.focused)).map(|w| w.name);
+    if node.get("focused").and_then(serde_json::Value::as_bool) == Some(true) {
+        Seen::Focused
+    } else if ws.is_some() && ws.map(str::to_string) == here && ws != Some("__i3_scratch") {
+        Seen::Visible
+    } else {
+        Seen::Hidden
+    }
+}
+
+/// (x, y, w, h) on a workspace's free area: in the middle, or down the right side.
+fn place((wx, wy, ww, wh): (i32, i32, i32, i32), gap: i32, notes: &dusk_core::config::NotesConfig) -> (i32, i32, i32, i32) {
+    if notes.place == "right" {
+        let w = (ww * notes.width.clamp(25, 70) as i32 / 100).max(520).min(ww - gap * 2);
+        let h = (wh - gap * 2).max(300);
+        (wx + ww - gap - w, wy + gap, w, h)
+    } else {
+        let (w, h) = (1180.min(ww - 80), 760.min(wh - 80));
+        (wx + (ww - w) / 2, wy + (wh - h) / 2, w, h)
+    }
+}
+
+/// Bring it to this workspace, where the settings say, and give it the keys.
+fn show(c: &mut dusk_core::i3::I3) -> Res<()> {
+    let cfg = Config::load();
+    let ws = c.workspaces()?.into_iter().find(|w| w.focused).map(|w| w.rect).unwrap_or_default();
+    let (x, y, w, h) = place((ws.x, ws.y, ws.width, ws.height), cfg.i3.gaps as i32, &cfg.notes);
+    c.command(&format!("{WIN} move scratchpad, {WIN} scratchpad show, {WIN} resize set {w} px {h} px, {WIN} move absolute position {x} px {y} px, {WIN} focus"))?;
+    Ok(())
+}
+
+/// Notes is running already: show it (and open `file`), or hide it when it's what you're on.
+fn toggle(xc: &Xc, file: Option<&Path>, keep: bool) -> Res<()> {
+    let sel = xc.conn.intern_atom(false, b"_DUSK_NOTES")?.reply()?.atom;
+    let open = xc.conn.intern_atom(false, b"_DUSK_NOTES_OPEN")?.reply()?.atom;
+    let owner = xc.conn.get_selection_owner(sel)?.reply()?.owner;
+    let mut c = dusk_core::i3::I3::connect()?;
+    if seen(&mut c) == Seen::Focused && file.is_none() && !keep {
+        c.command(&format!("{WIN} move scratchpad"))?;
+        return Ok(());
+    }
+    // tell it: read the settings again, and the note to open (if any)
+    let path = file.map(|f| f.display().to_string()).unwrap_or_default();
+    xc.conn.change_property8(PropMode::REPLACE, owner, open, AtomEnum::STRING, path.as_bytes())?;
+    xc.conn.flush()?;
+    if seen(&mut c) == Seen::Visible {
+        c.command(&format!("{WIN} focus"))?;
+    } else {
+        show(&mut c)?;
+    }
+    Ok(())
+}
+
+/// The list shown or hidden, remembered between openings (it starts hidden as a side panel).
+fn side_file() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/state")).join("dusk/notes-list")
+}
+
+fn load_side(place: &str) -> bool {
+    match std::fs::read_to_string(side_file()) {
+        Ok(t) => t.trim() != "hidden",
+        Err(_) => place != "right",
+    }
+}
+
+fn save_side(shown: bool) {
+    let f = side_file();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, if shown { "shown\n" } else { "hidden\n" });
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--claude") {
         std::process::exit(headless(&args));
     }
-    if let Err(e) = run(args.get(1).map(PathBuf::from)) {
+    // --show: never hide (the session menu's "Today's notes")
+    let keep = args.iter().any(|a| a == "--show");
+    args.retain(|a| a != "--show");
+    if let Err(e) = run(args.get(1).map(PathBuf::from), keep) {
         eprintln!("dusk-notes: {e}");
         std::process::exit(1);
     }
 }
 
-fn run(file: Option<PathBuf>) -> Res<()> {
+fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
     let cfg = Config::load();
     let pal = cfg.palette();
     let xc = Arc::new(Xc::connect()?);
+    let file = file.map(|f| if f.is_absolute() { f } else { std::env::current_dir().unwrap_or_default().join(f) });
+    // running already: show it or hide it (Super+Y), like the dropdown terminal
+    let sel = xc.conn.intern_atom(false, b"_DUSK_NOTES")?.reply()?.atom;
+    if xc.conn.get_selection_owner(sel)?.reply()?.owner != x11rb::NONE {
+        return toggle(&xc, file.as_deref(), keep);
+    }
+    let open_atom = xc.conn.intern_atom(false, b"_DUSK_NOTES_OPEN")?.reply()?.atom;
     let mon = xc.primary_monitor();
     let (mut w, mut h) = ((1180u16).min(mon.w.saturating_sub(80)), (760u16).min(mon.h.saturating_sub(100)));
     let win = xc.conn.generate_id()?;
+    // 32-bit (with alpha) so the background can be see-through
+    let argb = xc.argb_visual();
+    let depth = if argb.is_some() { 32 } else { xc.depth };
     let base = pal.base;
+    let mut aux = CreateWindowAux::new().event_mask(
+        EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY | EventMask::PROPERTY_CHANGE,
+    );
+    if let Some(v) = argb {
+        let cmap = xc.conn.generate_id()?;
+        xc.conn.create_colormap(ColormapAlloc::NONE, cmap, xc.root, v)?;
+        aux = aux.colormap(cmap).border_pixel(0).background_pixel(0);
+    } else {
+        aux = aux.background_pixel(((base.0 as u32) << 16) | ((base.1 as u32) << 8) | base.2 as u32);
+    }
     xc.conn.create_window(
-        xc.depth,
+        depth,
         win,
         xc.root,
         mon.x + (mon.w as i16 - w as i16) / 2,
@@ -1674,10 +1934,8 @@ fn run(file: Option<PathBuf>) -> Res<()> {
         h,
         0,
         WindowClass::INPUT_OUTPUT,
-        xc.visual,
-        &CreateWindowAux::new().background_pixel(((base.0 as u32) << 16) | ((base.1 as u32) << 8) | base.2 as u32).event_mask(
-            EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY,
-        ),
+        argb.unwrap_or(xc.visual),
+        &aux,
     )?;
     xc.set_title(win, "Notes", "dusk-notes")?;
     xc.conn.change_property32(PropMode::REPLACE, win, xc.atoms.WM_PROTOCOLS, AtomEnum::ATOM, &[xc.atoms.WM_DELETE_WINDOW])?;
@@ -1689,21 +1947,32 @@ fn run(file: Option<PathBuf>) -> Res<()> {
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
     if !claim_single_instance(&xc, win)? {
-        if let Ok(mut i3) = dusk_core::i3::I3::connect() {
-            let _ = i3.command(r#"[class="dusk-notes"] focus"#);
-        }
-        return Ok(());
+        return toggle(&xc, file.as_deref(), keep);
     }
     xc.conn.map_window(win)?;
     xc.conn.flush()?;
     let keymap = Keymap::load(&xc)?;
+    // where the settings say (in the middle, or down the right side), once i3 has it
+    if let Ok(mut c) = dusk_core::i3::I3::connect() {
+        for _ in 0..40 {
+            if seen(&mut c) != Seen::Missing {
+                let _ = show(&mut c);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 
     let mut app = App::new(pal, Font::new(&cfg.font), cfg.notes.clone());
+    let see_through = |o: f64| if argb.is_some() && xc.compositor_running() { o.clamp(0.5, 1.0) } else { 1.0 };
+    app.alpha = see_through(cfg.notes.opacity);
+    app.side = load_side(&cfg.notes.place);
     app.reload();
+    app.followed = ctx::active().map(|a| (a.context, a.session));
+    app.outside = notebook::progress().filter(|o| o.working());
     // what to show first
     match file {
         Some(f) => {
-            let f = if f.is_absolute() { f } else { std::env::current_dir().unwrap_or_default().join(f) };
             app.open_path(&f, None);
         }
         None => {
@@ -1729,18 +1998,18 @@ fn run(file: Option<PathBuf>) -> Res<()> {
     let mut redraw = true;
     loop {
         if redraw {
-            let surf = x::new_surface(w, h);
+            let surf = if argb.is_some() { ImageSurface::create(Format::ARgb32, w.max(1) as i32, h.max(1) as i32)? } else { x::new_surface(w, h) };
             {
                 let cr = Context::new(&surf)?;
                 render(&cr, &mut app, w as f64, h as f64);
             }
             surf.flush();
-            xc.put_surface(win, gc, &surf, 0, 0)?;
+            xc.put_surface_depth(win, gc, &surf, 0, 0, depth)?;
             xc.conn.flush()?;
         }
         redraw = false;
         // wake up each second while Claude works (its clock) or a note waits to be saved
-        let waiting = app.job.is_some() || app.open.as_ref().is_some_and(|o| o.edited.is_some());
+        let waiting = app.job.is_some() || app.outside.as_ref().is_some_and(|o| o.working()) || app.open.as_ref().is_some_and(|o| o.edited.is_some());
         let first = if waiting {
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(m) => Some(m),
@@ -1758,6 +2027,7 @@ fn run(file: Option<PathBuf>) -> Res<()> {
             if app.open.as_ref().and_then(|o| o.edited).is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
                 app.save();
             }
+            app.follow_outside();
             redraw = true;
             continue;
         }
@@ -1774,6 +2044,19 @@ fn run(file: Option<PathBuf>) -> Res<()> {
                         h = e.height;
                         redraw = true;
                     }
+                }
+                // shown again from Super+Y or the session menu: the settings again, and a note to open
+                Msg::X(Event::PropertyNotify(e)) if e.atom == open_atom && e.state == Property::NEW_VALUE => {
+                    let path = xc.conn.get_property(true, win, open_atom, AtomEnum::STRING, 0, 4096)?.reply().map(|r| String::from_utf8_lossy(&r.value).into_owned()).unwrap_or_default();
+                    let notes = Config::load().notes;
+                    app.alpha = see_through(notes.opacity);
+                    app.notes = notes;
+                    app.reload();
+                    app.follow_session();
+                    if !path.is_empty() {
+                        app.open_path(Path::new(&path), None);
+                    }
+                    redraw = true;
                 }
                 Msg::X(Event::ClientMessage(e)) => {
                     if e.type_ == xc.atoms.WM_PROTOCOLS && e.data.as_data32()[0] == xc.atoms.WM_DELETE_WINDOW {
@@ -1804,7 +2087,7 @@ fn run(file: Option<PathBuf>) -> Res<()> {
                 }
                 Msg::Step(s) => {
                     if let Some(j) = &mut app.job {
-                        j.steps.push((j.started.elapsed().as_secs(), s));
+                        j.prog.step(&s);
                     }
                     redraw = true;
                 }
@@ -1885,6 +2168,15 @@ mod tests {
         };
         let (tx, _rx) = channel::<Msg>();
         shot(&mut app, "1-list");
+        // today's note not written yet: it's listed first and lit, not Claude's
+        let today = home.join("Context/College/Physics/08_Dec_2026/Notes2.md");
+        app.open_path(&day.join("Claude.md"), None);
+        app.open_path(&today, None);
+        shot(&mut app, "1b-draft");
+        assert!(matches!(app.rows().get(app.sel), Some(Row::Note(n)) if n.path == today));
+        app.open_path(&day.join("Notes.md"), None);
+        shot(&mut app, "1c-open");
+        assert!(matches!(app.rows().get(app.sel), Some(Row::Note(n)) if n.path == day.join("Notes.md")));
         app.open_path(&day.join("Notes.md"), None);
         for c in "jjj".chars() {
             app.key(Key::Char(c), false, &tx);
@@ -1932,14 +2224,68 @@ mod tests {
         app.query.clear();
         app.open_path(&day.join("Claude.md"), None);
         let steps = ["Starting", "Reading Notes.md", "Looking for Screenshots/*", "Reading Mathematics - 09_Dec_2026 - 10-42-15.png", "Opening example.org", "Writing Claude.md"];
-        app.job = Some(Job {
-            scope: Scope::Day(day.clone(), "College".into(), "Mathematics".into()),
-            ask: None,
-            started: Instant::now(),
-            pid: 0,
-            steps: steps.iter().enumerate().map(|(i, s)| (i as u64 * 7, s.to_string())).collect(),
-        });
+        let scope = Scope::Day(day.clone(), "College".into(), "Mathematics".into());
+        let mut prog = notebook::Progress::new(&scope.label(), &scope.note(), None);
+        prog.steps = steps.iter().map(|s| s.to_string()).collect();
+        prog.files = 2;
+        app.job = Some(Job { pid: 0, prog });
         shot(&mut app, "9-claude");
+        app.job = None;
+        // h l walk the tabs in the list
+        app.focus = Focus::List;
+        app.key(Key::Char('l'), false, &tx);
+        assert_eq!(app.view, View::Tags);
+        app.key(Key::Char('l'), false, &tx);
+        assert_eq!(app.view, View::Dates);
+        app.key(Key::Char('h'), false, &tx);
+        app.key(Key::Char('h'), false, &tx);
+        assert_eq!(app.view, View::Notes);
+        // Ctrl+B: the list away, as a see-through panel on the right over a wallpaper
+        app.open_path(&day.join("Notes.md"), None);
+        app.key(Key::Char('b'), true, &tx);
+        assert!(!app.shows_side() && app.focus == Focus::Editor);
+        assert_eq!(std::fs::read_to_string(side_file()).unwrap().trim(), "hidden");
+        app.alpha = 0.75;
+        let (pw, ph) = (640, 760);
+        let wall = ImageSurface::create(Format::Rgb24, pw * 2, ph).unwrap();
+        {
+            let panel = ImageSurface::create(Format::ARgb32, pw, ph).unwrap();
+            {
+                let cr = Context::new(&panel).unwrap();
+                render(&cr, &mut app, pw as f64, ph as f64);
+            }
+            let cr = Context::new(&wall).unwrap();
+            let g = cairo::LinearGradient::new(0.0, 0.0, (pw * 2) as f64, ph as f64);
+            g.add_color_stop_rgb(0.0, 0.25, 0.35, 0.6);
+            g.add_color_stop_rgb(1.0, 0.85, 0.55, 0.45);
+            cr.set_source(&g).unwrap();
+            let _ = cr.paint();
+            cr.set_source_surface(&panel, pw as f64, 0.0).unwrap();
+            let _ = cr.paint();
+        }
+        wall.write_to_png(&mut std::fs::File::create(out.join("10-panel.png")).unwrap()).unwrap();
+        app.alpha = 1.0;
+        // and back
+        app.key(Key::Char('b'), true, &tx);
+        assert!(app.shows_side());
+        // shown again after the session changed: it goes with it; the same session: left alone
+        app.followed = Some(("College".into(), "Mathematics".into()));
+        std::fs::create_dir_all(home.join(".local/state/dusk")).unwrap();
+        let phys = home.join("Context/College/Physics/08_Dec_2026");
+        let state = format!("context = \"College\"\nsession = \"Physics\"\nicon = \"x\"\nday = \"{}\"\nstarted = 0\n", phys.display());
+        std::fs::write(home.join(".local/state/dusk/context.toml"), state).unwrap();
+        assert!(ctx::active().is_some(), "the made-up session should read");
+        {
+            app.follow_session();
+            assert_eq!(app.scope, Some(("College".into(), "Physics".into())));
+            assert_eq!(app.open.as_ref().unwrap().path, notebook::day_note(&phys));
+            app.open_path(&day.join("Notes.md"), None);
+            app.follow_session();
+            assert_eq!(app.open.as_ref().unwrap().path, day.join("Notes.md"));
+        }
+        std::fs::remove_file(home.join(".local/state/dusk/context.toml")).unwrap();
+        app.follow_session();
+        assert_eq!(app.scope, None);
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
     }

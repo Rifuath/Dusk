@@ -1990,6 +1990,23 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
     y += 8.0;
     section(ui, area, &mut y, "Notes and Claude (Super+Y)");
+    let cy = row(ui, area, &mut y, "Show as", "Super+Y shows it, and hides it again");
+    ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("right", "Right side")]);
+    if app.cfg.notes.place == "right" {
+        let cy = row(ui, area, &mut y, "Width", "Of the screen");
+        let mut wv = app.cfg.notes.width.clamp(25, 70) as f64;
+        if ui.stepper("noteswidth", right(area), cy, &mut wv, 25.0, 70.0, 5.0, &|v| format!("{v}%")) {
+            app.cfg.notes.width = wv as u8;
+        }
+    }
+    let desc = if app.cfg.i3.compositor { "Below 100% what's behind shows through; the text stays solid" } else { "Needs the compositor (Appearance page)" };
+    let cy = row(ui, area, &mut y, "Background opacity", desc);
+    let mut o = app.cfg.notes.opacity.clamp(0.5, 1.0);
+    let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
+    if ui.slider("notesopacity", sr, &mut o, 0.5, 1.0, 0.05) {
+        app.cfg.notes.opacity = (o * 100.0).round() / 100.0;
+    }
+    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.notes.opacity.clamp(0.5, 1.0) * 100.0), right(area), cy, ui.p.text);
     let found = app.cfg.notes.claude_program();
     let cy = row(ui, area, &mut y, "Claude in Notes", "Sums up a class from its files, answers questions, finds dates");
     ui.toggle("claude", right(area), cy, &mut app.cfg.notes.claude);

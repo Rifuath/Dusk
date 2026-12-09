@@ -324,7 +324,16 @@ From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathe
 Normal, notes go to `~/Context/Notes`. They're plain Markdown files: they stay with the
 class's files, and any editor can open them.
 
-- **The list** (left): every note, newest class first. `a` switches between this course and
+Super+Y again hides it, like the dropdown terminal, and the next press brings it back as you
+left it. If the session changed while it was hidden, it goes with it: the new class and
+today's note for it, or every note once the session ended. Settings › Panels & alerts › Notes chooses how it shows: a **window** in the middle, or a
+**panel down the right side** (with its width). **Background opacity** lets what's behind show
+through (the text stays solid; it needs the compositor). **Ctrl+B** hides the list for more
+room to write, and shows it again. Notes remembers this, and as a side panel it starts with
+the list hidden.
+
+- **The list** (left): every note, newest class first. `j k` move, `h l` go through the tabs
+  (Notes, Tags, Coming up), Enter opens. `a` switches between this course and
   every context. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
   its notes. Backspace takes the tag away once the search letters are gone (a click on the
   tag does too). `x` deletes the lit note, and so does `:delete` in the editor. Press it
@@ -341,7 +350,7 @@ class's files, and any editor can open them.
   - **Ctrl+V** pastes a copied picture into the note (saved next to it), and `:shots` adds
     today's screenshots. `gx` opens the link or file under the cursor.
   - It saves by itself: when you leave insert mode, and after two quiet seconds of typing.
-    `:w` and Ctrl+S also save. `Tab` goes back to the list.
+    `:w` and Ctrl+S also save. `Tab` goes back to the list (and shows it if hidden).
 - **Claude** uses the Claude Code you already have (`claude`; your subscription, no key). It
   works in the class's folder: it reads the PDFs, pictures, screenshots, subtitle files
   (`.srt`, `.vtt`) and the links in your notes, then writes **Claude.md** next to them. That
@@ -362,7 +371,9 @@ class's files, and any editor can open them.
   - Videos aren't read yet. Give it a subtitle file or a transcript instead.
   - While it works, a card shows each step (*Reading Notes.md*, *Opening example.org*,
     *Writing Claude.md*) and the time so far, and you can keep writing. From the session menu,
-    one notification follows along instead.
+    one notification follows along, and the menu's Claude row shows
+    the step it's on and the time (then *Claude's notes are ready*, Enter opens them).
+    Notes shows the same card if you open it meanwhile.
   - **Settings › Panels & alerts › Notes and Claude**:
     - turn Claude off;
     - install Claude Code on a machine that doesn't have it, then *Sign in* once;
@@ -561,7 +572,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
-| `mod+y` | Notes (today's class while a session runs) |
+| `mod+y` | Notes: show or hide (today's class while a session runs) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |

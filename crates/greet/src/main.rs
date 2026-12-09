@@ -337,7 +337,7 @@ fn power(st: &mut St, action: &'static str, verb: &str, preview: bool) {
         st.msg = format!("{verb}…");
     } else {
         st.confirm = Some(action);
-        st.msg = format!("press again to {verb}");
+        st.msg = format!("Press it again to {verb} now · any other key cancels");
         st.msg_err = true;
     }
 }

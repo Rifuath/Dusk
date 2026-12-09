@@ -171,6 +171,100 @@ pub fn new_normal_note() -> PathBuf {
     p
 }
 
+// ------------------------------------------------------------------ Claude at work
+
+/// What Claude is doing, shared by whoever started it (Notes, or the session menu through
+/// `dusk-notes --claude`) so Notes and the menu can both show it. Lives in the runtime folder
+/// (gone after a reboot).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    /// The process doing it (`dusk-notes`).
+    pub pid: u32,
+    /// "Mathematics · 9 Dec"
+    pub label: String,
+    /// The note it writes.
+    pub note: PathBuf,
+    /// A question, if it's answering one.
+    pub ask: String,
+    /// Unix time it started.
+    pub started: i64,
+    /// The last few steps, oldest first ("Reading Notes.md").
+    pub steps: Vec<String>,
+    /// Files read so far.
+    pub files: usize,
+    /// Unix time it finished (0: still working).
+    pub done: i64,
+    /// Why it stopped, if it failed.
+    pub error: String,
+}
+
+impl Progress {
+    pub fn new(label: &str, note: &Path, ask: Option<&str>) -> Progress {
+        Progress { pid: std::process::id(), label: label.into(), note: note.into(), ask: ask.unwrap_or("").into(), started: chrono::Local::now().timestamp(), steps: vec!["Starting".into()], ..Default::default() }
+    }
+    /// A step: kept (the last 8), counted, written.
+    pub fn step(&mut self, s: &str) {
+        if s.starts_with("Reading") {
+            self.files += 1;
+        }
+        self.steps.push(s.to_string());
+        if self.steps.len() > 8 {
+            self.steps.remove(0);
+        }
+        self.save();
+    }
+    pub fn finish(&mut self, error: Option<String>) {
+        self.done = chrono::Local::now().timestamp();
+        self.error = error.unwrap_or_default();
+        self.save();
+    }
+    pub fn working(&self) -> bool {
+        self.done == 0
+    }
+    /// Seconds it has been going (or went).
+    pub fn seconds(&self) -> i64 {
+        let end = if self.done > 0 { self.done } else { chrono::Local::now().timestamp() };
+        (end - self.started).max(0)
+    }
+    /// "1:05"
+    pub fn clock(&self) -> String {
+        let s = self.seconds();
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+    pub fn now(&self) -> &str {
+        self.steps.last().map(String::as_str).unwrap_or("Starting")
+    }
+    pub fn save(&self) {
+        let f = progress_file();
+        if let Some(d) = f.parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        if let Ok(t) = toml::to_string(self) {
+            let tmp = f.with_extension("tmp");
+            if fs::write(&tmp, t).is_ok() {
+                let _ = fs::rename(&tmp, &f);
+            }
+        }
+    }
+}
+
+fn progress_file() -> PathBuf {
+    let run = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    run.join("dusk/claude.toml")
+}
+
+/// Claude's last job: working now, or finished in the last 15 minutes. One whose process
+/// went away without finishing counts as stopped.
+pub fn progress() -> Option<Progress> {
+    let mut p: Progress = toml::from_str(&fs::read_to_string(progress_file()).ok()?).ok()?;
+    if p.working() && !Path::new(&format!("/proc/{}", p.pid)).exists() {
+        p.done = p.started + p.seconds();
+        p.error = "it stopped".into();
+    }
+    (p.working() || chrono::Local::now().timestamp() - p.done < 15 * 60).then_some(p)
+}
+
 // ------------------------------------------------------------------ dates
 
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
