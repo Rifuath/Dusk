@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them), **contexts** (sessions for classes and work: new downloads and screenshots sorted into the day's folder, a PDF at the end) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -252,6 +252,57 @@ Each monitor gets its own bar showing the workspaces that live on it (set
 `all_monitors = false` under `[bar]` for the primary one only). The wallpaper and lock screen
 already cover every monitor.
 
+## Contexts and sessions
+
+For classes, meetings, anything you come back to every week. **Super+X** (or the context at
+the left of the bar) opens the menu.
+
+- **Normal** is no session: your usual folders, nothing moved. The bar says “Normal” (with
+  the next class today, peach when it's on now); choosing Normal in the menu ends a session.
+- A **context** is a part of your life: *College*, *Work*. Making one makes its folder,
+  `~/Context/College`. A **session** is something inside it you start again and again:
+  *Mathematics*, *Physics*, a folder inside the context's:
+
+  ```
+  ~/Context/College/                 .context (its settings)
+  ~/Context/College/Mathematics/     .session
+  ~/Context/College/Mathematics/9 Dec 2026/
+      Images/  Documents/  Videos/  …  Screenshots/  9 Dec 2026 - Mathematics.pdf
+  ```
+- **Starting a session** makes today's folder (the same one again if you start it twice in a
+  day) and goes to the session's workspace. The bar shows it (“College › Mathematics · 42 min”).
+- **Downloads:** `~/Downloads` stays as it is. While a session runs, each download moves into
+  today's folder the moment it finishes, sorted by kind: `Images/`, `Documents/`, `Videos/`,
+  `Audio/`, `Archives/`, `Apps/`, `Other/` (a browser's unfinished `.part` / `.crdownload`
+  is left alone until it's done). What was there before the session stays. Nothing moves back
+  at the end. The bar does the moving, so it needs to be running.
+- **Screenshots** (the usual keys) go to the day's `Screenshots/`, named
+  “Mathematics - 9 Dec 2026 - 10-42-15.png”, still copied to the clipboard; other tools'
+  screenshots in `~/Pictures/Screenshots` move there too. Turn on *Name screenshots* and
+  you're asked for a name after each one (Esc keeps the time).
+- **Ending it** (the menu, Normal, or the reminder at its end time) makes one PDF of the day's
+  screenshots in the order you took them and tells you what you saved (“4 downloads, 12
+  screenshots saved”). Starting another session ends the running one first. A session still
+  running when you log in (the laptop went off mid-class) is ended then.
+- **Schedules** are written the way you'd say them: `Wed 9:00-10:30`, `Mon Wed 9-10:30; Fri
+  14:00-15:00`, `weekdays 8am-9am`. Five minutes before a class a notification asks to
+  start it (one click); at its end, “End Mathematics?”. *This week* lists them all; inside a
+  context the class that's on now is listed first.
+- **Settings** (`e` on a context or session, or right-click): the name (renames the folder),
+  the icon in the bar, the schedule, screenshot names, the PDF, sorting downloads, screenshots
+  into the session, reminders, the workspace. A session leaves a setting on “Context's” to
+  follow its context.
+- **Removing** (`x`): *Move to the archive* (to `~/Context/.archive`, nothing lost) or
+  *Delete for good* (press twice). The running session can't be removed; end it first.
+
+Keys: `j` `k` move · Enter or `l` open / start · `h` back · `n` new · `e` edit · `x` remove ·
+`w` this week · `1`–`9` · Esc / `q`. While a session runs the menu opens on it: `e` end,
+`o` today's folder, `s` switch. In the forms: `j` `k` move, Enter or `i` to type (`c` clears
+first), `h` `l` change a switch or choice, Ctrl+V pastes, Ctrl+S saves.
+
+From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathematics"`,
+`dusk-pick ctx --mode end`.
+
 ## Lock and login screens
 
 - **dusk-lock** is laid out like a Mac's: your wallpaper as it is (only a little darker, or
@@ -456,6 +507,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 | `mod+Shift+Tab` | toggle focus between tiled and floating windows |
 | `mod+Escape` / `mod+Shift+e` | power menu: Lock, Suspend, Log out, Restart, Shut down (`h` / `l` or `1`–`5`; log out, restart and shut down ask first, so press twice) |
 | `mod+Shift+x` | lock the screen |
+| `mod+x` | contexts and sessions (start, end, switch, this week) |
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |
 | `mod+Shift+s` / `Shift+Print` | screenshot of an area right away (Esc cancels, a click takes that monitor) |
 | `Ctrl+Print` | screenshot of the whole screen right away |
@@ -585,7 +637,7 @@ speed = 0.0
 height = 22
 position = "top"
 all_monitors = true  # a bar on every monitor
-left = ["logo", "launchers", "caffeine", "media"]
+left = ["logo", "context", "caffeine", "media"]   # "launchers" for app buttons
 center = ["workspaces", "mode", "cpu", "mem", "disk"]
 right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]
 launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]

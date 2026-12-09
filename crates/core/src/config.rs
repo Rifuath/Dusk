@@ -291,7 +291,7 @@ pub struct BarConfig {
     /// "top" or "bottom"
     pub position: String,
     /// Modules, left → right, in each section. Known modules:
-    /// logo, launchers, caffeine, media, workspaces, windows, mode,
+    /// logo, context, launchers, caffeine, media, workspaces, windows, mode,
     /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, quick, power
     /// A bar on every monitor (each shows its own workspaces); off = primary monitor only.
     pub all_monitors: bool,
@@ -300,6 +300,9 @@ pub struct BarConfig {
     pub right: Vec<String>,
     /// Buttons of the `launchers` module: [Nerd Font glyph, command].
     pub launchers: Vec<[String; 2]>,
+    /// The `context` module (sessions, ~/Context) has taken the launchers' place once; a
+    /// config from before it gets it at load, and keeps whatever you choose after.
+    pub context_added: bool,
     /// Seconds between cpu/mem/disk refreshes (higher = less power).
     pub sys_interval: u64,
     /// Seconds between wifi/battery/bluetooth/brightness refreshes.
@@ -316,6 +319,22 @@ pub struct BarConfig {
     /// utility icons). "calm": one quiet icon colour, colour only for state. "colourful": each
     /// icon its own colour.
     pub style: String,
+}
+
+impl BarConfig {
+    /// Put the `context` module where the launchers were (or after the logo).
+    pub fn add_context(&mut self) {
+        self.context_added = true;
+        if [&self.left, &self.center, &self.right].iter().any(|s| s.iter().any(|m| m == "context")) {
+            return;
+        }
+        if let Some(i) = self.left.iter().position(|m| m == "launchers") {
+            self.left[i] = "context".into();
+        } else {
+            let at = self.left.iter().position(|m| m == "logo").map_or(0, |i| i + 1);
+            self.left.insert(at, "context".into());
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -368,7 +387,7 @@ impl Default for BarConfig {
             height: 34,
             position: "top".into(),
             all_monitors: true,
-            left: v(&["logo", "launchers", "caffeine", "media"]),
+            left: v(&["logo", "context", "caffeine", "media"]),
             center: v(&["workspaces", "mode", "cpu", "mem", "disk"]),
             right: v(&["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]),
             launchers: vec![
@@ -377,6 +396,7 @@ impl Default for BarConfig {
                 l("\u{f024b}", "thunar"),
                 l("\u{f09ee}", "kitty -e nvim"),
             ],
+            context_added: true,
             sys_interval: 5,
             slow_interval: 20,
             clock_format: "%I:%M %p".into(),
@@ -521,6 +541,9 @@ impl Config {
                         c.bar.height = d.height;
                         c.bar.clock_format = d.clock_format;
                         c.i3.gaps = c.i3.gaps.max(10);
+                    }
+                    if !s.contains("context_added") {
+                        c.bar.add_context();
                     }
                     c
                 }

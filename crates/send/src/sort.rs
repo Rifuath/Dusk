@@ -3,27 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-const PICTURES: &[&str] =
-    &["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "svg", "ico", "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "jxl"];
-const VIDEOS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts"];
-const MUSIC: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "alac", "aiff", "mid", "midi", "amr"];
-const DOCUMENTS: &[&str] =
-    &["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub", "mobi", "json", "xml", "html", "htm", "tex", "log", "vcf", "ics"];
-const ARCHIVES: &[&str] = &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso"];
-const APPS: &[&str] = &["apk", "apks", "xapk", "aab", "appimage", "deb", "rpm", "exe", "msi", "flatpakref"];
-
-fn ext(name: &str) -> String {
-    Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
-}
+use dusk_core::filekind::{ext, Kind};
 
 /// The subfolder for a file, from its extension (or, failing that, its MIME type).
 pub fn category(name: &str, mime: &str) -> &'static str {
-    let e = ext(name);
-    let e = e.as_str();
-    for (list, dir) in [(PICTURES, "Pictures"), (VIDEOS, "Videos"), (MUSIC, "Music"), (DOCUMENTS, "Documents"), (ARCHIVES, "Archives"), (APPS, "Apps")] {
-        if list.contains(&e) {
-            return dir;
-        }
+    match dusk_core::filekind::of(name) {
+        Some(Kind::Picture) => return "Pictures",
+        Some(Kind::Video) => return "Videos",
+        Some(Kind::Music) => return "Music",
+        Some(Kind::Document) => return "Documents",
+        Some(Kind::Archive) => return "Archives",
+        Some(Kind::App) => return "Apps",
+        None => {}
     }
     match mime.split('/').next().unwrap_or("") {
         "image" => "Pictures",

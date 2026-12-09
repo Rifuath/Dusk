@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages | ctx
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -10,6 +10,7 @@
 mod calc;
 mod calendar;
 mod confirm;
+mod ctx;
 mod color;
 mod drop;
 mod clip;
@@ -90,7 +91,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     let Some(args) = parse_args() else {
@@ -117,6 +118,10 @@ fn run(args: Args) -> Res<()> {
         return close_window(args.cmd.as_deref());
     }
     // a background job's question: stays up whatever other popups open or close
+    // contexts without the menu: start / end a session, the login check
+    if matches!(args.kind.as_str(), "ctx" | "context" | "contexts") && args.mode.is_some() {
+        return ctx::headless(&args);
+    }
     if args.kind == "question" {
         return question::run(Xc::connect()?, &Config::load(), &args);
     }
@@ -157,6 +162,7 @@ fn run(args: Args) -> Res<()> {
         "windows" | "switch" => switch::run(xc, &cfg),
         "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),
         "notes" | "notifications" | "history" => notes::run(xc, &cfg),
+        "ctx" | "context" | "contexts" => ctx::run(xc, &cfg, &args),
         _ => {
             eprintln!("{USAGE}");
             Ok(())

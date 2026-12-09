@@ -68,8 +68,9 @@ const PAGES: [(Page, &str, &str); 12] = [
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 26] = [
+const MODULES: [(&str, &str); 27] = [
     ("logo", "Logo (app launcher)"),
+    ("context", "Contexts (sessions)"),
     ("launchers", "Launcher icons"),
     ("caffeine", "Keep awake button"),
     ("media", "Media controls"),

@@ -21,6 +21,7 @@ fn short(m: &str) -> &str {
     match m {
         "logo" => "Logo",
         "launchers" => "Launchers",
+        "context" => "Contexts",
         "caffeine" => "Keep awake",
         "media" => "Media",
         "workspaces" => "Workspaces",

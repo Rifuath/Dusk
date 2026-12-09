@@ -56,7 +56,29 @@ enum Msg {
     Updates(usize, bool),
     /// A package job running in the background: (what to show, waiting for an answer).
     Pkg(Option<(String, bool)>),
+    /// The session running (its icon and "College › Mathematics · 42 min"), or the next
+    /// class today ("Mathematics 9:00", on now).
+    Ctx(CtxShow),
     XGone,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum CtxShow {
+    #[default]
+    Idle,
+    Next(String, bool),
+    Running(String, String),
+}
+
+fn ctx_show() -> CtxShow {
+    use dusk_core::ctx;
+    match ctx::active() {
+        Some(a) => CtxShow::Running(a.icon.clone(), a.label()),
+        None => match ctx::next_today(ctx::now()) {
+            Some((t, on)) => CtxShow::Next(t, on),
+            None => CtxShow::Idle,
+        },
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +111,7 @@ struct Hit {
 
 #[derive(Default)]
 struct State {
+    ctx: CtxShow,
     ws: Vec<Workspace>,
     wins: Vec<WinInfo>,
     mode: String,
@@ -220,7 +243,7 @@ fn run() -> Res<()> {
     if child_of.is_none() {
         spawn_power(cfg.clone(), power_rx);
     }
-    spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2));
+    spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2), uses("context"));
     if uses("volume") || uses("status") {
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
     }
@@ -238,6 +261,9 @@ fn run() -> Res<()> {
         spawn_focus_keeper(xc.clone());
         tray::spawn(tx.clone());
         spawn_updates(tx.clone());
+        spawn_reminders();
+        // during a session, new downloads (and other tools' screenshots) move into it
+        std::thread::spawn(dusk_core::ctx::watch);
     } else {
         // the other bars show what the main bar found
         spawn_updates_follow(tx.clone());
@@ -332,6 +358,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Tray(t) => replace(&mut st.tray, t),
         Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
         Msg::Pkg(j) => replace(&mut st.pkg, j),
+        Msg::Ctx(c) => replace(&mut st.ctx, c),
     })
 }
 
@@ -608,6 +635,59 @@ fn spawn_updates(tx: Sender<Msg>) {
     });
 }
 
+/// Schedule reminders (the main bar only): "Mathematics starts at 9:00" five minutes before,
+/// with Start; "End Mathematics?" when it's over and still running. Sleeps until the next one
+/// (at most two minutes, so a new schedule or a suspend is noticed).
+/// "Normal" is no session.
+fn spawn_reminders() {
+    use dusk_core::ctx;
+    std::thread::spawn(move || {
+        let mut done: std::collections::HashSet<(String, String, chrono::NaiveDateTime, bool)> = Default::default();
+        let started = ctx::now();
+        loop {
+            let now = ctx::now();
+            let soon = ctx::upcoming(now - chrono::Duration::minutes(1), 1);
+            let mut next_at = now + chrono::Duration::minutes(2);
+            for u in soon.iter().filter(|u| u.reminders) {
+                let remind = u.start - chrono::Duration::minutes(5);
+                let running = ctx::active().is_some_and(|a| a.context == u.ctx && a.session == u.session);
+                // the start: from 5 minutes before until it's half over (not for one already
+                // half over when the bar started)
+                let key = (u.ctx.clone(), u.session.clone(), u.start, true);
+                if now >= remind && now < u.start + (u.end - u.start) / 2 && !running && !done.contains(&key) && u.end > started {
+                    done.insert(key);
+                    let at = ctx::fmt_time((chrono::Timelike::hour(&u.start) * 60 + chrono::Timelike::minute(&u.start)) as u16);
+                    let title = if now >= u.start { format!("{} has started", u.session) } else { format!("{} starts at {at}", u.session) };
+                    let cmd = format!("dusk-pick ctx --mode start --cmd {}", ctx::sh_quote(&format!("{}/{}", u.ctx, u.session)));
+                    ask(&title, &format!("{} · start the session?", u.ctx), "start=Start", &cmd);
+                } else if now < remind {
+                    next_at = next_at.min(remind);
+                }
+                // the end
+                let key = (u.ctx.clone(), u.session.clone(), u.start, false);
+                if now >= u.end && now < u.end + chrono::Duration::minutes(30) && running && !done.contains(&key) {
+                    done.insert(key);
+                    ask(&format!("End {}?", u.session), "Its time is up · back to Normal", "end=End", "dusk-pick ctx --mode end");
+                } else if now < u.end {
+                    next_at = next_at.min(u.end);
+                }
+            }
+            let wait = (next_at - ctx::now()).num_milliseconds().clamp(1_000, 120_000) as u64;
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+    });
+}
+
+/// A notification with one button; `cmd` runs when it's pressed.
+fn ask(title: &str, body: &str, action: &str, cmd: &str) {
+    let q = dusk_core::ctx::sh_quote;
+    let key = action.split('=').next().unwrap_or("");
+    sys::spawn(&format!(
+        "sh -c {}",
+        q(&format!("a=$(notify-send -a Context -i appointment-soon -t 600000 -A {} --wait {} {}); [ \"$a\" = {key} ] && {cmd}", q(action), q(title), q(body)))
+    ));
+}
+
 /// A package job (dusk-pkg) in the background: a short line for the bar, every second while
 /// one runs, every 3 s otherwise (a file check).
 fn spawn_pkg(tx: Sender<Msg>) {
@@ -794,7 +874,7 @@ fn buds_low(warned: &mut (String, u8), bt: Option<&(bool, Option<String>, Option
         .spawn();
 }
 
-fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64) {
+fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64, ctx: bool) {
     std::thread::spawn(move || {
         let has_nm = !sys::output("sh", &["-c", "command -v nmcli"]).is_empty();
         // NetworkManager and BlueZ over D-Bus (see sysbus); the tools if that doesn't answer
@@ -809,6 +889,10 @@ fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64) {
             };
             buds_low(&mut warned, bt.as_ref());
             if tx.send(Msg::Slow(wifi, sys::battery(), bt, sys::brightness())).is_err() {
+                break;
+            }
+            // the session (a start or an end pokes the bar, so it shows at once)
+            if ctx && tx.send(Msg::Ctx(ctx_show())).is_err() {
                 break;
             }
             // After a picker opens / brightness scroll, re-check quickly a few times.
@@ -1102,6 +1186,16 @@ impl Bar {
                     .enumerate()
                     .map(|(i, [ic, cmd])| (Look::Icon { icon: ic.clone(), fg: if self.quiet() { p.overlay1 } else { rainbow[i % rainbow.len()] }, on: false }, Some(Action::Run(cmd.clone()))))
                     .collect()
+            }
+            "context" => {
+                let quiet = if self.quiet() { p.subtext0 } else { p.mauve };
+                let l = match &st.ctx {
+                    CtxShow::Running(icon, text) => Look::Pill { icon: icon.clone(), color: p.accent, text: truncate(text, 48) },
+                    // Normal (no session), with the next class today when there is one
+                    CtxShow::Next(text, on) => Look::Pill { icon: icons::NORMAL.into(), color: if *on { p.peach } else { quiet }, text: format!("Normal · {}", truncate(text, 32)) },
+                    CtxShow::Idle => Look::Pill { icon: icons::NORMAL.into(), color: quiet, text: "Normal".into() },
+                };
+                vec![(l, Some(Action::Picker("ctx")))]
             }
             "drives" => st
                 .drives

@@ -79,3 +79,6 @@ pub fn app(class: &str, p: &dusk_core::Palette) -> (&'static str, dusk_core::Rgb
         ("\u{f08c6}", p.subtext0)
     }
 }
+
+/// Normal: no session running.
+pub const NORMAL: &str = "\u{f02dc}";

@@ -1,6 +1,8 @@
 //! Shared pieces for every dusk component.
 
 pub mod config;
+pub mod ctx;
+pub mod filekind;
 pub mod gamma;
 pub mod glyphs;
 pub mod gpu;

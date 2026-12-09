@@ -260,7 +260,16 @@ fn take(xc: &Xc, cfg: &Config, mode: Mode) -> Res<()> {
             }
         }
     };
-    let path = save(&shot)?;
+    // during a session: into the day's Screenshots folder, named after the session (or what
+    // you call it, when the session asks)
+    let path = match dusk_core::ctx::shot_target() {
+        Some((dir, session, ask)) => {
+            let label = if ask { crate::ctx::ask_label(xc, cfg, &session, &shot)? } else { None };
+            let base = label.unwrap_or_else(|| dusk_core::ctx::shot_name(&session));
+            save_in(&shot, &dir, &base)?
+        }
+        None => save(&shot)?,
+    };
     let q = shell_quote(&path.display().to_string());
     // xclip keeps running in the background to serve the clipboard (detached by spawn)
     sys::spawn(&format!("xclip -selection clipboard -t image/png -i {q}"));
@@ -316,9 +325,14 @@ fn crop(full: &cairo::ImageSurface, r: Rect) -> Res<cairo::ImageSurface> {
 }
 
 fn save(s: &cairo::ImageSurface) -> Res<PathBuf> {
-    let dir = shots_dir();
-    std::fs::create_dir_all(&dir)?;
     let base = chrono::Local::now().format("Screenshot_%Y-%m-%d_%H-%M-%S").to_string();
+    save_in(s, &shots_dir(), &base)
+}
+
+/// `dir/base.png` (or `base_2.png`… when taken).
+fn save_in(s: &cairo::ImageSurface, dir: &Path, base: &str) -> Res<PathBuf> {
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(&dir)?;
     let mut path = dir.join(format!("{base}.png"));
     let mut n = 2;
     while path.exists() {
