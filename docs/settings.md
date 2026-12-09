@@ -32,7 +32,7 @@ reloads in place.
   sheet. Add a language by typing its name or code (Arabic, Dhivehi, `de`…) and clicking it;
   **Make first** picks the one used at login (English by default), **Remove** takes one away.
   With more than one, the bar shows the one in use (`EN`, `DV`, `AR`…): click it, or press
-  `mod+Ctrl+Space`, for the next. The lock screen always takes your password in the first one
+  `mod+Ctrl+Space`, for the next; a toast at the bottom middle says which one you're on. The lock screen always takes your password in the first one
   (and gives yours back after). From a terminal: `dusk kb` (the one in use), `dusk kb next`,
   `dusk kb set ara`, `dusk kb list` (every layout).
 - **Mouse & touchpad:** tap to click (one finger = left click, two = right, three = middle;

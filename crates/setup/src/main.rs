@@ -146,7 +146,7 @@ fn main() {
             match action.as_deref().unwrap_or("show") {
                 "next" => dusk_core::keyboard::next(&layouts).map(|c| println!("{} ({c})", dusk_core::keyboard::name(&c))).map_err(Into::into),
                 "set" => match code {
-                    Some(c) => dusk_core::keyboard::set(&c).map_err(Into::into),
+                    Some(c) => dusk_core::keyboard::set(&c).map(|_| dusk_core::keyboard::toast(&c)).map_err(Into::into),
                     None => Err("dusk kb set <code>, like: dusk kb set ara".into()),
                 },
                 "list" => {

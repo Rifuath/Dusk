@@ -106,14 +106,21 @@ pub fn after(layouts: &[String], now: &str) -> String {
     }
 }
 
-/// Switch to the next of your layouts; returns the one now in use.
+/// Switch to the next of your layouts, with the toast; returns the one now in use.
 pub fn next(layouts: &[String]) -> Result<String, String> {
     if layouts.len() < 2 {
         return Err("Only one keyboard language: add more in Settings › Keyboard & apps".into());
     }
     let to = after(layouts, &current());
     set(&to)?;
+    toast(&to);
     Ok(to)
+}
+
+/// The toast at the bottom middle: which language you just switched to (dusk-osd). Only for
+/// switches you made: not at login, nor the lock screen's.
+pub fn toast(code: &str) {
+    let _ = Command::new("dusk-osd").args(["keyboard", code]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
 #[cfg(test)]

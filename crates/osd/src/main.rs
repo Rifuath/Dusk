@@ -3,6 +3,7 @@
 //!   dusk-osd volume up|down|mute
 //!   dusk-osd mic mute
 //!   dusk-osd brightness up|down
+//!   dusk-osd keyboard CODE   the keyboard language just switched to (shown, not changed)
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
 //! Volume goes up to 200 %, stopping once at 100 % with a warning, and beeps at the new level
@@ -31,15 +32,18 @@ enum Kind {
     Volume,
     Mic,
     Brightness,
+    Keyboard,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct State {
     kind: Kind,
     pct: u8,
     muted: bool,
     /// Volume stopped at 100 %: press again to go above.
     held: bool,
+    /// Keyboard: the layout code ("mv").
+    code: String,
 }
 
 impl State {
@@ -48,6 +52,7 @@ impl State {
             Kind::Volume => "volume",
             Kind::Mic => "mic",
             Kind::Brightness => "brightness",
+            Kind::Keyboard => return format!("keyboard {}", self.code),
         };
         format!("{k} {} {} {}", self.pct, self.muted as u8, self.held as u8)
     }
@@ -58,12 +63,17 @@ impl State {
             "volume" => Kind::Volume,
             "mic" => Kind::Mic,
             "brightness" => Kind::Brightness,
+            "keyboard" => return Some(State::keyboard(it.next()?)),
             _ => return None,
         };
         let pct = it.next()?.parse().ok()?;
         let muted = it.next()? == "1";
         let held = it.next() == Some("1");
-        Some(State { kind, pct, muted, held })
+        Some(State { kind, pct, muted, held, code: String::new() })
+    }
+
+    fn keyboard(code: &str) -> State {
+        State { kind: Kind::Keyboard, pct: 0, muted: false, held: false, code: code.to_string() }
     }
 }
 
@@ -74,8 +84,9 @@ fn main() {
         return;
     }
     let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
-    let Some(state) = change(what, how) else {
-        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down");
+    let state = if what == "keyboard" && !how.is_empty() { Some(State::keyboard(how)) } else { change(what, how) };
+    let Some(state) = state else {
+        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down · keyboard CODE");
         std::process::exit(2);
     };
     let cfg = Config::load();
@@ -132,8 +143,8 @@ fn change(what: &str, how: &str) -> Option<State> {
     match (what, how) {
         ("volume", "up" | "down") => {
             return volume::step(how == "up", volume::STEP).map(|s| match s {
-                volume::Step::Level(pct, muted) => State { kind: Kind::Volume, pct, muted, held: false },
-                volume::Step::Held(pct, muted) => State { kind: Kind::Volume, pct, muted, held: true },
+                volume::Step::Level(pct, muted) => State { kind: Kind::Volume, pct, muted, held: false, code: String::new() },
+                volume::Step::Held(pct, muted) => State { kind: Kind::Volume, pct, muted, held: true, code: String::new() },
             });
         }
         ("volume", "mute") => {
@@ -154,9 +165,9 @@ fn change(what: &str, how: &str) -> Option<State> {
         _ => return None,
     }
     match what {
-        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted, held: false }),
-        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted, held: false }),
-        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false, held: false }),
+        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted, held: false, code: String::new() }),
+        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted, held: false, code: String::new() }),
+        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false, held: false, code: String::new() }),
     }
 }
 
@@ -199,7 +210,13 @@ fn show(first: State, cfg: &Config) -> Res<()> {
 
     let pal = cfg.palette();
     let (family, _) = cfg.font_parts();
-    let ui = Ui { pal, num: Font::new(&format!("{family} Bold 11")), icon: Font::new(&format!("{family} 15")) };
+    let ui = Ui {
+        pal,
+        num: Font::new(&format!("{family} Bold 11")),
+        icon: Font::new(&format!("{family} 15")),
+        small: Font::new(&format!("{family} Bold 8.5")),
+        layouts: cfg.keyboard.layouts.clone(),
+    };
     let xc = Xc::connect()?;
     let mon = xc.primary_monitor();
     let (wx, wy) = (mon.x + (mon.w as i16 - W as i16) / 2, mon.y + mon.h as i16 - H as i16 - BOTTOM);
@@ -232,7 +249,7 @@ fn show(first: State, cfg: &Config) -> Res<()> {
 
     let mut st = first;
     let mut deadline = Instant::now() + SHOW_FOR;
-    draw(&xc, win, gc, &ui, st)?;
+    draw(&xc, win, gc, &ui, &st)?;
     let mut buf = [0u8; 64];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -265,11 +282,11 @@ fn show(first: State, cfg: &Config) -> Res<()> {
             deadline = Instant::now() + SHOW_FOR;
             // stay above anything that opened meanwhile (fullscreen video, a picker)
             xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-            draw(&xc, win, gc, &ui, st)?;
+            draw(&xc, win, gc, &ui, &st)?;
         }
         while let Some(e) = xc.conn.poll_for_event()? {
             if matches!(e, Event::Expose(_)) {
-                draw(&xc, win, gc, &ui, st)?;
+                draw(&xc, win, gc, &ui, &st)?;
             }
         }
     }
@@ -282,10 +299,14 @@ struct Ui {
     pal: Palette,
     num: Font,
     icon: Font,
+    small: Font,
+    /// your keyboard languages, in order (the chips)
+    layouts: Vec<String>,
 }
 
-fn glyph(st: State) -> &'static str {
+fn glyph(st: &State) -> &'static str {
     match st.kind {
+        Kind::Keyboard => "\u{f030c}",
         Kind::Volume if st.muted || st.pct == 0 => "\u{f0581}",
         Kind::Volume if st.pct <= 33 => "\u{f057f}",
         Kind::Volume if st.pct <= 66 => "\u{f0580}",
@@ -298,8 +319,9 @@ fn glyph(st: State) -> &'static str {
     }
 }
 
-fn colour(p: &Palette, st: State) -> Rgb {
+fn colour(p: &Palette, st: &State) -> Rgb {
     match st.kind {
+        Kind::Keyboard => p.accent,
         Kind::Mic if st.muted => p.red,
         _ if st.muted => p.overlay1,
         Kind::Volume if st.held || st.pct > volume::SAFE => p.peach,
@@ -309,7 +331,7 @@ fn colour(p: &Palette, st: State) -> Rgb {
     }
 }
 
-fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: State) -> Res<()> {
+fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State) -> Res<()> {
     let p = &ui.pal;
     let (w, h) = (W as f64, H as f64);
     let surf = x::new_surface(W, H);
@@ -325,7 +347,9 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: State) -> Res<()> {
         ui.icon.draw_centered(&cr, glyph(st), ix + cell / 2.0, iy + cell / 2.0, c);
 
         let bx = ix + cell + 14.0;
-        if st.held {
+        if st.kind == Kind::Keyboard {
+            keyboard(&cr, ui, st, bx, w, h);
+        } else if st.held {
             // stopped at 100 %: say so instead of the bar
             ui.num.draw(&cr, "Over 100% · press again", bx, h / 2.0, c);
         } else {
@@ -360,6 +384,33 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: State) -> Res<()> {
     Ok(())
 }
 
+/// The keyboard toast's body: the language's name, then your languages as chips with the
+/// one now in use lit (where you are in the round).
+fn keyboard(cr: &cairo::Context, ui: &Ui, st: &State, bx: f64, w: f64, h: f64) {
+    let p = &ui.pal;
+    let mut chips: Vec<&str> = ui.layouts.iter().map(String::as_str).collect();
+    if !chips.contains(&st.code.as_str()) {
+        chips = vec![st.code.as_str()];
+    }
+    // more than fit: just the one in use
+    if chips.len() > 4 {
+        chips = vec![st.code.as_str()];
+    }
+    let (ch, gap, pad) = (22.0, 5.0, 8.0);
+    let widths: Vec<f64> = chips.iter().map(|c| ui.small.measure(cr, &dusk_core::keyboard::label(c)).0 + pad * 2.0).collect();
+    let total: f64 = widths.iter().sum::<f64>() + gap * (chips.len().saturating_sub(1)) as f64;
+    let mut cx = w - 12.0 - total;
+    for (c, cw) in chips.iter().zip(&widths) {
+        let on = *c == st.code;
+        let (bg, fg) = if on { (p.accent, p.crust) } else { (p.surface0, p.overlay1) };
+        x::fill_rounded(cr, cx, (h - ch) / 2.0, *cw, ch, 7.0, bg);
+        ui.small.draw_centered(cr, &dusk_core::keyboard::label(c), cx + cw / 2.0, h / 2.0, fg);
+        cx += cw + gap;
+    }
+    let name = dusk_core::keyboard::name(&st.code);
+    ui.num.draw_clipped(cr, &name, bx, h / 2.0, w - 12.0 - total - 10.0 - bx, p.text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,10 +431,39 @@ mod tests {
 
     #[test]
     fn message_roundtrip() {
-        let s = State { kind: Kind::Mic, pct: 7, muted: true, held: false };
+        let s = State { kind: Kind::Mic, pct: 7, muted: true, held: false, code: String::new() };
         assert_eq!(State::decode(&s.encode()), Some(s));
-        let s = State { kind: Kind::Volume, pct: 100, muted: false, held: true };
+        let s = State { kind: Kind::Volume, pct: 100, muted: false, held: true, code: String::new() };
         assert_eq!(State::decode(&s.encode()), Some(s));
         assert_eq!(State::decode("nonsense"), None);
+        assert_eq!(State::decode(&State::keyboard("mv").encode()), Some(State::keyboard("mv")));
+    }
+
+    /// DUSK_OSD_PNG=out.png cargo test -p dusk-osd keyboard_picture
+    #[test]
+    fn keyboard_picture() {
+        let Ok(out) = std::env::var("DUSK_OSD_PNG") else { return };
+        let cfg = Config::load();
+        let (family, _) = cfg.font_parts();
+        let ui = Ui {
+            pal: cfg.palette(),
+            num: Font::new(&format!("{family} Bold 11")),
+            icon: Font::new(&format!("{family} 15")),
+            small: Font::new(&format!("{family} Bold 8.5")),
+            layouts: vec!["us".into(), "mv".into(), "ara".into()],
+        };
+        let st = State::keyboard("mv");
+        let surf = x::new_surface(W, H);
+        {
+            let cr = cairo::Context::new(&surf).unwrap();
+            let p = &ui.pal;
+            x::panel_bg(&cr, W as f64, H as f64, p.base, p.surface1);
+            let cell = 36.0;
+            let (ix, iy) = (8.0, (H as f64 - cell) / 2.0);
+            x::fill_rounded(&cr, ix, iy, cell, cell, 9.0, p.surface0);
+            ui.icon.draw_centered(&cr, glyph(&st), ix + cell / 2.0, iy + cell / 2.0, colour(p, &st));
+            keyboard(&cr, &ui, &st, ix + cell + 14.0, W as f64, H as f64);
+        }
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
     }
 }
