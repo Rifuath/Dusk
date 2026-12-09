@@ -212,6 +212,41 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// The boot menu (GRUB) in Catppuccin Mocha. Skipped on machines that don't boot with
+    /// GRUB (`asked`: `dusk grub` was run, so say why nothing happens).
+    pub fn setup_grub(&self, asked: bool) -> Res {
+        step("Boot menu (GRUB)");
+        if !self.hw.grub {
+            info(if asked { "This machine doesn't boot with GRUB: nothing to change" } else { "Not booting with GRUB: skipped" });
+            return Ok(());
+        }
+        // made as you (fonts, pictures), then copied in as root
+        let tmp = std::env::temp_dir().join(format!("dusk-grub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let screen = dusk_core::x::Xc::connect().map(|x| x.primary_monitor()).map(|m| (m.w as u32, m.h as u32)).unwrap_or((1920, 1080));
+        info("drawing the theme (background, panel, icons, fonts)");
+        if !self.o.dry_run {
+            crate::grub::build(&self.cfg, &tmp, screen)?;
+        }
+        let dir = crate::grub::THEME_DIR;
+        self.sudo(&["rm", "-rf", dir])?;
+        self.sudo(&["mkdir", "-p", "/boot/grub/themes"])?;
+        self.sudo(&["cp", "-r", tmp.to_str().unwrap(), dir])?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        // /etc/default/grub: the theme on (a copy of the old one is kept)
+        let old = std::fs::read_to_string("/etc/default/grub").unwrap_or_default();
+        let new = crate::grub::default_grub(&old, &format!("{dir}/theme.txt"));
+        if new != old {
+            if !old.is_empty() && !old.contains("(dusk)") {
+                self.sudo(&["cp", "/etc/default/grub", "/etc/default/grub.bak-dusk"])?;
+            }
+            self.write_root("/etc/default/grub", &new, "644")?;
+        }
+        self.sudo(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])?;
+        info("The new boot menu shows at the next start");
+        Ok(())
+    }
+
     pub fn setup_lock(&self) -> Res {
         step("Lock screen");
         self.write_root("/etc/pam.d/dusk-lock", PAM_LOCK, "644")?;
@@ -424,6 +459,12 @@ pub fn install(o: &Opts) -> Res {
     ctx.setup_nvidia()?;
     if !o.no_greeter {
         ctx.setup_greeter()?;
+    }
+    if !o.no_grub {
+        // the boot menu's look is a nicety: never stop the install for it
+        if let Err(e) = ctx.setup_grub(false) {
+            info(&format!("\x1b[33mnote:\x1b[0m the boot menu kept its old look: {e}"));
+        }
     }
     step("Done");
     info("Reboot to see the new login screen, or if you're already in i3 press mod+Shift+r.");

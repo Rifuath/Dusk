@@ -12,12 +12,14 @@ pub struct Hw {
     pub bluetooth: bool,
     pub display_manager: Option<String>,
     pub missing_tools: Vec<&'static str>,
+    /// It boots with GRUB (the boot menu theme is only for those).
+    pub grub: bool,
 }
 
 impl Hw {
     #[cfg(test)]
     pub fn empty() -> Hw {
-        Hw { arch: true, virt: "none".into(), nvidia: None, nvidia_legacy: false, battery: false, bluetooth: false, display_manager: None, missing_tools: vec![] }
+        Hw { arch: true, virt: "none".into(), nvidia: None, nvidia_legacy: false, battery: false, bluetooth: false, display_manager: None, missing_tools: vec![], grub: false }
     }
 
     pub fn is_vm(&self) -> bool {
@@ -31,6 +33,7 @@ impl Hw {
         let yn = |b: bool| if b { "\x1b[32myes\x1b[0m" } else { "no" };
         println!("Arch Linux        {}", yn(self.arch));
         println!("Virtual machine   {}", if self.is_vm() { self.virt.as_str() } else { "no" });
+        println!("Boot menu (GRUB)  {}", yn(self.grub));
         match &self.nvidia {
             Some(n) => println!("NVIDIA GPU        {n}{}", if self.nvidia_legacy { "  (GTX 10xx or older: needs nvidia-580xx-dkms from the AUR)" } else { "" }),
             None => println!("NVIDIA GPU        no"),
@@ -121,5 +124,6 @@ pub fn detect() -> Hw {
         bluetooth,
         display_manager: dm,
         missing_tools: missing,
+        grub: crate::grub::uses_grub(),
     }
 }

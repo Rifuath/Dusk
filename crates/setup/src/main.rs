@@ -11,6 +11,7 @@
 
 mod detect;
 mod gpu;
+mod grub;
 mod gui;
 mod render;
 mod steps;
@@ -34,6 +35,9 @@ enum Cmd {
     Configs(Opts),
     /// Only set up the login screen (greetd + dusk-greet)
     Greeter(Opts),
+    /// The boot menu's look (GRUB, Catppuccin Mocha): make it and turn it on, when this
+    /// machine boots with GRUB
+    Grub(Opts),
     /// Apply the touchpad and mouse settings to every connected pointer
     Input,
     /// Keyboard languages: show the one in use, `next` switches, `set <code>` picks one
@@ -73,6 +77,9 @@ pub struct Opts {
     /// Keep your current login manager
     #[arg(long)]
     pub no_greeter: bool,
+    /// Leave the boot menu (GRUB) as it is
+    #[arg(long)]
+    pub no_grub: bool,
     /// Modifier key: super, alt or auto (auto = alt in a VM, super otherwise)
     #[arg(long = "mod")]
     pub modkey: Option<String>,
@@ -100,7 +107,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "kb", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "kb", "grub", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -123,6 +130,10 @@ fn main() {
         Cmd::Configs(o) => {
             let hw = detect::detect();
             steps::Ctx::new(&o, &hw).and_then(|c| c.write_user_configs())
+        }
+        Cmd::Grub(o) => {
+            let hw = detect::detect();
+            steps::Ctx::new(&o, &hw).and_then(|c| c.setup_grub(true))
         }
         Cmd::Greeter(o) => {
             let hw = detect::detect();
