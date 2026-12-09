@@ -317,6 +317,14 @@ pub fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
 }
 
 pub fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<()> {
+    let surf = paint_screen(bg, mon, ui)?;
+    xc.put_surface(win, gc, &surf, mon.x, mon.y)?;
+    xc.conn.flush()?;
+    Ok(())
+}
+
+/// The lock (or login) screen of one monitor, drawn into a picture.
+pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cairo::ImageSurface> {
     let (mw, mh) = (mon.w as f64, mon.h as f64);
     let surf = x::new_surface(mon.w, mon.h);
     {
@@ -433,9 +441,7 @@ pub fn draw_screen(xc: &Xc, win: Window, gc: Gcontext, bg: &cairo::ImageSurface,
             draw_media(&cr, ui, m, cx - CARD_W / 2.0, card_y)?;
         }
     }
-    xc.put_surface(win, gc, &surf, mon.x, mon.y)?;
-    xc.conn.flush()?;
-    Ok(())
+    Ok(surf)
 }
 
 /// The login screen's extras: ‹ › around the picture when others can log in, the session in
@@ -594,6 +600,38 @@ pub fn player_name(raw: &str) -> String {
 #[cfg(test)]
 mod picture {
     use super::*;
+
+    /// The lock screen as it looks, with a made-up person, over a wallpaper:
+    /// DUSK_LOCK_PNG=out.png [DUSK_LOCK_WALL=wall.jpg] [DUSK_LOCK_FACE=face.png] cargo test -p dusk-lock lock_picture
+    #[test]
+    fn lock_picture() {
+        let Ok(out) = std::env::var("DUSK_LOCK_PNG") else { return };
+        let cfg = dusk_core::Config::load();
+        let wall = std::env::var("DUSK_LOCK_WALL").ok().map(std::path::PathBuf::from).or_else(|| cfg.lock_wallpaper());
+        // a plain made-up picture: a silhouette on a soft gradient
+        let face = std::env::var("DUSK_LOCK_FACE").ok().and_then(|f| load_avatar(&[f.into()])).or_else(|| {
+            let img = cairo::ImageSurface::create(cairo::Format::ARgb32, 256, 256).ok()?;
+            let cr = cairo::Context::new(&img).ok()?;
+            let g = cairo::LinearGradient::new(0.0, 0.0, 256.0, 256.0);
+            g.add_color_stop_rgb(0.0, 0.55, 0.62, 0.86);
+            g.add_color_stop_rgb(1.0, 0.86, 0.6, 0.72);
+            cr.set_source(&g).ok()?;
+            cr.paint().ok()?;
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
+            cr.arc(128.0, 104.0, 46.0, 0.0, std::f64::consts::TAU);
+            cr.fill().ok()?;
+            cr.arc(128.0, 262.0, 92.0, std::f64::consts::PI, 0.0);
+            cr.fill().ok()?;
+            drop(cr);
+            Some(img)
+        });
+        let mut ui = Ui::new(&cfg, "alex".into(), face, wall.is_some());
+        ui.display_name = "Alex Rivera".into();
+        let mon = x::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let bg = background(wall.as_deref(), cfg.lock.blur, &ui.pal, 1920, 1080, &[mon]);
+        let surf = paint_screen(&bg, &mon, &ui).unwrap();
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
+    }
 
     /// The login screen's power buttons with Restart asked about:
     /// DUSK_FACE_PNG=/some/file.png cargo test -p dusk-lock confirm_picture
