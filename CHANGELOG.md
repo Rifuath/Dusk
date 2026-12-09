@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.50.4 | Boot menu: Arch logo alone, #0d0f12 background, no BootNext entries, one Windows entry |
 | 0.50.3 | Boot menu lit row as Catppuccin's |
 | 0.50.2 | Boot menu in the Catppuccin GRUB layout with the Arch logo and Unifont |
 | 0.50.1 | Boot menu fixed (nothing covers the entries), `dusk grub off` to undo, GRUB only with `--grub` |
