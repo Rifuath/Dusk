@@ -22,13 +22,10 @@ git clone https://github.com/Rifuath/Dusk.git && cd Dusk
 5. Enables NetworkManager, plus Bluetooth, TLP (laptops only) and vboxservice (VirtualBox only).
 6. On laptops with NVIDIA (Turing or newer), lets the GPU power off fully when idle (RTD3).
 7. Swaps your login manager for `dusk-greet`. It asks before doing this.
-8. On machines that boot with **GRUB**, gives the boot menu Dusk's look in Catppuccin Mocha:
-   your wallpaper soft and dark behind a panel with the entries (an icon each: Arch, Windows,
-   other Linux, firmware settings), the countdown and the keys. It's drawn on your machine
-   (no downloads) into `/boot/grub/themes/dusk`; `/etc/default/grub` gets `GRUB_THEME` (the
-   old one is kept as `/etc/default/grub.bak-dusk`), then `grub-mkconfig` runs. Machines
-   with another boot loader (systemd-boot, rEFInd…) are left alone: on EFI it asks the
-   firmware which loader started.
+8. Not by default: `--grub` also gives the boot menu (GRUB) Dusk's look, only on machines
+   that boot with GRUB (on EFI it asks the firmware which loader started). It isn't
+   boot-tested yet: on some laptops it made the menu slow to the point of not moving.
+   `dusk grub off` brings back the menu you had (`/etc/default/grub.bak-dusk`).
 
 Useful flags:
 
@@ -38,8 +35,8 @@ dusk install --wallpaper ~/Pictures/night.gif
 dusk install --mod super                  # default: Alt in a VM, Super otherwise
 dusk install --darken 0.4                 # even darker backgrounds
 dusk install --no-greeter                 # keep LightDM/SDDM
-dusk install --no-grub                    # leave the boot menu as it is
-dusk grub                                 # (re)make the boot menu's look, e.g. after a new wallpaper
+dusk install --grub                       # also the boot menu's look (not boot-tested yet)
+dusk grub on                              # the boot menu's look; `dusk grub off` undoes it
 dusk configs                              # only rewrite the user configs
 dusk doctor                               # what's detected / missing
 dusk gpu off                              # NVIDIA card off for good (Intel only); `dusk gpu on` undoes it

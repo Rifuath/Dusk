@@ -16,13 +16,32 @@ type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 pub const THEME_DIR: &str = "/boot/grub/themes/dusk";
 
 // the panel: fixed pixels, centred on any screen
-const PANEL_W: i32 = 820;
-const PANEL_H: i32 = 560;
-const HEAD: i32 = 92;
-const MENU_INSET: i32 = 28;
+// Nothing overlaps: the header above the menu, the menu in its own box (GRUB's
+// menu_pixmap_style, drawn behind the entries), the countdown and the keys under it. An
+// image drawn over the menu hides it: GRUB paints its own menu first.
+const BOX_W: i32 = 760;
+/// the menu box's corner pieces: GRUB pads the entries by their size
+const BOX_PAD: i32 = 18;
+const HEAD: i32 = 60;
+const KEYS_H: i32 = 30;
 const ITEM_H: i32 = 52;
 const ITEMS: i32 = 6;
+const ITEM_GAP: i32 = 8;
 const ICON: i32 = 34;
+
+fn box_h() -> i32 {
+    ITEM_H * ITEMS + ITEM_GAP * (ITEMS - 1) + BOX_PAD * 2
+}
+
+/// top of each part, from the middle of the screen
+fn layout() -> (i32, i32, i32, i32) {
+    let total = HEAD + 18 + box_h() + 14 + 24 + 10 + KEYS_H;
+    let head = -total / 2;
+    let menu = head + HEAD + 18;
+    let count = menu + box_h() + 14;
+    let keys = count + 24 + 10;
+    (head, menu, count, keys)
+}
 
 /// Does this machine boot with GRUB? On EFI the firmware says which loader it started (GRUB's
 /// package installs /etc/default/grub even where systemd-boot does the booting); without EFI,
@@ -83,6 +102,25 @@ pub fn default_grub(old: &str, theme: &str) -> String {
     s
 }
 
+/// /etc/default/grub without the lines `default_grub` added or changed.
+pub fn without_theme(cur: &str) -> String {
+    let mut out = vec![];
+    for l in cur.lines() {
+        if l.starts_with("GRUB_THEME=") && l.contains(THEME_DIR) || l == "# the boot menu's look (dusk)" {
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix('#').filter(|r| r.starts_with("GRUB_TERMINAL_OUTPUT=") && l.contains("(dusk)")) {
+            out.push(rest.split("   #").next().unwrap_or(rest).to_string());
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n") + "\n"
+}
+
 fn css(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
 }
@@ -127,7 +165,7 @@ fn background(cfg: &Config, p: &Palette, (w, h): (u32, u32), out: &Path) -> Res 
     let soft = image::imageops::blur(&small, 4.0);
     let back = image::imageops::resize(&soft, w, h, image::imageops::FilterType::Triangle);
     // darken toward crust, like the lock screen
-    let k = 0.58;
+    let k = 0.74;
     let mut out_img = image::RgbImage::new(w, h);
     for (x, y, px) in back.enumerate_pixels() {
         let mix = |a: u8, b: u8| (a as f64 * (1.0 - k) + b as f64 * k).round() as u8;
@@ -137,51 +175,46 @@ fn background(cfg: &Config, p: &Palette, (w, h): (u32, u32), out: &Path) -> Res 
     Ok(())
 }
 
-/// The panel behind the menu: base, the outline, the header (a soft circle with the Arch logo,
-/// "Dusk", the machine's name), a line, and the keys at the bottom.
-fn panel(cfg: &Config, p: &Palette, out: &Path) -> Res {
-    let (w, h) = (PANEL_W as f64, PANEL_H as f64);
-    let s = argb(PANEL_W, PANEL_H)?;
+/// Above the menu: a soft circle with the Arch logo, "Dusk", the machine's name. Transparent
+/// around it (it sits on the wallpaper).
+fn header(cfg: &Config, p: &Palette, out: &Path) -> Res {
+    let s = argb(BOX_W, HEAD)?;
     {
         let cr = cairo::Context::new(&s)?;
         let family = cfg.font_parts().0;
         let font = Font::new(&format!("{family} 13"));
         let bold = Font::new(&format!("{family} Bold 17"));
-        let small = Font::new(&format!("{family} 11.5"));
         let logo = Font::new(&format!("{family} 24"));
-        // a little transparent: the wallpaper shows through at the edges of things
-        rounded(&cr, 0.0, 0.0, w, h, 18.0);
-        cr.set_source_rgba(p.base.0 as f64 / 255.0, p.base.1 as f64 / 255.0, p.base.2 as f64 / 255.0, 0.94);
-        cr.fill()?;
-        dusk_core::x::set(&cr, p.lavender.mix(p.base, 0.35));
-        cr.set_line_width(2.0);
-        rounded(&cr, 1.0, 1.0, w - 2.0, h - 2.0, 17.0);
-        cr.stroke()?;
-        // header
-        let (cx, cy, r) = (MENU_INSET as f64 + 26.0, HEAD as f64 / 2.0 + 6.0, 26.0);
-        dusk_core::x::set(&cr, p.accent.mix(p.base, 0.8));
+        let (cx, cy, r) = (28.0, HEAD as f64 / 2.0, 27.0);
+        dusk_core::x::set(&cr, p.accent);
         cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
         cr.fill()?;
-        logo.draw_centered(&cr, "\u{f303}", cx, cy, p.accent);
+        logo.draw_centered(&cr, "\u{f303}", cx, cy, p.crust);
         bold.draw(&cr, "Dusk", cx + r + 16.0, cy - 11.0, p.text);
         let host = hostname();
         let sub = if host.is_empty() { "Choose what to start".to_string() } else { format!("{host} · choose what to start") };
-        font.draw(&cr, &sub, cx + r + 16.0, cy + 13.0, p.overlay1);
-        // line under the header
-        dusk_core::x::set(&cr, p.surface0);
-        cr.rectangle(MENU_INSET as f64, HEAD as f64 + 8.0, w - MENU_INSET as f64 * 2.0, 1.0);
-        cr.fill()?;
-        // keys, as chips
+        font.draw(&cr, &sub, cx + r + 16.0, cy + 13.0, p.subtext0);
+    }
+    png(&s, out)
+}
+
+/// Under the menu: the keys, as chips.
+fn keys(cfg: &Config, p: &Palette, out: &Path) -> Res {
+    let s = argb(BOX_W, KEYS_H)?;
+    {
+        let cr = cairo::Context::new(&s)?;
+        let family = cfg.font_parts().0;
+        let small = Font::new(&format!("{family} 11.5"));
         let keys = [("↑ ↓", "choose"), ("⏎", "start"), ("e", "edit"), ("c", "console")];
-        let ky = h - 30.0;
+        let ky = KEYS_H as f64 / 2.0;
         let widths: Vec<f64> = keys.iter().map(|(k, d)| small.measure(&cr, k).0 + 14.0 + 8.0 + small.measure(&cr, d).0).collect();
         let total: f64 = widths.iter().sum::<f64>() + 22.0 * (keys.len() - 1) as f64;
-        let mut x = (w - total) / 2.0;
+        let mut x = (BOX_W as f64 - total) / 2.0;
         for ((k, d), kw) in keys.iter().zip(&widths) {
             let chip = small.measure(&cr, k).0 + 14.0;
-            dusk_core::x::fill_rounded(&cr, x, ky - 12.0, chip, 24.0, 6.0, p.surface0);
-            small.draw_centered(&cr, k, x + chip / 2.0, ky, p.subtext1);
-            small.draw(&cr, d, x + chip + 8.0, ky, p.overlay1);
+            dusk_core::x::fill_rounded(&cr, x, ky - 12.0, chip, 24.0, 6.0, p.surface1);
+            small.draw_centered(&cr, k, x + chip / 2.0, ky, p.text);
+            small.draw(&cr, d, x + chip + 8.0, ky, p.subtext0);
             x += kw + 22.0;
         }
     }
@@ -189,8 +222,8 @@ fn panel(cfg: &Config, p: &Palette, out: &Path) -> Res {
 }
 
 /// A rounded box cut into GRUB's nine pieces (prefix_nw.png … prefix_c.png).
-fn nine(fill: Rgb, edge: Option<Rgb>, accent_mark: Option<Rgb>, r: i32, dir: &Path, prefix: &str) -> Res {
-    let size = r * 2 + 4;
+fn nine(fill: Rgb, edge: Option<Rgb>, accent_mark: Option<Rgb>, r: i32, corner: i32, dir: &Path, prefix: &str) -> Res {
+    let size = corner * 2 + 4;
     let full = argb(size, size)?;
     {
         let cr = cairo::Context::new(&full)?;
@@ -205,9 +238,11 @@ fn nine(fill: Rgb, edge: Option<Rgb>, accent_mark: Option<Rgb>, r: i32, dir: &Pa
         }
         // the accent mark on the left, like the launcher's lit row
         if let Some(a) = accent_mark {
-            dusk_core::x::fill_rounded(&cr, 6.0, r as f64 - 2.0, 3.0, 8.0, 1.5, a);
+            // in the left edge's middle piece, so stretching makes it a bar
+            dusk_core::x::fill_rounded(&cr, 6.0, corner as f64, 3.0, 4.0, 1.5, a);
         }
     }
+    let r = corner;
     let m = size - 2 * r;
     let parts = [("nw", 0, 0, r, r), ("n", r, 0, m, r), ("ne", r + m, 0, r, r), ("w", 0, r, r, m), ("c", r, r, m, m), ("e", r + m, r, r, m), ("sw", 0, r + m, r, r), ("s", r, r + m, m, r), ("se", r + m, r + m, r, r)];
     for (name, x, y, w, h) in parts {
@@ -272,18 +307,15 @@ fn fonts(cfg: &Config, dir: &Path) -> Res {
     Ok(())
 }
 
-/// theme.txt: the background, the panel, the menu inside it, the countdown under it.
+/// theme.txt: the wallpaper, the header, the menu in its box, the countdown, the keys.
 pub fn theme_txt(p: &Palette) -> String {
-    let (pw, ph) = (PANEL_W, PANEL_H);
-    let menu_w = pw - MENU_INSET * 2;
-    let menu_h = ITEM_H * ITEMS + 8 * (ITEMS - 1);
-    let menu_top = -ph / 2 + HEAD + 26;
-    let count_top = menu_top + menu_h + 14;
+    let (head, menu, count, keys) = layout();
+    let w2 = BOX_W / 2;
     format!(
         r#"# generated by `dusk`: the boot menu in Catppuccin Mocha (dusk grub)
 title-text: ""
 desktop-image: "background.png"
-desktop-image-scale-method: "crop"
+desktop-image-scale-method: "stretch"
 desktop-color: "{crust}"
 terminal-font: "Dusk Regular 17"
 terminal-left: "0"
@@ -293,25 +325,26 @@ terminal-height: "100%"
 terminal-border: "0"
 
 + image {{
-    left = 50%-{hw}
-    top = 50%-{hh}
-    width = {pw}
-    height = {ph}
-    file = "panel.png"
+    left = 50%-{w2}
+    top = 50%{head:+}
+    width = {BOX_W}
+    height = {HEAD}
+    file = "header.png"
 }}
 
 + boot_menu {{
-    left = 50%-{mw2}
-    top = 50%{menu_top:+}
-    width = {menu_w}
-    height = {menu_h}
+    left = 50%-{w2}
+    top = 50%{menu:+}
+    width = {BOX_W}
+    height = {box_h}
+    menu_pixmap_style = "menu_*.png"
     item_font = "Dusk Regular 22"
     selected_item_font = "Dusk Bold 22"
     item_color = "{subtext1}"
     selected_item_color = "{text}"
     item_height = {ITEM_H}
-    item_padding = 14
-    item_spacing = 8
+    item_padding = 12
+    item_spacing = {ITEM_GAP}
     icon_width = {ICON}
     icon_height = {ICON}
     item_icon_space = 16
@@ -321,23 +354,29 @@ terminal-border: "0"
 
 + label {{
     id = "__timeout__"
-    left = 50%-{mw2}
-    top = 50%{count_top:+}
-    width = {menu_w}
+    left = 50%-{w2}
+    top = 50%{count:+}
+    width = {BOX_W}
     height = 24
     align = "center"
     font = "Dusk Regular 17"
-    color = "{overlay1}"
+    color = "{subtext0}"
     text = "Starting the lit one in %d s"
+}}
+
++ image {{
+    left = 50%-{w2}
+    top = 50%{keys:+}
+    width = {BOX_W}
+    height = {KEYS_H}
+    file = "keys.png"
 }}
 "#,
         crust = css(p.crust),
-        hw = pw / 2,
-        hh = ph / 2,
-        mw2 = menu_w / 2,
+        box_h = box_h(),
         subtext1 = css(p.subtext1),
+        subtext0 = css(p.subtext0),
         text = css(p.text),
-        overlay1 = css(p.overlay1),
     )
 }
 
@@ -346,8 +385,11 @@ pub fn build(cfg: &Config, dir: &Path, screen: (u32, u32)) -> Res {
     let p = palette();
     std::fs::create_dir_all(dir)?;
     background(cfg, &p, screen, &dir.join("background.png"))?;
-    panel(cfg, &p, &dir.join("panel.png"))?;
-    nine(p.surface0, Some(p.accent.mix(p.base, 0.45)), Some(p.accent), 12, dir, "select")?;
+    header(cfg, &p, &dir.join("header.png"))?;
+    keys(cfg, &p, &dir.join("keys.png"))?;
+    // solid (no see-through): GRUB redraws it on every key, blending is slow there
+    nine(p.base, Some(p.lavender.mix(p.base, 0.35)), None, 16, BOX_PAD, dir, "menu")?;
+    nine(p.surface0, Some(p.accent.mix(p.base, 0.45)), Some(p.accent), 12, 12, dir, "select")?;
     icons(cfg, &p, &dir.join("icons"))?;
     fonts(cfg, dir)?;
     std::fs::write(dir.join("theme.txt"), theme_txt(&p))?;
@@ -363,16 +405,24 @@ fn preview(cfg: &Config, dir: &Path, (w, h): (u32, u32), entries: &[(&str, &str)
     let load = |n: &str| -> Res<cairo::ImageSurface> { Ok(cairo::ImageSurface::create_from_png(&mut std::fs::File::open(dir.join(n))?)?) };
     cr.set_source_surface(&load("background.png")?, 0.0, 0.0)?;
     cr.paint()?;
-    let (px, py) = (w as f64 / 2.0 - PANEL_W as f64 / 2.0, h as f64 / 2.0 - PANEL_H as f64 / 2.0);
-    cr.set_source_surface(&load("panel.png")?, px, py)?;
+    let (head, menu, count, keys) = layout();
+    let (mid, x0) = (h as f64 / 2.0, w as f64 / 2.0 - BOX_W as f64 / 2.0);
+    cr.set_source_surface(&load("header.png")?, x0, mid + head as f64)?;
     cr.paint()?;
+    // the box, as GRUB draws it: the box fills the component
+    let by = mid + menu as f64;
+    dusk_core::x::fill_rounded(&cr, x0, by, BOX_W as f64, box_h() as f64, 16.0, p.base);
+    dusk_core::x::set(&cr, p.lavender.mix(p.base, 0.35));
+    cr.set_line_width(1.5);
+    rounded(&cr, x0 + 0.75, by + 0.75, BOX_W as f64 - 1.5, box_h() as f64 - 1.5, 15.25);
+    cr.stroke()?;
     let family = cfg.font_parts().0;
     let f = Font::new(&format!("{family} 16"));
     let fb = Font::new(&format!("{family} Bold 16"));
     let small = Font::new(&format!("{family} 12.5"));
-    let mx = px + MENU_INSET as f64;
-    let mw = (PANEL_W - MENU_INSET * 2) as f64;
-    let mut y = h as f64 / 2.0 - PANEL_H as f64 / 2.0 + HEAD as f64 + 26.0;
+    let mx = x0 + BOX_PAD as f64;
+    let mw = (BOX_W - BOX_PAD * 2) as f64;
+    let mut y = by + BOX_PAD as f64;
     for (i, (label, class)) in entries.iter().enumerate() {
         let lit = i == 0;
         if lit {
@@ -381,18 +431,18 @@ fn preview(cfg: &Config, dir: &Path, (w, h): (u32, u32), entries: &[(&str, &str)
             cr.set_line_width(1.5);
             rounded(&cr, mx + 0.75, y + 0.75, mw - 1.5, ITEM_H as f64 - 1.5, 11.25);
             cr.stroke()?;
-            dusk_core::x::fill_rounded(&cr, mx + 6.0, y + 10.0, 3.0, ITEM_H as f64 - 20.0, 1.5, p.accent);
+            dusk_core::x::fill_rounded(&cr, mx + 6.0, y + 12.0, 3.0, ITEM_H as f64 - 24.0, 1.5, p.accent);
         }
         if let Ok(ic) = load(&format!("icons/{class}.png")) {
-            cr.set_source_surface(&ic, mx + 14.0, y + (ITEM_H - ICON) as f64 / 2.0)?;
+            cr.set_source_surface(&ic, mx + 12.0, y + (ITEM_H - ICON) as f64 / 2.0)?;
             cr.paint()?;
         }
-        (if lit { &fb } else { &f }).draw(&cr, label, mx + 14.0 + ICON as f64 + 16.0, y + ITEM_H as f64 / 2.0, if lit { p.text } else { p.subtext1 });
-        y += (ITEM_H + 8) as f64;
+        (if lit { &fb } else { &f }).draw(&cr, label, mx + 12.0 + ICON as f64 + 16.0, y + ITEM_H as f64 / 2.0, if lit { p.text } else { p.subtext1 });
+        y += (ITEM_H + ITEM_GAP) as f64;
     }
-    let menu_h = (ITEM_H * ITEMS + 8 * (ITEMS - 1)) as f64;
-    let cy = h as f64 / 2.0 - PANEL_H as f64 / 2.0 + HEAD as f64 + 26.0 + menu_h + 14.0 + 12.0;
-    small.draw_centered(&cr, "Starting the lit one in 4 s", w as f64 / 2.0, cy, p.overlay1);
+    small.draw_centered(&cr, "Starting the lit one in 4 s", w as f64 / 2.0, mid + count as f64 + 12.0, p.subtext0);
+    cr.set_source_surface(&load("keys.png")?, x0, mid + keys as f64)?;
+    cr.paint()?;
     drop(cr);
     png(&s, out)
 }
@@ -426,10 +476,21 @@ mod tests {
     }
 
     #[test]
+    fn off_undoes_on() {
+        let old = "GRUB_DEFAULT=0\nGRUB_TERMINAL_OUTPUT=console\nGRUB_GFXMODE=auto\n";
+        let on = default_grub(old, &format!("{THEME_DIR}/theme.txt"));
+        assert_eq!(without_theme(&on), old);
+    }
+
+    #[test]
     fn theme_file_is_whole() {
         let t = theme_txt(&palette());
         assert!(t.contains("+ boot_menu {") && t.contains("selected_item_pixmap_style = \"select_*.png\"") && t.contains("id = \"__timeout__\""));
         assert!(t.contains("top = 50%-") || t.contains("top = 50%+"));
+        assert!(t.contains("menu_pixmap_style = \"menu_*.png\""));
+        // nothing drawn over the menu: images come only above and below it
+        let (head, menu, count, keys) = layout();
+        assert!(head + HEAD <= menu && menu + box_h() <= count && count + 24 <= keys);
         assert!(!t.contains("{{") && !t.contains("}}"));
     }
 
@@ -441,6 +502,6 @@ mod tests {
         let cfg = Config::load();
         let dir = out.join("theme");
         build(&cfg, &dir, (1920, 1080)).unwrap();
-        preview(&cfg, &dir, (1920, 1080), &[("Arch Linux", "arch"), ("Advanced options for Arch Linux", "arch"), ("Windows Boot Manager", "windows"), ("UEFI Firmware Settings", "efi")], &out.join("preview.png")).unwrap();
+        preview(&cfg, &dir, (1920, 1080), &[("Arch Linux", "arch"), ("Advanced options for Arch Linux", "arch"), ("UEFI Firmware Settings", "efi"), ("Windows Boot Manager (EFI BootNext)", "windows"), ("GRUB (EFI BootNext)", "efi")], &out.join("preview.png")).unwrap();
     }
 }

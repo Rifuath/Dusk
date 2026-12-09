@@ -35,9 +35,14 @@ enum Cmd {
     Configs(Opts),
     /// Only set up the login screen (greetd + dusk-greet)
     Greeter(Opts),
-    /// The boot menu's look (GRUB, Catppuccin Mocha): make it and turn it on, when this
-    /// machine boots with GRUB
-    Grub(Opts),
+    /// The boot menu's look (GRUB): `dusk grub on` makes it and turns it on (only where the
+    /// machine boots with GRUB), `dusk grub off` brings back the menu you had before
+    Grub {
+        #[arg(value_parser = ["on", "off"])]
+        action: String,
+        #[command(flatten)]
+        o: Opts,
+    },
     /// Apply the touchpad and mouse settings to every connected pointer
     Input,
     /// Keyboard languages: show the one in use, `next` switches, `set <code>` picks one
@@ -77,9 +82,9 @@ pub struct Opts {
     /// Keep your current login manager
     #[arg(long)]
     pub no_greeter: bool,
-    /// Leave the boot menu (GRUB) as it is
+    /// Also give the boot menu (GRUB) Dusk's look. Off by default: it isn't boot-tested yet
     #[arg(long)]
-    pub no_grub: bool,
+    pub grub: bool,
     /// Modifier key: super, alt or auto (auto = alt in a VM, super otherwise)
     #[arg(long = "mod")]
     pub modkey: Option<String>,
@@ -131,9 +136,9 @@ fn main() {
             let hw = detect::detect();
             steps::Ctx::new(&o, &hw).and_then(|c| c.write_user_configs())
         }
-        Cmd::Grub(o) => {
+        Cmd::Grub { action, o } => {
             let hw = detect::detect();
-            steps::Ctx::new(&o, &hw).and_then(|c| c.setup_grub(true))
+            steps::Ctx::new(&o, &hw).and_then(|c| if action == "off" { c.grub_off() } else { c.setup_grub(true) })
         }
         Cmd::Greeter(o) => {
             let hw = detect::detect();

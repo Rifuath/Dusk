@@ -247,6 +247,29 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Back to the boot menu from before `dusk grub on`: the saved /etc/default/grub (or just
+    /// without our GRUB_THEME line), the theme removed, grub.cfg made again.
+    pub fn grub_off(&self) -> Res {
+        step("Boot menu (GRUB): back to how it was");
+        let bak = std::path::Path::new("/etc/default/grub.bak-dusk");
+        let cur = std::fs::read_to_string("/etc/default/grub").unwrap_or_default();
+        if bak.exists() {
+            self.sudo(&["cp", "/etc/default/grub.bak-dusk", "/etc/default/grub"])?;
+        } else if cur.contains(crate::grub::THEME_DIR) {
+            self.write_root("/etc/default/grub", &crate::grub::without_theme(&cur), "644")?;
+        } else {
+            info("The boot menu doesn't use Dusk's look: nothing to change");
+            return Ok(());
+        }
+        self.sudo(&["rm", "-rf", crate::grub::THEME_DIR])?;
+        self.sudo(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])?;
+        if bak.exists() {
+            self.sudo(&["rm", "-f", "/etc/default/grub.bak-dusk"])?;
+        }
+        info("The old boot menu is back from the next start");
+        Ok(())
+    }
+
     pub fn setup_lock(&self) -> Res {
         step("Lock screen");
         self.write_root("/etc/pam.d/dusk-lock", PAM_LOCK, "644")?;
@@ -460,7 +483,7 @@ pub fn install(o: &Opts) -> Res {
     if !o.no_greeter {
         ctx.setup_greeter()?;
     }
-    if !o.no_grub {
+    if o.grub {
         // the boot menu's look is a nicety: never stop the install for it
         if let Err(e) = ctx.setup_grub(false) {
             info(&format!("\x1b[33mnote:\x1b[0m the boot menu kept its old look: {e}"));
