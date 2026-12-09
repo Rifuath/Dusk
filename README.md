@@ -811,6 +811,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.41.0 | Sessions: schedules are picked, not typed (days as buttons, times with h l or typed like 930, more than one time a week); Notes: delete a note to the bin (x twice), Backspace clears the tag filter |
 | 0.40.1 | Notes: Claude in Settings (turn it off, install Claude Code and sign in, choose the model); see what Claude is doing while it works (each file it reads, the links it opens, the time so far) |
 | 0.40.0 | Notes (mod+y): Markdown with vim keys, kept with each class day; #tags, pictures (paste with Ctrl+V), what's coming up from any note; Claude sums up a class from its files (summary, key points, dates, revision questions), writes course overviews and answers questions |
 | 0.39.2 | Sessions: new files saved to your home, Desktop, Documents, Videos or Music move into the day too; files already there at the start stay, even when edited; ~/Dev and ~/Context are never touched |
