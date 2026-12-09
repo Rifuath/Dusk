@@ -11,6 +11,14 @@
     is turned off, the launcher says so instead.
   - `/` starts a new search, and `i` goes back into the current one.
   - `q` or Esc closes it. With a search still active, Esc clears the search instead.
+  - **Tabs:** `Tab` switches between **All** and **Starred** (and **Hidden**, once you've hidden
+    something); a click on a tab works too. It opens on the tab you used last.
+  - `s` stars the app (or click the outline star on the lit row): a yellow star shows on it
+    everywhere, and it's in the Starred tab. `s` again unstars it.
+  - `x` hides an app you never use (it leaves the list and the search). It's kept in the
+    Hidden tab, where `x` brings it back.
+  - A search looks through every app you haven't hidden, whichever tab you're on (from the
+    Hidden tab, through the hidden ones).
 
   In **search** mode, typing filters the list and highlights the letters that matched.
   `Ctrl+n` / `Ctrl+p` (or the arrows) move, Enter opens, and `Ctrl+Enter` opens on the NVIDIA

@@ -45,6 +45,30 @@ enum Msg {
     Busy(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tab {
+    All,
+    Starred,
+    Hidden,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Tab::All => "all",
+            Tab::Starred => "starred",
+            Tab::Hidden => "hidden",
+        }
+    }
+    fn from(s: &str) -> Tab {
+        match s {
+            "starred" => Tab::Starred,
+            "hidden" => Tab::Hidden,
+            _ => Tab::All,
+        }
+    }
+}
+
 struct Ui {
     kind: Kind,
     spec: sources::Spec,
@@ -74,6 +98,13 @@ struct Ui {
     search: bool,
     /// The NVIDIA card: None = there isn't one, Some(false) = turned off.
     nvidia: Option<bool>,
+    /// Launcher: which tab (All, Starred, Hidden), your stars and hidden apps.
+    tab: Tab,
+    marks: sources::Marks,
+    /// Where the tabs are drawn, for clicks: (x from, x to, tab).
+    tab_hits: Vec<(f64, f64, Tab)>,
+    /// The lit row's star, for clicks: (x, y, w, h).
+    star_hit: Option<(f64, f64, f64, f64)>,
     w: u16,
     h: u16,
 }
@@ -109,6 +140,10 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         images: HashMap::new(),
         icon_theme: if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() },
         search: false,
+        tab: Tab::All,
+        marks: if kind == Kind::Apps { sources::Marks::load() } else { Default::default() },
+        tab_hits: vec![],
+        star_hit: None,
         nvidia: match dusk_core::gpu::state() {
             dusk_core::gpu::State::None => None,
             g => Some(!g.is_off()),
@@ -118,6 +153,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         spec,
     };
 
+    // the launcher opens on the tab you were on
+    ui.tab = Tab::from(&ui.marks.tab);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, &format!("dusk {}", ui.spec.title))?;
     let keymap = Keymap::load(&xc)?;
@@ -225,17 +262,35 @@ fn load_async(tx: &Sender<Msg>, kind: Kind, pal: Palette, with_refresh: bool) {
     });
 }
 
+/// Which apps a tab holds. A search looks through every app you haven't hidden, whatever
+/// the tab (from the Hidden tab, through the hidden ones).
+fn in_view(ui: &Ui, it: &Item, searching: bool) -> bool {
+    if ui.kind != Kind::Apps {
+        return true;
+    }
+    let hidden = ui.marks.hidden.contains(&it.id);
+    match (ui.tab, searching) {
+        (Tab::Hidden, _) => hidden,
+        (_, true) | (Tab::All, false) => !hidden,
+        (Tab::Starred, false) => !hidden && ui.marks.starred.contains(&it.id),
+    }
+}
+
 fn refilter(ui: &mut Ui) {
     // the calculator row is rebuilt on every keystroke
     ui.items.retain(|it| it.extra != "calc");
     let q = ui.query.trim();
+    if ui.tab == Tab::Hidden && ui.marks.hidden.is_empty() {
+        ui.tab = Tab::All;
+    }
     if !ui.spec.filterable || q.is_empty() {
-        ui.shown = (0..ui.items.len()).collect();
+        ui.shown = (0..ui.items.len()).filter(|&i| in_view(ui, &ui.items[i], false)).collect();
     } else {
         let mut scored: Vec<(i32, usize)> = ui
             .items
             .iter()
             .enumerate()
+            .filter(|(_, it)| in_view(ui, it, true))
             .filter_map(|(i, it)| {
                 let s = sources::score(&it.label, q).or_else(|| sources::score(&it.detail, q).map(|s| s - 400))?;
                 Some((s, i))
@@ -360,8 +415,48 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
 }
 
 /// The launcher's keys: normal mode (vim-style commands) or search mode (typing filters).
+/// The tabs there are: Hidden only once something is hidden.
+fn tabs(ui: &Ui) -> Vec<Tab> {
+    let mut t = vec![Tab::All, Tab::Starred];
+    if !ui.marks.hidden.is_empty() {
+        t.push(Tab::Hidden);
+    }
+    t
+}
+
+fn set_tab(ui: &mut Ui, t: Tab) {
+    ui.tab = t;
+    ui.marks.tab = t.name().into();
+    ui.marks.save();
+    ui.sel = 0;
+    ui.scroll = 0;
+    refilter(ui);
+}
+
+/// s: star or unstar the lit app (x: hide it, or bring it back from Hidden).
+fn mark(ui: &mut Ui, hide: bool) {
+    let Some(it) = ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) else { return };
+    if it.extra == "calc" || it.id.is_empty() {
+        return;
+    }
+    let set = if hide { &mut ui.marks.hidden } else { &mut ui.marks.starred };
+    let now = if set.remove(&it.id) { false } else { set.insert(it.id.clone()) };
+    ui.status = match (hide, now) {
+        (false, true) => format!("Starred “{}”", it.label),
+        (false, false) => format!("“{}” isn't starred now", it.label),
+        (true, true) => format!("Hid “{}” · it's in the Hidden tab", it.label),
+        (true, false) => format!("“{}” is back in the list", it.label),
+    };
+    ui.marks.save();
+    let keep = ui.sel;
+    refilter(ui);
+    ui.sel = keep.min(ui.shown.len().saturating_sub(1));
+    clamp_scroll(ui);
+}
+
 fn key_launcher(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
     let half = (ui.spec.rows / 2) as i32;
+    ui.status.clear();
     // both modes
     match k {
         Key::Up => return step(ui, -1),
@@ -398,8 +493,16 @@ fn key_launcher(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -
     match k {
         Key::Escape if !ui.query.is_empty() => set_query(ui, String::clear),
         Key::Escape | Key::Char('q') => return false,
-        Key::Char('j') | Key::Tab => move_sel(ui, 1),
+        Key::Char('j') => move_sel(ui, 1),
         Key::Char('k') => move_sel(ui, -1),
+        // the tabs: All, Starred (and Hidden); a search spans them all anyway
+        Key::Tab => {
+            let t = tabs(ui);
+            let i = t.iter().position(|x| *x == ui.tab).unwrap_or(0);
+            set_tab(ui, t[(i + 1) % t.len()]);
+        }
+        Key::Char('s') => mark(ui, false),
+        Key::Char('x') => mark(ui, true),
         Key::Char('g') | Key::Home => {
             ui.sel = 0;
             skip_headers(ui, 1);
@@ -579,14 +682,23 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
         }
         _ => return true,
     }
-    // launcher: clicking the search line starts searching
+    // launcher: a click on a tab goes there; elsewhere on the search line starts searching
     if ui.kind == Kind::Apps && y < rows_top(ui) {
-        ui.search = true;
+        if let Some(&(_, _, t)) = ui.tab_hits.iter().find(|(a, b, _)| x >= *a && x < *b) {
+            set_tab(ui, t);
+        } else {
+            ui.search = true;
+        }
         return true;
     }
     // header toggle chip
     if y < ui.lay.pad + ui.lay.head && x > ui.w as f64 - 60.0 && ui.toggle.is_some() {
         flip_toggle(ui, tx);
+        return true;
+    }
+    // the lit row's star
+    if ui.kind == Kind::Apps && ui.star_hit.is_some_and(|(sx, sy, sw, sh)| x >= sx && x < sx + sw && y >= sy && y < sy + sh) {
+        mark(ui, false);
         return true;
     }
     if let Some(r) = row_at(ui, x, y) {
@@ -814,6 +926,13 @@ fn key_hint(cr: &cairo::Context, ui: &Ui, key: &str, what: &str, x: f64, cy: f64
 
 /// The app launcher: a vim-style search line, two-line rows, a mode line at the bottom.
 fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
+    let surf = paint_launcher(ui)?;
+    xc.put_surface(win, gc, &surf, 0, 0)?;
+    xc.conn.flush()?;
+    Ok(())
+}
+
+fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     let surf = x::new_surface(ui.w, ui.h);
     let p = ui.pal.clone();
     let (w, h) = (ui.w as f64, ui.h as f64);
@@ -840,9 +959,36 @@ fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
         }
         let bold = ui.big.bold();
         let tx = pad + 16.0;
+        ui.tab_hits.clear();
         if !ui.search && ui.query.is_empty() {
-            // nothing searched: just a title
-            bold.draw(&cr, "Apps", tx, cy, p.text);
+            // nothing searched: the tabs, the one you're on lit
+            let mut x0 = tx - 10.0;
+            for t in tabs(ui) {
+                let n = match t {
+                    Tab::All => String::new(),
+                    Tab::Starred => ui.marks.starred.iter().filter(|c| !ui.marks.hidden.contains(*c) && ui.items.iter().any(|it| &it.id == *c)).count().to_string(),
+                    Tab::Hidden => ui.marks.hidden.len().to_string(),
+                };
+                let label = match t {
+                    Tab::All => "All",
+                    Tab::Starred => "Starred",
+                    Tab::Hidden => "Hidden",
+                };
+                let on = t == ui.tab;
+                let f = if on { &bold } else { &ui.big };
+                let lw = f.measure(&cr, label).0;
+                let nw = if n.is_empty() || n == "0" { 0.0 } else { ui.small.measure(&cr, &n).0 + 6.0 };
+                let cw = lw + nw + 20.0;
+                if on {
+                    fill_rounded(&cr, x0, cy - 13.0, cw, 26.0, 8.0, p.surface0);
+                }
+                f.draw(&cr, label, x0 + 10.0, cy, if on { p.text } else { p.overlay1 });
+                if nw > 0.0 {
+                    ui.small.draw(&cr, &n, x0 + 10.0 + lw + 6.0, cy + 1.0, if on { p.subtext0 } else { p.overlay0 });
+                }
+                ui.tab_hits.push((x0, x0 + cw, t));
+                x0 += cw + 4.0;
+            }
         } else {
             // vim's search line: "/" then the query, with a caret while typing
             let slash = bold.draw(&cr, "/", tx, cy, if ui.search { p.accent } else { p.overlay1 });
@@ -872,9 +1018,12 @@ fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
         }
 
         // rows
+        ui.star_hit = None;
         let top = rows_top(ui);
         if ui.shown.is_empty() {
-            let msg = if ui.query.trim().is_empty() { "Loading apps…".to_string() } else { format!("No app matches — ⏎ runs “{}” as a command", ui.query.trim()) };
+            let msg = if ui.query.trim().is_empty() && ui.tab == Tab::Starred && !ui.items.is_empty() {
+                "No starred apps yet: s on an app stars it, and it shows up here".to_string()
+            } else if ui.query.trim().is_empty() { "Loading apps…".to_string() } else { format!("No app matches — ⏎ runs “{}” as a command", ui.query.trim()) };
             ui.small.draw_clipped(&cr, &msg, pad + 16.0, top + row / 2.0, w - pad * 2.0 - 32.0, p.overlay1);
         }
         let isz = 30.0;
@@ -926,6 +1075,18 @@ fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
                     right -= 10.0;
                 }
             }
+            // starred: a yellow star at the end of the row, in every tab; the lit row shows an
+            // outline one to click
+            let starred = ui.marks.starred.contains(&it.id);
+            if (starred || selected) && it.extra != "calc" && ui.tab != Tab::Hidden {
+                right -= 18.0;
+                let (g, c) = if starred { ("\u{f04ce}", p.yellow) } else { ("\u{f04d2}", p.overlay1) };
+                ui.font.draw_centered(&cr, g, right + 8.0, cy, c);
+                if selected {
+                    ui.star_hit = Some((right - 4.0, ry, 24.0, row));
+                }
+                right -= 6.0;
+            }
             let max = right - text_x - 6.0;
             let marks = if q.is_empty() { vec![] } else { sources::match_positions(&it.label, &q) };
             let lc = if selected { p.text } else { p.subtext1 };
@@ -965,7 +1126,11 @@ fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             let hints: &[(&str, &str)] = if ui.search {
                 &[("C-n/p", "move"), ("⏎", "open"), ("C-u", "clear")]
             } else {
-                &[("j/k", "move"), ("g/G", "top/end"), ("C-d/u", "page")]
+                if ui.tab == Tab::Hidden {
+                    &[("Tab", "tabs"), ("x", "show again"), ("j/k", "move")]
+                } else {
+                    &[("Tab", "tabs"), ("s", "star"), ("x", "hide"), ("j/k", "move")]
+                }
             };
             for (k, what) in hints {
                 let need = ui.small.measure(&cr, k).0 + 15.0 + ui.small.measure(&cr, what).0;
@@ -976,7 +1141,123 @@ fn draw_launcher(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
             }
         }
     }
-    xc.put_surface(win, gc, &surf, 0, 0)?;
-    xc.conn.flush()?;
-    Ok(())
+    Ok(surf)
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    fn ui(marks: sources::Marks) -> Ui {
+        let cfg = Config::load();
+        let spec = sources::spec(Kind::Apps);
+        let font = Font::new(&cfg.font);
+        let l = lay(Kind::Apps, &spec);
+        let h = (l.pad * 2.0 + l.head + l.input + l.gap + spec.row * spec.rows as f64 + l.status) as u16;
+        let pal = cfg.palette();
+        let app = |name: &str, cmd: &str, what: &str, icon: &str| {
+            let mut it = Item::new(sources::ic::APP, pal.accent, name);
+            it.id = cmd.into();
+            it.detail = what.into();
+            it.image = icon.into();
+            it
+        };
+        let items = vec![
+            app("Firefox", "firefox", "Web Browser", "firefox"),
+            app("kitty", "kitty", "Terminal emulator", "kitty"),
+            app("Thunar File Manager", "thunar", "File Manager", "org.xfce.thunar"),
+            app("Avahi SSH Server Browser", "bssh", "Browse for Zeroconf-enabled SSH servers", "network-wired"),
+            app("Spotify", "spotify", "Music Player", "spotify-client"),
+            app("GIMP", "gimp", "Image Editor", "gimp"),
+        ];
+        let mut u = Ui {
+            kind: Kind::Apps,
+            bold: font.bold(),
+            small: font.sized(0.9),
+            big: font.sized(1.12),
+            font,
+            pal,
+            items,
+            shown: vec![],
+            sel: 0,
+            scroll: 0,
+            query: String::new(),
+            password: None,
+            status: String::new(),
+            toggle: None,
+            confirm: None,
+            pending: None,
+            busy: false,
+            lay: l,
+            images: HashMap::new(),
+            icon_theme: if cfg.gtk.icon_theme.is_empty() { dusk_core::icons::current_theme() } else { cfg.gtk.icon_theme.clone() },
+            search: false,
+            tab: Tab::from(&marks.tab),
+            marks,
+            tab_hits: vec![],
+            star_hit: None,
+            nvidia: None,
+            w: spec.width,
+            h,
+            spec,
+        };
+        refilter(&mut u);
+        u
+    }
+
+    fn labels(u: &Ui) -> Vec<String> {
+        u.shown.iter().map(|&i| u.items[i].label.clone()).collect()
+    }
+
+    #[test]
+    fn tabs_stars_and_hiding() {
+        let mut m = sources::Marks::default();
+        m.starred.insert("spotify".into());
+        m.hidden.insert("bssh".into());
+        let mut u = ui(m);
+        assert!(!labels(&u).contains(&"Avahi SSH Server Browser".to_string()), "hidden apps leave the list");
+        assert_eq!(tabs(&u), vec![Tab::All, Tab::Starred, Tab::Hidden]);
+        u.tab = Tab::Starred;
+        refilter(&mut u);
+        assert_eq!(labels(&u), vec!["Spotify"]);
+        // a search from Starred looks through every app (not the hidden ones)
+        u.query = "fire".into();
+        refilter(&mut u);
+        assert_eq!(labels(&u), vec!["Firefox"]);
+        u.query = "avahi".into();
+        refilter(&mut u);
+        assert!(labels(&u).is_empty());
+        // from Hidden, through the hidden ones; x there brings it back
+        u.query.clear();
+        u.tab = Tab::Hidden;
+        refilter(&mut u);
+        assert_eq!(labels(&u), vec!["Avahi SSH Server Browser"]);
+        u.marks.hidden.remove("bssh"); // (mark() also saves; not in a test)
+        refilter(&mut u);
+        assert_eq!(u.tab, Tab::All, "no hidden apps left: back to All");
+    }
+
+    /// DUSK_LAUNCHER_PNG=dir cargo test -p dusk-pick launcher_tests::pictures
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_LAUNCHER_PNG") else { return };
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut m = sources::Marks::default();
+        m.starred.insert("firefox".into());
+        m.starred.insert("spotify".into());
+        m.hidden.insert("bssh".into());
+        let mut u = ui(m);
+        u.sel = 1;
+        paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("1-all.png")).unwrap()).unwrap();
+        u.tab = Tab::Starred;
+        refilter(&mut u);
+        u.status = "Starred “Spotify”".into();
+        paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("2-starred.png")).unwrap()).unwrap();
+        u.status.clear();
+        u.search = true;
+        u.query = "th".into();
+        refilter(&mut u);
+        paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("3-search.png")).unwrap()).unwrap();
+    }
 }

@@ -412,6 +412,54 @@ pub fn bump_usage(cmd: &str) {
     let _ = std::fs::write(p, body);
 }
 
+/// Your launcher list: starred apps, hidden apps (by their command) and the tab it was on.
+/// In `$XDG_STATE_HOME/dusk/launcher`, one per line: "star\tCMD", "hide\tCMD", "tab\tNAME".
+#[derive(Default, Debug, PartialEq)]
+pub struct Marks {
+    pub starred: std::collections::BTreeSet<String>,
+    pub hidden: std::collections::BTreeSet<String>,
+    pub tab: String,
+}
+
+fn marks_path() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/state")).join("dusk/launcher")
+}
+
+impl Marks {
+    pub fn parse(text: &str) -> Marks {
+        let mut m = Marks::default();
+        for l in text.lines() {
+            match l.split_once('\t') {
+                Some(("star", c)) => {
+                    m.starred.insert(c.to_string());
+                }
+                Some(("hide", c)) => {
+                    m.hidden.insert(c.to_string());
+                }
+                Some(("tab", t)) => m.tab = t.to_string(),
+                _ => {}
+            }
+        }
+        m
+    }
+    pub fn text(&self) -> String {
+        let mut s = format!("tab\t{}\n", self.tab);
+        s.extend(self.starred.iter().map(|c| format!("star\t{c}\n")));
+        s.extend(self.hidden.iter().map(|c| format!("hide\t{c}\n")));
+        s
+    }
+    pub fn load() -> Marks {
+        Marks::parse(&std::fs::read_to_string(marks_path()).unwrap_or_default())
+    }
+    pub fn save(&self) {
+        let p = marks_path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, self.text());
+    }
+}
+
 fn strip_field_codes(exec: &str) -> String {
     let mut out = String::new();
     let mut chars = exec.chars().peekable();
@@ -563,6 +611,14 @@ pub fn score(label: &str, q: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marks_round_trip() {
+        let m = Marks::parse("tab\tstarred\nstar\tfirefox\nhide\tavahi-discover\nstar\tkitty\n");
+        assert_eq!(m.tab, "starred");
+        assert!(m.starred.contains("firefox") && m.starred.contains("kitty") && m.hidden.contains("avahi-discover"));
+        assert_eq!(Marks::parse(&m.text()), m);
+    }
+
     #[test]
     fn highlights() {
         assert_eq!(match_positions("Firefox", "fire"), vec![0, 1, 2, 3]);

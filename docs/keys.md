@@ -7,7 +7,7 @@
 | Key | Action |
 |---|---|
 | `mod+Enter` | kitty |
-| `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches) |
+| `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches, Tab the All / Starred tabs, `s` star, `x` hide) |
 | `mod+Shift+n` | quick settings, on the Wi-Fi page |
 | `mod+Shift+b` | quick settings, on the Bluetooth page |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
