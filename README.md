@@ -319,8 +319,10 @@ From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathe
 
 ## Notes
 
-**Super+Y** opens Notes. While a session runs it opens on today's note for that class
-(`~/Context/College/Mathematics/09_Dec_2026/Notes.md`); otherwise it shows every note. In
+**Super+Y** opens Notes. While a session runs, it opens on today's note for that class
+(`~/Context/College/Mathematics/09_Dec_2026/Notes.md`), and `n` makes new notes there. The
+list has tabs (`h l`): the **class** (only while a session runs, with just its notes), **All**
+(every note in folders, context › session; Enter opens or closes a folder), Tags and Coming up. In
 Normal, notes go to `~/Context/Notes`. They're plain Markdown files: they stay with the
 class's files, and any editor can open them.
 
@@ -332,9 +334,8 @@ through (the text stays solid; it needs the compositor). **Ctrl+B** hides the li
 room to write, and shows it again. Notes remembers this, and as a side panel it starts with
 the list hidden.
 
-- **The list** (left): every note, newest class first. `j k` move, `h l` go through the tabs
-  (Notes, Tags, Coming up), Enter opens. `a` switches between this course and
-  every context. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
+- **The list** (left): newest first. `j k` move, `h l` go through the tabs, Enter opens.
+  `a` switches between the class and All. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
   its notes. Backspace takes the tag away once the search letters are gone (a click on the
   tag does too). `x` deletes the lit note, and so does `:delete` in the editor. Press it
   twice: the note goes to the bin (Trash in the file manager), so you can get it back. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,

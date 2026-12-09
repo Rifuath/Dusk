@@ -35,6 +35,9 @@ const I_DATE: &str = "\u{f00ed}";
 const I_CLAUDE: &str = "\u{f0674}";
 const I_NOTE: &str = "\u{f0219}";
 const I_SEARCH: &str = "\u{f0349}";
+const I_FOLDER: &str = "\u{f024b}";
+const I_FOLDER_OPEN: &str = "\u{f0770}";
+const I_SESSION: &str = "\u{f0474}";
 
 enum Msg {
     X(Event),
@@ -45,6 +48,9 @@ enum Msg {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum View {
+    /// The running session's notes (only while one runs).
+    Class,
+    /// Every note, in folders: context › session.
     Notes,
     Tags,
     Dates,
@@ -76,7 +82,6 @@ struct Job {
 enum Hit {
     Row(usize),
     Tab(View),
-    Scope,
     ClearTag,
     Editor,
 }
@@ -100,8 +105,9 @@ struct App {
     dates: Vec<Dated>,
     view: View,
     focus: Focus,
-    /// Only this course: (context, session).
-    scope: Option<(String, String)>,
+    /// The All tab's folders opened (true) or closed (false); by default a context is open and
+    /// a session closed.
+    folds: HashMap<String, bool>,
     tag: Option<String>,
     query: String,
     searching: bool,
@@ -135,8 +141,24 @@ struct App {
 
 enum Row<'a> {
     Note(&'a Note),
+    /// A folder in the All tab: a context, or a session in it.
+    Folder(Folder),
     Tag(String, usize),
     Date(&'a Dated),
+}
+
+struct Folder {
+    key: String,
+    label: String,
+    depth: usize,
+    open: bool,
+    count: usize,
+    context: String,
+    session: String,
+}
+
+fn fold_key(context: &str, session: &str) -> String {
+    if session.is_empty() { format!("{context}/") } else { format!("{context}/{session}") }
 }
 
 impl App {
@@ -150,7 +172,7 @@ impl App {
             dates: vec![],
             view: View::Notes,
             focus: Focus::List,
-            scope: None,
+            folds: HashMap::new(),
             tag: None,
             query: String::new(),
             searching: false,
@@ -179,11 +201,94 @@ impl App {
         self.dates = notebook::upcoming(&self.all, chrono::Local::now().date_naive());
     }
 
+    /// In the Class tab: the running session's notes only.
     fn in_scope(&self, n: &Note) -> bool {
-        match &self.scope {
-            Some((c, s)) => n.context == *c && n.session == *s,
-            None => true,
+        match (&self.view, &self.followed) {
+            (View::Class, Some((c, s))) => n.context == *c && n.session == *s,
+            _ => true,
         }
+    }
+
+    /// The tabs there are now: Class only while a session runs.
+    fn tabs(&self) -> Vec<View> {
+        let mut v = vec![];
+        if self.followed.is_some() {
+            v.push(View::Class);
+        }
+        v.extend([View::Notes, View::Tags, View::Dates]);
+        v
+    }
+
+    /// Where the list starts, and where Esc goes back to.
+    fn home_view(&self) -> View {
+        if self.followed.is_some() { View::Class } else { View::Notes }
+    }
+
+    /// A list of notes (Class or All), not of tags or dates.
+    fn listing(&self) -> bool {
+        matches!(self.view, View::Class | View::Notes)
+    }
+
+    fn folder_open(&self, key: &str, depth: usize) -> bool {
+        // searching or a #tag: every folder with a match is open
+        if !self.query.is_empty() || self.tag.is_some() {
+            return true;
+        }
+        self.folds.get(key).copied().unwrap_or(depth == 0)
+    }
+
+    /// Open the folders a note is in, so it can be lit.
+    fn reveal(&mut self, path: &Path) {
+        let found = self.all.iter().chain(self.draft.iter()).find(|n| n.path == path).map(|n| (n.context.clone(), n.session.clone()));
+        if let Some((c, s)) = found {
+            self.folds.insert(fold_key(&c, ""), true);
+            if !s.is_empty() {
+                self.folds.insert(fold_key(&c, &s), true);
+            }
+        }
+    }
+
+    /// The All tab: contexts, their sessions, their notes; newest first at each level.
+    fn tree(&self) -> Vec<Row<'_>> {
+        let mut groups: Vec<(String, Vec<(String, Vec<&Note>)>)> = vec![];
+        for n in self.shown_notes() {
+            let gi = match groups.iter().position(|(c, _)| *c == n.context) {
+                Some(i) => i,
+                None => {
+                    groups.push((n.context.clone(), vec![]));
+                    groups.len() - 1
+                }
+            };
+            let ss = &mut groups[gi].1;
+            match ss.iter_mut().find(|(s, _)| *s == n.session) {
+                Some(x) => x.1.push(n),
+                None => ss.push((n.session.clone(), vec![n])),
+            }
+        }
+        let mut rows = vec![];
+        for (c, sessions) in groups {
+            let key = fold_key(&c, "");
+            let open = self.folder_open(&key, 0);
+            let count = sessions.iter().map(|(_, ns)| ns.len()).sum();
+            let label = if c.is_empty() { "Normal".to_string() } else { c.clone() };
+            rows.push(Row::Folder(Folder { key, label, depth: 0, open, count, context: c.clone(), session: String::new() }));
+            if !open {
+                continue;
+            }
+            for (s, ns) in sessions {
+                if s.is_empty() {
+                    rows.extend(ns.into_iter().map(Row::Note));
+                    continue;
+                }
+                let key = fold_key(&c, &s);
+                let open = self.folder_open(&key, 1);
+                rows.push(Row::Folder(Folder { key, label: s.clone(), depth: 1, open, count: ns.len(), context: c.clone(), session: s.clone() }));
+                if open {
+                    rows.extend(ns.into_iter().map(Row::Note));
+                }
+            }
+        }
+        rows
     }
 
     fn shown_notes(&self) -> Vec<&Note> {
@@ -201,10 +306,11 @@ impl App {
 
     fn rows(&self) -> Vec<Row<'_>> {
         match self.view {
-            View::Notes => self.shown_notes().into_iter().map(Row::Note).collect(),
+            View::Class => self.shown_notes().into_iter().map(Row::Note).collect(),
+            View::Notes => self.tree(),
             View::Tags => {
                 let mut count: Vec<(String, usize)> = vec![];
-                for n in self.all.iter().filter(|n| self.in_scope(n)) {
+                for n in self.all.iter() {
                     for t in &n.tags {
                         match count.iter_mut().find(|(x, _)| x == t) {
                             Some(c) => c.1 += 1,
@@ -218,16 +324,15 @@ impl App {
             View::Dates => self
                 .dates
                 .iter()
-                .filter(|d| self.all.iter().find(|n| n.path == d.note).is_some_and(|n| self.in_scope(n)))
                 .map(Row::Date)
                 .collect(),
         }
     }
 
     fn scope_label(&self) -> String {
-        match &self.scope {
-            Some((c, s)) => format!("{c} › {s}"),
-            None => "Every context".into(),
+        match (&self.view, &self.followed) {
+            (View::Class, Some((c, s))) => format!("{c} › {s}"),
+            _ => "every context".into(),
         }
     }
 
@@ -278,6 +383,7 @@ impl App {
             ed.row = l.min(ed.lines.len() - 1);
         }
         self.open = Some(Open { path: path.to_path_buf(), ed, saved, top: at_line.unwrap_or(0).saturating_sub(3), edited: None });
+        self.reveal(path);
         self.focus = Focus::Editor;
     }
 
@@ -297,7 +403,7 @@ impl App {
                 return s;
             }
         }
-        match &self.scope {
+        match &self.followed {
             Some((c, s)) => ctx::session(c, s).map(|(_, x)| Scope::Session(x.dir, c.clone(), s.clone())).unwrap_or(Scope::All),
             None => Scope::All,
         }
@@ -305,8 +411,9 @@ impl App {
 
     /// `n`: today's note of the running session, else a new note in the course or in Normal.
     fn new_note(&mut self) {
+        // in a session, new notes are today's note for the class, whatever the list shows
         if let Some(a) = ctx::active() {
-            if self.scope.as_ref().is_none_or(|(c, s)| *c == a.context && *s == a.session) {
+            {
                 let p = notebook::day_note(&a.day);
                 self.open_path(&p, None);
                 if let Some(o) = &mut self.open {
@@ -315,7 +422,12 @@ impl App {
                 return;
             }
         }
-        let p = match &self.scope {
+        // no session: in the course whose folder is lit (All tab), else in Normal
+        let lit = match self.rows().get(self.sel) {
+            Some(Row::Folder(f)) if !f.session.is_empty() => Some((f.context.clone(), f.session.clone())),
+            _ => None,
+        };
+        let p = match &lit {
             Some((c, s)) => match ctx::session(c, s) {
                 Some((_, x)) => {
                     let n = notebook::new_normal_note();
@@ -694,15 +806,9 @@ impl App {
             Key::PageUp => self.sel = self.sel.saturating_sub(6),
             Key::Enter | Key::Char(' ') => self.choose(),
             // h l: the tabs (Notes, Tags, Coming up)
-            Key::Char('l') | Key::Right => self.set_view(match self.view {
-                View::Notes => View::Tags,
-                _ => View::Dates,
-            }),
-            Key::Char('h') | Key::Left => self.set_view(match self.view {
-                View::Dates => View::Tags,
-                _ => View::Notes,
-            }),
-            Key::Escape if self.view != View::Notes => self.set_view(View::Notes),
+            Key::Char('l') | Key::Right => self.step_tab(1),
+            Key::Char('h') | Key::Left => self.step_tab(-1),
+            Key::Escape if self.view != self.home_view() => self.set_view(self.home_view()),
             Key::Escape if self.tag.is_some() => {
                 self.tag = None;
                 self.sel = 0;
@@ -716,14 +822,17 @@ impl App {
                 self.quit = true;
             }
             Key::Char('/') => {
-                self.set_view(View::Notes);
+                if !self.listing() {
+                    self.set_view(self.home_view());
+                }
                 self.searching = true;
             }
             Key::Char('n') => self.new_note(),
-            Key::Char('t') => self.set_view(if self.view == View::Tags { View::Notes } else { View::Tags }),
-            Key::Char('d') => self.set_view(if self.view == View::Dates { View::Notes } else { View::Dates }),
-            Key::Char('a') => self.toggle_scope(),
-            Key::Char('x') if self.view == View::Notes => {
+            Key::Char('t') => self.set_view(if self.view == View::Tags { self.home_view() } else { View::Tags }),
+            Key::Char('d') => self.set_view(if self.view == View::Dates { self.home_view() } else { View::Dates }),
+            // a: this class or everything
+            Key::Char('a') if self.followed.is_some() => self.set_view(if self.view == View::Class { View::Notes } else { View::Class }),
+            Key::Char('x') if self.listing() => {
                 let lit = match self.rows().get(self.sel) {
                     Some(Row::Note(n)) => Some((n.path.clone(), n.title.clone())),
                     _ => None,
@@ -733,7 +842,7 @@ impl App {
                 }
             }
             // Backspace in the list works like in the search box: a letter, then the #tag
-            Key::Backspace if self.view == View::Notes => {
+            Key::Backspace if self.listing() => {
                 if self.query.pop().is_none() {
                     self.tag = None;
                 }
@@ -747,6 +856,8 @@ impl App {
             Key::Char(c @ ('c' | 'C' | 'O')) => {
                 let base = match self.rows().get(self.sel) {
                     Some(Row::Note(n)) => Scope::of(n),
+                    Some(Row::Folder(f)) if !f.session.is_empty() => ctx::session(&f.context, &f.session).map(|(_, x)| Scope::Session(x.dir, f.context.clone(), f.session.clone())).unwrap_or(Scope::All),
+                    Some(Row::Folder(_)) => Scope::All,
                     _ => self.open_scope(),
                 };
                 let s = match c {
@@ -803,12 +914,11 @@ impl App {
         }
         self.save();
         self.followed = now.clone();
-        self.scope = now;
         self.tag = None;
         self.query.clear();
         self.searching = false;
-        self.set_view(View::Notes);
-        if self.scope.is_some() {
+        self.set_view(self.home_view());
+        if self.followed.is_some() {
             self.new_note();
         } else {
             self.focus = Focus::List;
@@ -830,7 +940,10 @@ impl App {
             self.side = false;
             self.focus = Focus::Editor;
         } else {
+            // back: and you're in it, to pick another note
+            self.save();
             self.side = true;
+            self.focus = Focus::List;
         }
         save_side(self.side);
     }
@@ -841,28 +954,25 @@ impl App {
         self.list_top = 0;
     }
 
-    fn toggle_scope(&mut self) {
-        if self.scope.is_some() {
-            self.scope = None;
-        } else if let Some(a) = ctx::active() {
-            self.scope = Some((a.context, a.session));
-        } else {
-            let pick = match self.rows().get(self.sel) {
-                Some(Row::Note(n)) if !n.context.is_empty() => Some((n.context.clone(), n.session.clone())),
-                _ => self.open_note().filter(|n| !n.context.is_empty()).map(|n| (n.context.clone(), n.session.clone())),
-            };
-            match pick {
-                Some(p) => self.scope = Some(p),
-                None => self.say("Pick a note of a course first", false),
-            }
+    /// h l: the tab to the left or right.
+    fn step_tab(&mut self, by: i32) {
+        let tabs = self.tabs();
+        let i = tabs.iter().position(|v| *v == self.view).unwrap_or(0) as i32;
+        let j = (i + by).clamp(0, tabs.len() as i32 - 1) as usize;
+        if tabs[j] != self.view {
+            self.set_view(tabs[j]);
         }
-        self.sel = 0;
-        self.list_top = 0;
     }
 
     fn choose(&mut self) {
         let what = match self.rows().get(self.sel) {
             Some(Row::Note(n)) => Some((n.path.clone(), None, None)),
+            Some(Row::Folder(f)) => {
+                // a folder opens or closes
+                let (key, open) = (f.key.clone(), f.open);
+                self.folds.insert(key, !open);
+                return;
+            }
             Some(Row::Tag(t, _)) => Some((PathBuf::new(), None, Some(t.clone()))),
             Some(Row::Date(d)) => Some((d.note.clone(), Some(d.line), None)),
             None => None,
@@ -890,7 +1000,6 @@ impl App {
                 self.focus = Focus::List;
                 self.set_view(v);
             }
-            Some(Hit::Scope) => self.toggle_scope(),
             Some(Hit::ClearTag) => {
                 self.tag = None;
                 self.sel = 0;
@@ -1254,15 +1363,28 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     f.sized(1.3).draw_centered(cr, I_NOTES, cx, cy, p.accent);
     bold.draw(cr, "Notes", 62.0, 24.0, p.text);
     let n = app.shown_notes().len();
-    let sub = format!("{} · {} note{}", app.scope_label(), n, if n == 1 { "" } else { "s" });
+    let sub = format!("{} note{} · {}", n, if n == 1 { "" } else { "s" }, app.scope_label());
     small.draw_clipped(cr, &sub, 62.0, 42.0, SIDE - 80.0, p.overlay1);
-    app.hits.push((62.0, 30.0, SIDE - 70.0, 22.0, Hit::Scope));
 
     // tabs
     let mut tx = 14.0;
     let ty = 62.0;
-    for (v, label, icon) in [(View::Notes, "Notes", I_NOTE), (View::Tags, "Tags", I_TAG), (View::Dates, "Coming up", I_DATE)] {
-        let text = format!("{icon}  {label}");
+    let class = app.followed.as_ref().map(|(_, s)| if s.chars().count() > 12 { format!("{}…", s.chars().take(11).collect::<String>()) } else { s.clone() }).unwrap_or_default();
+    let tabs: Vec<(View, String, &str)> = app
+        .tabs()
+        .into_iter()
+        .map(|v| match v {
+            View::Class => (v, class.clone(), I_SESSION),
+            View::Notes => (v, "All".to_string(), I_FOLDER),
+            View::Tags => (v, "Tags".to_string(), I_TAG),
+            View::Dates => (v, "Coming up".to_string(), I_DATE),
+        })
+        .collect();
+    // icons when they fit
+    let with_icons = tabs.iter().map(|(_, l, i)| small.measure(cr, &format!("{i}  {l}")).0 + 28.0).sum::<f64>() <= SIDE - 22.0;
+    for (v, label, icon) in tabs {
+        let v = v;
+        let text = if with_icons { format!("{icon}  {label}") } else { label.clone() };
         let (tw, _) = small.measure(cr, &text);
         let bw = tw + 22.0;
         let on = app.view == v;
@@ -1315,7 +1437,7 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let fits = ((list_h / ROW).floor() as usize).max(1);
     let rows_len = app.rows().len();
     // while you're in the editor, the list lights the note that's open
-    if app.focus == Focus::Editor && app.view == View::Notes {
+    if app.focus == Focus::Editor && app.listing() {
         if let Some(i) = app.open.as_ref().and_then(|o| app.rows().iter().position(|r| matches!(r, Row::Note(n) if n.path == o.path))) {
             app.sel = i;
         }
@@ -1331,7 +1453,8 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let mut hits = vec![];
     if rows_len == 0 {
         let (msg, hint) = match app.view {
-            View::Notes if !app.query.is_empty() || app.tag.is_some() => ("Nothing matches", "Esc clears the search"),
+            View::Notes | View::Class if !app.query.is_empty() || app.tag.is_some() => ("Nothing matches", "Esc clears the search"),
+            View::Class => ("No notes for this class yet", "n writes today's"),
             View::Notes => ("No notes yet", if app.notes.claude { "n writes one · c asks Claude" } else { "n writes one" }),
             View::Tags => ("No #tags yet", "Write #anything in a note"),
             View::Dates => ("Nothing coming up", "Dates in notes show here (2026-12-20)"),
@@ -1352,10 +1475,40 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
             x::fill_rounded(cr, rx, ry, rw, ROW - 4.0, 10.0, p.surface0.mix(p.mantle, 0.5));
         }
         hits.push((rx, ry, rw, ROW - 4.0, Hit::Row(i)));
+        // a folder: ▸/▾, its icon, its name and how many notes
+        if let Row::Folder(fo) = row {
+            let ind = fo.depth as f64 * 16.0;
+            let ccy = ry + (ROW - 4.0) / 2.0;
+            small.draw_centered(cr, if fo.open { "\u{f0140}" } else { "\u{f0142}" }, rx + 14.0 + ind, ccy, p.overlay1);
+            let colour = if fo.depth == 0 { p.yellow } else { p.blue };
+            f.sized(1.1).draw_centered(cr, if fo.open { I_FOLDER_OPEN } else { I_FOLDER }, rx + 36.0 + ind, ccy, colour);
+            let count = fo.count.to_string();
+            let cw = small.measure(cr, &count).0;
+            small.draw(cr, &count, rx + rw - cw - 12.0, ccy, p.overlay1);
+            let font = if fo.depth == 0 { bold.sized(1.0) } else { f.sized(1.0) };
+            font.draw_clipped(cr, &fo.label, rx + 54.0 + ind, ccy, rw - 54.0 - ind - cw - 24.0, if selected { p.text } else { p.subtext1 });
+            continue;
+        }
+        // in the All tab notes sit under their folders
+        let ind = match row {
+            Row::Note(n) if app.view == View::Notes => {
+                if n.context.is_empty() { 16.0 } else { 32.0 }
+            }
+            _ => 0.0,
+        };
+        let (rx, rw) = (rx + ind, rw - ind);
         let (icon, colour, title, line2, right): (&str, Rgb, String, String, String) = match row {
+            Row::Folder(_) => unreachable!(),
             Row::Note(n) => {
                 let tags = n.tags.iter().take(3).map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
-                let l2 = if tags.is_empty() { n.place() } else { format!("{} · {tags}", n.place()) };
+                // under a folder (or in the Class tab) where it is goes without saying: the day
+                let edited = || chrono::DateTime::from_timestamp(n.modified, 0).map(|t| t.with_timezone(&chrono::Local).format("%a %-d %b %Y").to_string()).unwrap_or_default();
+                let at = if !app.listing() {
+                    n.place()
+                } else {
+                    n.day.map(|d| d.format("%a %-d %b %Y").to_string()).unwrap_or_else(edited)
+                };
+                let l2 = if tags.is_empty() { at } else { format!("{at} · {tags}") };
                 let (icon, colour) = if n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md") { (I_CLAUDE, p.peach) } else { (I_NOTE, p.blue) };
                 (icon, colour, n.title.clone(), l2, String::new())
             }
@@ -1404,7 +1557,8 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
         ("Tab back to the list", "")
     } else {
         match app.view {
-            View::Notes => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "a all · x delete · c Claude · ^B hide" } else { "a this course/all · x delete · ^B hide" }),
+            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "x delete · c Claude · ^B hide the list" } else { "x delete · ^B hide the list" }),
+            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · x delete · c Claude · ^B hide" } else { "n new · x delete · ^B hide the list" }),
             View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab editor · ^B hide the list"),
             View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab editor · ^B hide the list"),
         }
@@ -1702,7 +1856,12 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     } else if let Some((m, bad)) = &app.note {
         small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
     } else if app.open.is_some() && app.focus == Focus::Editor {
-        let hint = if app.notes.claude { "Tab list · Ctrl+B hide list · :sum Claude · :ask … · Ctrl+V picture · gx link" } else { "Tab list · Ctrl+B hide list · Ctrl+V picture · :shots · gx link" };
+        let hint = match (app.notes.claude, app.shows_side()) {
+            (true, true) => "Tab list · Ctrl+B hide list · :sum Claude · :ask … · Ctrl+V picture · gx link",
+            (true, false) => "Ctrl+B show the list · :sum Claude · :ask … · Ctrl+V picture · gx link",
+            (false, true) => "Tab list · Ctrl+B hide list · Ctrl+V picture · :shots · gx link",
+            (false, false) => "Ctrl+B show the list · Ctrl+V picture · :shots · gx link",
+        };
         small.draw_clipped(cr, hint, x, cy, right_end - x, p.overlay0);
     }
 }
@@ -1969,6 +2128,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
     app.side = load_side(&cfg.notes.place);
     app.reload();
     app.followed = ctx::active().map(|a| (a.context, a.session));
+    app.view = app.home_view();
     app.outside = notebook::progress().filter(|o| o.working());
     // what to show first
     match file {
@@ -1976,8 +2136,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
             app.open_path(&f, None);
         }
         None => {
-            if let Some(a) = ctx::active() {
-                app.scope = Some((a.context.clone(), a.session.clone()));
+            if ctx::active().is_some() {
                 app.new_note();
             }
         }
@@ -2265,9 +2424,9 @@ mod tests {
         }
         wall.write_to_png(&mut std::fs::File::create(out.join("10-panel.png")).unwrap()).unwrap();
         app.alpha = 1.0;
-        // and back
+        // and back, in the list
         app.key(Key::Char('b'), true, &tx);
-        assert!(app.shows_side());
+        assert!(app.shows_side() && app.focus == Focus::List);
         // shown again after the session changed: it goes with it; the same session: left alone
         app.followed = Some(("College".into(), "Mathematics".into()));
         std::fs::create_dir_all(home.join(".local/state/dusk")).unwrap();
@@ -2277,7 +2436,27 @@ mod tests {
         assert!(ctx::active().is_some(), "the made-up session should read");
         {
             app.follow_session();
-            assert_eq!(app.scope, Some(("College".into(), "Physics".into())));
+            // a Class tab with this session's notes, and All with every note in folders
+            assert_eq!(app.tabs(), vec![View::Class, View::Notes, View::Tags, View::Dates]);
+            assert_eq!(app.view, View::Class);
+            assert!(app.rows().iter().all(|r| matches!(r, Row::Note(n) if n.session == "Physics")));
+            app.side = true;
+            app.focus = Focus::List;
+            shot(&mut app, "11-class");
+            app.key(Key::Char('l'), false, &tx);
+            assert_eq!(app.view, View::Notes);
+            // College open; Physics and Mathematics open (a note of each was opened)
+            let names: Vec<String> = app.rows().iter().map(|r| match r { Row::Folder(f) => format!("{}{}", if f.open { "v " } else { "> " }, f.label), Row::Note(n) => n.title.clone(), _ => String::new() }).collect();
+            assert!(names.contains(&"v College".to_string()) && names.contains(&"v Mathematics".to_string()) && names.contains(&"v Physics".to_string()), "{names:?}");
+            shot(&mut app, "12-all");
+            // ⏎ on Mathematics closes it, again opens it
+            app.sel = app.rows().iter().position(|r| matches!(r, Row::Folder(f) if f.label == "Mathematics")).unwrap();
+            app.key(Key::Enter, false, &tx);
+            assert!(!app.rows().iter().any(|r| matches!(r, Row::Note(n) if n.session == "Mathematics")));
+            shot(&mut app, "13-all-closed");
+            app.key(Key::Enter, false, &tx);
+            assert!(app.rows().iter().any(|r| matches!(r, Row::Note(n) if n.session == "Mathematics")));
+            app.set_view(View::Class);
             assert_eq!(app.open.as_ref().unwrap().path, notebook::day_note(&phys));
             app.open_path(&day.join("Notes.md"), None);
             app.follow_session();
@@ -2285,7 +2464,8 @@ mod tests {
         }
         std::fs::remove_file(home.join(".local/state/dusk/context.toml")).unwrap();
         app.follow_session();
-        assert_eq!(app.scope, None);
+        assert_eq!(app.view, View::Notes);
+        assert_eq!(app.tabs(), vec![View::Notes, View::Tags, View::Dates]);
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
     }
