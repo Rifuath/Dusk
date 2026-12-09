@@ -1935,7 +1935,7 @@ fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> 
 }
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, LocalSend");
+    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, LocalSend, Notes");
     section(ui, area, &mut y, "Weather (clock panel)");
     let cy = row(ui, area, &mut y, "Location", "City name; empty = guess from your connection");
     ui.text_input("wloc", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
@@ -1988,6 +1988,46 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.text_input("lsname", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.name, &host, false);
     let cy = row(ui, area, &mut y, "Save to", "Sorted into Pictures, Videos, Music…");
     ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
+    y += 8.0;
+    section(ui, area, &mut y, "Notes and Claude (Super+Y)");
+    let found = app.cfg.notes.claude_program();
+    let cy = row(ui, area, &mut y, "Claude in Notes", "Sums up a class from its files, answers questions, finds dates");
+    ui.toggle("claude", right(area), cy, &mut app.cfg.notes.claude);
+    if app.cfg.notes.claude {
+        let (label, desc) = match &found {
+            Some(p) => ("Claude Code", format!("Found: {}", tilde(p))),
+            None => ("Claude Code", "Not on this machine. Install it, then sign in once".to_string()),
+        };
+        let cy = row(ui, area, &mut y, label, &desc);
+        let mut bx = right(area);
+        // sign in (or check it works): its own window, in the terminal
+        let w = 92.0;
+        bx -= w;
+        if found.is_some() && ui.button("claudelogin", R::new(bx, cy - 14.0, w, 28.0), "Sign in", false) {
+            let prog = found.clone().unwrap_or_default();
+            dusk_core::sys::spawn(&format!("{} -e {}", app.cfg.terminal, dusk_core::ctx::sh_quote(&prog.display().to_string())));
+        }
+        if found.is_none() {
+            let w = 104.0;
+            if ui.button("claudeinst", R::new(right(area) - w, cy - 14.0, w, 28.0), "Install…", true) {
+                // Anthropic's installer, in a terminal so you see it (no password: it goes to ~/.local/bin)
+                let script = "echo 'Installing Claude Code (claude.ai/install.sh)…'; curl -fsSL https://claude.ai/install.sh | bash && echo && echo 'Done. Now press Sign in in Dusk Settings.' ; echo; read -n1 -p 'Press a key to close' _";
+                dusk_core::sys::spawn(&format!("{} -e bash -c {}", app.cfg.terminal, dusk_core::ctx::sh_quote(script)));
+            }
+        }
+        let cy = row(ui, area, &mut y, "Program", "Where claude is; empty = find it");
+        ui.text_input("claudepath", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.cfg.notes.claude_path, "claude", false);
+        let cy = row(ui, area, &mut y, "Model", "Haiku is quickest and uses the least of your plan");
+        ui.segmented("claudemodel", right(area), cy, &mut app.cfg.notes.model, &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]);
+    }
+}
+
+fn tilde(p: &std::path::Path) -> String {
+    let h = dusk_core::config::home();
+    match p.strip_prefix(&h) {
+        Ok(r) => format!("~/{}", r.display()),
+        Err(_) => p.display().to_string(),
+    }
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {

@@ -30,6 +30,59 @@ pub struct Config {
     pub mouse: MouseConfig,
     pub localsend: LocalSendConfig,
     pub term: TermConfig,
+    pub notes: NotesConfig,
+}
+
+/// Notes (dusk-notes) and Claude in it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotesConfig {
+    /// Claude in Notes and the session menu: summaries, questions, dates.
+    pub claude: bool,
+    /// The `claude` program; empty = find it (PATH, ~/.local/bin).
+    pub claude_path: String,
+    /// "" (Claude Code's own choice), "opus", "sonnet" or "haiku".
+    pub model: String,
+}
+
+impl Default for NotesConfig {
+    fn default() -> Self {
+        NotesConfig { claude: true, claude_path: String::new(), model: String::new() }
+    }
+}
+
+impl NotesConfig {
+    /// The `claude` program to run: the one set here, else on PATH, else where its installer
+    /// puts it (i3 starts apps without ~/.local/bin on PATH). None: not on this machine.
+    pub fn claude_program(&self) -> Option<PathBuf> {
+        let set = self.claude_path.trim();
+        if !set.is_empty() {
+            let p = match set.strip_prefix("~/") {
+                Some(r) => home().join(r),
+                None => PathBuf::from(set),
+            };
+            if p.is_file() {
+                return Some(p);
+            }
+            if !set.contains('/') {
+                return find_on_path(set);
+            }
+            return None;
+        }
+        find_on_path("claude").or_else(|| {
+            let h = home();
+            [h.join(".local/bin/claude"), h.join(".claude/local/claude"), h.join(".npm-global/bin/claude"), PathBuf::from("/usr/local/bin/claude"), PathBuf::from("/usr/bin/claude")].into_iter().find(|p| p.is_file())
+        })
+    }
+
+    /// Claude is on and installed.
+    pub fn claude_ready(&self) -> bool {
+        self.claude && self.claude_program().is_some()
+    }
+}
+
+fn find_on_path(prog: &str) -> Option<PathBuf> {
+    std::env::var("PATH").ok()?.split(':').map(|d| Path::new(d).join(prog)).find(|p| p.is_file())
 }
 
 /// The terminal (kitty), the shell inside it, and the dropdown terminal (mod+`).
@@ -374,6 +427,7 @@ impl Default for Config {
             touchpad: TouchpadConfig::default(),
             mouse: MouseConfig::default(),
             localsend: LocalSendConfig::default(),
+            notes: NotesConfig::default(),
             term: TermConfig::default(),
         }
     }

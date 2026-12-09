@@ -146,24 +146,13 @@ pub fn prompt(scope: &Scope, ask: Option<&str>, today: chrono::NaiveDate) -> Str
     format!("You are the study helper inside the user's notes app. Today is {today}.\n\n{place}\n\n{task}\n\n{RULES}\n\nThe note file: {}", note.display())
 }
 
-/// The `claude` program: on PATH, else where its installer puts it (i3 starts us without
-/// ~/.local/bin on PATH).
-pub fn program() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("PATH") {
-        for d in path.split(':') {
-            let p = Path::new(d).join("claude");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+/// The command (not started), with your settings (which `claude`, which model). It streams
+/// what it does (`stream-json`), so each step can be shown.
+pub fn command(scope: &Scope, ask: Option<&str>, cfg: &dusk_core::config::NotesConfig) -> Result<Command, String> {
+    if !cfg.claude {
+        return Err("Claude is off (Settings › Panels & alerts › Notes and Claude)".into());
     }
-    let h = dusk_core::config::home();
-    [h.join(".local/bin/claude"), h.join(".claude/local/claude"), PathBuf::from("/usr/local/bin/claude"), PathBuf::from("/usr/bin/claude")].into_iter().find(|p| p.is_file())
-}
-
-/// The command (not started).
-pub fn command(scope: &Scope, ask: Option<&str>) -> Option<Command> {
-    let prog = program()?;
+    let prog = cfg.claude_program().ok_or("Claude Code isn't on this machine: Settings › Panels & alerts › Notes and Claude installs it")?;
     let dir = scope.dir();
     let mut c = Command::new(prog);
     c.current_dir(&dir)
@@ -172,32 +161,105 @@ pub fn command(scope: &Scope, ask: Option<&str>) -> Option<Command> {
         .args(["--permission-mode", "acceptEdits"])
         .args(["--allowedTools", "Read", "Glob", "Grep", "Write", "Edit", "WebFetch"])
         .args(["--disallowedTools", "Bash"])
-        .args(["--output-format", "text"])
+        .args(["--output-format", "stream-json", "--verbose"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !cfg.model.trim().is_empty() {
+        c.args(["--model", cfg.model.trim()]);
+    }
     if *scope == Scope::All {
         let _ = std::fs::create_dir_all(notebook::normal_dir());
     }
-    Some(c)
+    Ok(c)
 }
 
 /// Start it.
-pub fn start(scope: &Scope, ask: Option<&str>) -> Result<Child, String> {
-    let mut c = command(scope, ask).ok_or("Claude Code isn't installed (the claude command)")?;
+pub fn start(scope: &Scope, ask: Option<&str>, cfg: &dusk_core::config::NotesConfig) -> Result<Child, String> {
+    let mut c = command(scope, ask, cfg)?;
     c.spawn().map_err(|e| format!("Couldn't start Claude: {e}"))
 }
 
-/// Wait for it: Ok(what it printed) or Err(the reason).
-pub fn finish(child: Child) -> Result<String, String> {
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() {
-        Ok(text)
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let why = err.lines().chain(text.lines()).map(str::trim).find(|l| !l.is_empty()).unwrap_or("it stopped").to_string();
-        Err(why.chars().take(160).collect())
+fn file_name(p: &str) -> String {
+    Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+
+/// One line of Claude's stream, as a step for people: "Reading Notes.md".
+pub fn step(line: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return vec![] };
+    if v["type"] != "assistant" {
+        return vec![];
+    }
+    let mut out = vec![];
+    for c in v["message"]["content"].as_array().into_iter().flatten() {
+        if c["type"] != "tool_use" {
+            continue;
+        }
+        let i = &c["input"];
+        let path = i["file_path"].as_str().or(i["path"].as_str()).map(file_name).unwrap_or_default();
+        let s = match c["name"].as_str().unwrap_or("") {
+            "Read" => format!("Reading {path}"),
+            "Write" => format!("Writing {path}"),
+            "Edit" | "MultiEdit" => format!("Adding to {path}"),
+            "Glob" => match i["pattern"].as_str().unwrap_or("") {
+                p if p.contains("**") || p == "*" || p.is_empty() => "Looking through the folder".into(),
+                p => format!("Looking for {p}"),
+            },
+            "Agent" | "Task" => "Handing part of it to a helper".into(),
+            "TodoWrite" => "Planning".into(),
+            "Grep" => format!("Searching the files for “{}”", i["pattern"].as_str().unwrap_or("")),
+            "WebFetch" => {
+                let u = i["url"].as_str().unwrap_or("");
+                let host = u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
+                format!("Opening {host}")
+            }
+            "WebSearch" => format!("Searching the web for “{}”", i["query"].as_str().unwrap_or("")),
+            other => format!("Using {other}"),
+        };
+        out.push(s.chars().take(90).collect());
+    }
+    out
+}
+
+/// The final line: Ok(its answer) or Err(why it stopped).
+fn result(line: &str) -> Option<Result<String, String>> {
+    let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if v["type"] != "result" {
+        return None;
+    }
+    let text = v["result"].as_str().unwrap_or("").trim().to_string();
+    if v["is_error"].as_bool().unwrap_or(false) || v["subtype"].as_str().is_some_and(|s| s != "success") {
+        let why = if text.is_empty() { v["subtype"].as_str().unwrap_or("it stopped").replace('_', " ") } else { text };
+        return Some(Err(why.chars().take(160).collect()));
+    }
+    Some(Ok(text))
+}
+
+/// Follow it to the end, telling `on_step` each thing it does. Ok(what it said last) or
+/// Err(the reason).
+pub fn follow(mut child: Child, mut on_step: impl FnMut(String)) -> Result<String, String> {
+    use std::io::BufRead;
+    let mut last = None;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            for s in step(&line) {
+                on_step(s);
+            }
+            if let Some(r) = result(&line) {
+                last = Some(r);
+            }
+        }
+    }
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use std::io::Read;
+        let _ = e.read_to_string(&mut err);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    match last {
+        Some(r) => r,
+        None if status.success() => Ok(String::new()),
+        None => Err(err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it stopped").chars().take(160).collect()),
     }
 }
 
@@ -220,5 +282,18 @@ mod tests {
         let q = prompt(&day.course(), Some("When is the exam?"), t);
         assert!(q.contains("## Q: When is the exam?"));
         assert!(prompt(&Scope::All, None, t).contains("## Coming up"));
+    }
+
+    #[test]
+    fn steps_in_plain_words() {
+        let read = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/09_Dec_2026/Notes.md"}},{"type":"tool_use","name":"WebFetch","input":{"url":"https://example.org/lecture-7"}}]}}"#;
+        assert_eq!(step(read), vec!["Reading Notes.md", "Opening example.org"]);
+        assert!(step(r#"{"type":"user"}"#).is_empty());
+        assert_eq!(result(r#"{"type":"result","subtype":"success","is_error":false,"result":"Done."}"#), Some(Ok("Done.".into())));
+        assert_eq!(result(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#), Some(Err("error max turns".into())));
+        let off = dusk_core::config::NotesConfig { claude: false, ..Default::default() };
+        assert!(command(&Scope::All, None, &off).unwrap_err().contains("off"));
+        let missing = dusk_core::config::NotesConfig { claude_path: "/nowhere/claude".into(), ..Default::default() };
+        assert!(command(&Scope::All, None, &missing).unwrap_err().contains("isn't on this machine"));
     }
 }

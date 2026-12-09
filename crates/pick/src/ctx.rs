@@ -291,7 +291,9 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             let Some(a) = &active else { return v };
             v.push(row(G_STOP, p.red, "End session".into(), if a.pdf { "Back to Normal · makes the PDF of the screenshots".into() } else { "Back to Normal".into() }, Act::End));
             v.push(row(G_NOTES, p.lavender, "Today's notes".into(), "Write about this class (Markdown, vim keys)".into(), Act::Notes));
-            v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
+            if Config::load().notes.claude_ready() {
+                v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
+            }
             v.push(row(G_FOLDER, p.yellow, "Open today's folder".into(), tilde(&a.day), Act::OpenFolder));
             v.push(row(G_SWITCH, p.sky, "Switch session".into(), "This one ends when you start another".into(), Act::Switch));
         }
@@ -1060,7 +1062,7 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
         Key::Char('o') if matches!(st.view, View::Running) => return act(st, p, Act::OpenFolder),
         Key::Char('s') if matches!(st.view, View::Running) => return act(st, p, Act::Switch),
         Key::Char('n') if matches!(st.view, View::Running) => return act(st, p, Act::Notes),
-        Key::Char('c') if matches!(st.view, View::Running) => return act(st, p, Act::Claude),
+        Key::Char('c') if matches!(st.view, View::Running) && Config::load().notes.claude_ready() => return act(st, p, Act::Claude),
         _ => return Out::Stay,
     }
     clamp(st, n);

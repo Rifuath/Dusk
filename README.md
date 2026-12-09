@@ -348,6 +348,16 @@ class's files, and any editor can open them.
   - From the session menu (**Super+X**), *Ask Claude to sum it up* does the same without
     opening Notes: `dusk-notes --claude day|course|all [folder]`.
   - Videos aren't read yet. Give it a subtitle file or a transcript instead.
+  - While it works, a card shows each step (*Reading Notes.md*, *Opening example.org*,
+    *Writing Claude.md*) and the time so far, and you can keep writing. From the session menu,
+    one notification follows along instead.
+  - **Settings › Panels & alerts › Notes and Claude**:
+    - turn Claude off;
+    - install Claude Code on a machine that doesn't have it, then *Sign in* once;
+    - say where `claude` is;
+    - pick the model (Haiku is quickest and uses the least of your plan).
+
+    Without it, Notes is just notes: the Claude keys and the menu row go away.
 
 ## Lock and login screens
 

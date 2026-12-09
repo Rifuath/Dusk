@@ -39,6 +39,8 @@ const I_SEARCH: &str = "\u{f0349}";
 enum Msg {
     X(Event),
     Claude(Result<String, String>, Scope, Option<String>),
+    /// What Claude is doing now ("Reading Notes.md").
+    Step(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +71,8 @@ struct Job {
     ask: Option<String>,
     started: Instant,
     pid: u32,
+    /// What it has done so far, oldest first: (seconds in, what).
+    steps: Vec<(u64, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +96,8 @@ struct Drawn {
 struct App {
     pal: Palette,
     font: Font,
+    /// Settings › Notes and Claude.
+    notes: dusk_core::config::NotesConfig,
     all: Vec<Note>,
     texts: HashMap<PathBuf, String>,
     dates: Vec<Dated>,
@@ -124,10 +130,11 @@ enum Row<'a> {
 }
 
 impl App {
-    fn new(pal: Palette, font: Font) -> App {
+    fn new(pal: Palette, font: Font, notes: dusk_core::config::NotesConfig) -> App {
         App {
             pal,
             font,
+            notes,
             all: vec![],
             texts: HashMap::new(),
             dates: vec![],
@@ -310,13 +317,18 @@ impl App {
             return;
         }
         self.save();
-        match claude::start(&scope, ask.as_deref()) {
+        // the settings may have changed since Notes opened
+        self.notes = Config::load().notes;
+        match claude::start(&scope, ask.as_deref(), &self.notes) {
             Ok(child) => {
                 let pid = child.id();
-                self.job = Some(Job { scope: scope.clone(), ask: ask.clone(), started: Instant::now(), pid });
+                self.job = Some(Job { scope: scope.clone(), ask: ask.clone(), started: Instant::now(), pid, steps: vec![(0, "Starting".into())] });
                 let tx = tx.clone();
                 std::thread::spawn(move || {
-                    let r = claude::finish(child);
+                    let tx2 = tx.clone();
+                    let r = claude::follow(child, |s| {
+                        let _ = tx2.send(Msg::Step(s));
+                    });
                     let _ = tx.send(Msg::Claude(r, scope, ask));
                 });
             }
@@ -814,6 +826,17 @@ fn copy(text: &str) {
     }
 }
 
+/// A notification that can be updated: pass back the id it returns.
+fn notify_id(title: &str, body: &str, id: Option<u32>) -> Option<u32> {
+    let mut c = std::process::Command::new("notify-send");
+    c.args(["-a", "Notes", "-i", "accessories-text-editor", "-p"]);
+    if let Some(i) = id {
+        c.args(["-r", &i.to_string()]);
+    }
+    let out = c.arg(title).arg(body).stderr(std::process::Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok().or(id)
+}
+
 fn notify(title: &str, body: &str) {
     let body: String = body.chars().take(300).collect();
     spawn("notify-send", &["-a", "Notes", "-i", "accessories-text-editor", title, &body]);
@@ -991,6 +1014,7 @@ fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
     let _ = cr.paint();
     draw_side(cr, app, h);
     draw_editor(cr, app, w, h);
+    draw_job(cr, app, w, h);
     // the window's thin edge
     x::set(cr, p.surface0);
     cr.rectangle(SIDE, 0.0, 1.0, h);
@@ -1087,7 +1111,7 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     if rows_len == 0 {
         let (msg, hint) = match app.view {
             View::Notes if !app.query.is_empty() || app.tag.is_some() => ("Nothing matches", "Esc clears the search"),
-            View::Notes => ("No notes yet", "n writes one · c asks Claude"),
+            View::Notes => ("No notes yet", if app.notes.claude { "n writes one · c asks Claude" } else { "n writes one" }),
             View::Tags => ("No #tags yet", "Write #anything in a note"),
             View::Dates => ("Nothing coming up", "Dates in notes show here (2026-12-20)"),
         };
@@ -1159,7 +1183,7 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
         ("Tab back to the list", "")
     } else {
         match app.view {
-            View::Notes => ("⏎ open · n new · / search · Tab editor", "t tags · d dates · a this course/all · c Claude"),
+            View::Notes => ("⏎ open · n new · / search · Tab editor", if app.notes.claude { "t tags · d dates · a this course/all · c Claude" } else { "t tags · d dates · a this course/all" }),
             View::Tags => ("⏎ notes with this tag", "h back"),
             View::Dates => ("⏎ open where it's written", "h back"),
         }
@@ -1182,7 +1206,9 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let cx = x0 + ew / 2.0;
         f.sized(2.4).draw_centered(cr, I_NOTES, cx, h / 2.0 - 50.0, p.surface2);
         f.bold().draw_centered(cr, "Pick a note on the left, or press n to write one", cx, h / 2.0, p.subtext1);
-        small.draw_centered(cr, "c asks Claude to sum up the class it's from · O an overview of everything", cx, h / 2.0 + 24.0, p.overlay1);
+        if app.notes.claude {
+            small.draw_centered(cr, "c asks Claude to sum up the class it's from · O an overview of everything", cx, h / 2.0 + 24.0, p.overlay1);
+        }
         draw_status(cr, app, x0, w, h);
         return;
     };
@@ -1345,6 +1371,67 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     draw_status(cr, app, x0, w, h);
 }
 
+/// While Claude works: a card above the status line with what it has done and what it's on.
+fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
+    let Some(j) = &app.job else { return };
+    let p = &app.pal;
+    let f = &app.font;
+    let small = f.sized(0.9);
+    let shown = 6;
+    let n = j.steps.len();
+    let first = n.saturating_sub(shown);
+    let rows = n - first;
+    let cw = 400.0;
+    let ch = 62.0 + rows as f64 * 22.0 + 34.0;
+    let (cx, cy) = (w - cw - 16.0, h - STATUS - ch - 14.0);
+    // a soft shadow, then the card
+    x::fill_rounded(cr, cx - 1.0, cy + 2.0, cw + 2.0, ch + 2.0, 13.0, p.crust);
+    x::fill_rounded(cr, cx, cy, cw, ch, 12.0, p.mantle);
+    x::set(cr, p.peach.mix(p.base, 0.35));
+    cr.set_line_width(1.5);
+    x::rounded(cr, cx + 0.75, cy + 0.75, cw - 1.5, ch - 1.5, 11.25);
+    let _ = cr.stroke();
+    // header: icon, what, the clock
+    x::set(cr, p.peach.mix(p.mantle, 0.8));
+    cr.arc(cx + 30.0, cy + 30.0, 16.0, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+    f.sized(1.15).draw_centered(cr, I_CLAUDE, cx + 30.0, cy + 30.0, p.peach);
+    let what = match &j.ask {
+        Some(q) => format!("Answering “{q}”"),
+        None => format!("Notes on {}", j.scope.label()),
+    };
+    f.bold().draw_clipped(cr, &what, cx + 56.0, cy + 22.0, cw - 130.0, p.text);
+    let reads = j.steps.iter().filter(|(_, s)| s.starts_with("Reading")).count();
+    let sub = format!("{reads} file{} read so far", if reads == 1 { "" } else { "s" });
+    small.draw(cr, &sub, cx + 56.0, cy + 40.0, p.overlay1);
+    let s = j.started.elapsed().as_secs();
+    let clock = format!("{}:{:02}", s / 60, s % 60);
+    let tw = small.measure(cr, &clock).0;
+    small.bold().draw(cr, &clock, cx + cw - tw - 16.0, cy + 22.0, p.peach);
+    // the steps: done ones ticked, the last one going
+    let mut y = cy + 62.0;
+    if first > 0 {
+        small.draw(cr, &format!("… {first} earlier"), cx + 40.0, y - 6.0, p.overlay0);
+    }
+    for (i, (_, text)) in j.steps.iter().enumerate().skip(first) {
+        let now = i + 1 == n;
+        let ry = y + 11.0;
+        if now {
+            // a dot that breathes with the seconds
+            let r = if s % 2 == 0 { 4.0 } else { 3.0 };
+            x::set(cr, p.peach);
+            cr.arc(cx + 30.0, ry, r, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        } else {
+            small.draw_centered(cr, "\u{f012c}", cx + 30.0, ry, p.green.mix(p.mantle, 0.3));
+        }
+        let font = if now { small.bold() } else { small.sized(1.0) };
+        font.draw_clipped(cr, text, cx + 44.0, ry, cw - 60.0, if now { p.text } else { p.overlay1 });
+        y += 22.0;
+    }
+    small.draw(cr, ":stop stops it · you can keep writing", cx + 18.0, cy + ch - 18.0, p.overlay0);
+}
+
 fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     let p = &app.pal;
     let f = &app.font;
@@ -1365,7 +1452,8 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
             cr.rectangle(x + tw + 1.0, cy - 7.0, 2.0, 14.0);
             let _ = cr.fill();
             if o.ed.mode == Mode::Command && o.ed.cmdline.is_empty() {
-                small.draw(cr, "   sum · course · overview · ask <question> · shots · stop · w · q", x + tw + 8.0, cy, p.overlay0);
+                let cmds = if app.notes.claude { "   sum · course · overview · ask <question> · shots · stop · w · q" } else { "   shots · new · folder · w · q" };
+                small.draw(cr, cmds, x + tw + 8.0, cy, p.overlay0);
             }
             return;
         }
@@ -1396,13 +1484,14 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     let right_end = w - 80.0;
     if let Some(j) = &app.job {
         let s = j.started.elapsed().as_secs();
-        let what = if j.ask.is_some() { "answering" } else { "reading and writing" };
-        let t = format!("{I_CLAUDE}  Claude is {what} · {} · {}:{:02}  (:stop)", j.scope.label(), s / 60, s % 60);
+        let now = j.steps.last().map(|(_, t)| t.as_str()).unwrap_or("Starting");
+        let t = format!("{I_CLAUDE}  {now}… · {}:{:02}", s / 60, s % 60);
         small.draw_clipped(cr, &t, x, cy, right_end - x, p.peach);
     } else if let Some((m, bad)) = &app.note {
         small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
     } else if app.open.is_some() && app.focus == Focus::Editor {
-        small.draw_clipped(cr, "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx open link", x, cy, right_end - x, p.overlay0);
+        let hint = if app.notes.claude { "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx open link" } else { "Tab list · Ctrl+V picture · :shots · gx open link" };
+        small.draw_clipped(cr, hint, x, cy, right_end - x, p.overlay0);
     }
 }
 
@@ -1441,14 +1530,28 @@ fn headless(args: &[String]) -> i32 {
             }
         },
     };
-    notify(&format!("Claude is reading {}", scope.label()), "Its notes show up in Notes when it's done.");
-    match claude::start(&scope, None).and_then(claude::finish) {
+    // one notification that follows along: what it's doing, how long so far
+    let title = format!("Claude · {}", scope.label());
+    let id = notify_id(&title, "Starting…", None);
+    let started = Instant::now();
+    let mut files = 0;
+    let r = claude::start(&scope, None, &Config::load().notes).and_then(|child| {
+        claude::follow(child, |s| {
+            if s.starts_with("Reading") {
+                files += 1;
+            }
+            let t = started.elapsed().as_secs();
+            let body = format!("{s}…\n{files} file{} read · {}:{:02}", if files == 1 { "" } else { "s" }, t / 60, t % 60);
+            notify_id(&title, &body, id);
+        })
+    });
+    match r {
         Ok(_) => {
-            notify(&format!("Claude wrote its notes on {}", scope.label()), &short_path(&scope.note()));
+            notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+Y) to read it", short_path(&scope.note())), id);
             0
         }
         Err(e) => {
-            notify("Claude couldn't finish", &e);
+            notify_id("Claude couldn't finish", &e, id);
             1
         }
     }
@@ -1507,7 +1610,7 @@ fn run(file: Option<PathBuf>) -> Res<()> {
     xc.conn.flush()?;
     let keymap = Keymap::load(&xc)?;
 
-    let mut app = App::new(pal, Font::new(&cfg.font));
+    let mut app = App::new(pal, Font::new(&cfg.font), cfg.notes.clone());
     app.reload();
     // what to show first
     match file {
@@ -1611,6 +1714,12 @@ fn run(file: Option<PathBuf>) -> Res<()> {
                         redraw = true;
                     }
                 }
+                Msg::Step(s) => {
+                    if let Some(j) = &mut app.job {
+                        j.steps.push((j.started.elapsed().as_secs(), s));
+                    }
+                    redraw = true;
+                }
                 Msg::Claude(r, scope, ask) => {
                     app.claude_done(r, scope, ask);
                     redraw = true;
@@ -1675,7 +1784,7 @@ mod tests {
         std::fs::write(home.join("Context/Notes/Ideas.md"), "# Things to try\n#ideas\n- a reading list for January\n").unwrap();
 
         let pal = Config::default().palette();
-        let mut app = App::new(pal, Font::new("JetBrainsMono Nerd Font 10"));
+        let mut app = App::new(pal, Font::new("JetBrainsMono Nerd Font 10"), Default::default());
         app.reload();
         let shot = |app: &mut App, name: &str| {
             let surf = x::new_surface(1180, 760);
@@ -1721,7 +1830,14 @@ mod tests {
         app.searching = false;
         app.query.clear();
         app.open_path(&day.join("Claude.md"), None);
-        app.job = Some(Job { scope: Scope::Day(day.clone(), "College".into(), "Mathematics".into()), ask: None, started: Instant::now(), pid: 0 });
+        let steps = ["Starting", "Reading Notes.md", "Looking for Screenshots/*", "Reading Mathematics - 09_Dec_2026 - 10-42-15.png", "Opening example.org", "Writing Claude.md"];
+        app.job = Some(Job {
+            scope: Scope::Day(day.clone(), "College".into(), "Mathematics".into()),
+            ask: None,
+            started: Instant::now(),
+            pid: 0,
+            steps: steps.iter().enumerate().map(|(i, s)| (i as u64 * 7, s.to_string())).collect(),
+        });
         shot(&mut app, "9-claude");
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
