@@ -103,6 +103,15 @@ the list hidden.
   - It saves by itself: when you leave insert mode, and after two quiet seconds of typing.
     `:w` and Ctrl+S also save. `Tab` shows the list and goes to it; `Tab` in the list hides it
     again and goes back to writing.
+- **Revise** (flashcards): `R` in the list goes through the questions in your notes, as
+  cards. It revises what the list shows: the class tab, the folder lit in All, or every note
+  (`:revise` in the editor does it too). You see the question; Space turns the card over; then
+  `l` (or `y`, or a click) if you knew it, `h` (or `n`) if not. A card you knew comes back
+  later each time (tomorrow, in 3, 7, 14 and 30 days, then every 60); one you missed comes back
+  once more at the end of the round, and again tomorrow. `e` opens the note at the card, to fix
+  it. The list shows how many are waiting (`R revise (7)`). Cards are written like this:
+  - Claude's questions in its notes: `- [ ] question`, with `  - Answer: …` on the next line.
+  - Your own: `Q: question` with `A: answer` on the next line, or `question :: answer` on one.
 - **Claude** uses the Claude Code you already have (`claude`; your subscription, no key). It
   works in the class's folder: it reads the PDFs, pictures, screenshots, subtitle files
   (`.srt`, `.vtt`) and the links in your notes, then writes **Claude.md** next to them. That

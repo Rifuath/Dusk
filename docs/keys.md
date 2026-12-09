@@ -15,6 +15,7 @@
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
 | `mod+y` | Notes: show or hide (today's class while a session runs) |
+| `R` (in Notes' list) | revise: flashcards from the questions in your notes |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |

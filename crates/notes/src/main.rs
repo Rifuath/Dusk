@@ -13,6 +13,7 @@ use dusk_core::notebook::{self, Dated, Note};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, Config, Palette, Rgb};
 use dusk_notes::claude::{self, Scope};
+use dusk_notes::cards::{self, Card, Deck};
 use dusk_notes::md;
 use dusk_notes::vim::{Ed, Effect, Mode, K};
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ const I_DATE: &str = "\u{f00ed}";
 const I_CLAUDE: &str = "\u{f0674}";
 const I_NOTE: &str = "\u{f0219}";
 const I_SEARCH: &str = "\u{f0349}";
+const I_CARDS: &str = "\u{f0474}";
 const I_FOLDER: &str = "\u{f024b}";
 const I_FOLDER_OPEN: &str = "\u{f0770}";
 const I_SESSION: &str = "\u{f0474}";
@@ -74,6 +76,24 @@ struct Open {
     edited: Option<Instant>,
 }
 
+/// A round of flashcards.
+struct Rev {
+    /// What's revised: "Physics", "College", "every note".
+    title: String,
+    /// The cards still to see, the one shown first.
+    queue: std::collections::VecDeque<Card>,
+    /// Every card of what's revised (for when the next ones are due).
+    all: Vec<Card>,
+    /// The answer is showing.
+    shown: bool,
+    knew: usize,
+    again: usize,
+    /// Cards at the start of the round.
+    total: usize,
+    /// Missed once this round: they come back at the end, once.
+    missed: std::collections::HashSet<u64>,
+}
+
 struct Job {
     pid: u32,
     /// What it has done so far (shared with the session menu).
@@ -86,6 +106,11 @@ enum Hit {
     Tab(View),
     ClearTag,
     Editor,
+    /// The revise card: turn it over, knew it, again, open its note.
+    RevShow,
+    RevKnew,
+    RevAgain,
+    RevNote,
 }
 
 /// A line drawn in the editor, for clicks.
@@ -127,6 +152,10 @@ struct App {
     /// The open note while it isn't saved yet (today's note before you write in it): listed
     /// first, so the list shows what's open.
     draft: Option<Note>,
+    /// When each flashcard comes back.
+    deck: Deck,
+    /// Revising: the cards going through now.
+    rev: Option<Rev>,
     /// The session Notes last looked at (context, session): when it changes, Notes follows.
     followed: Option<(String, String)>,
     /// The list on the left shown (Ctrl+B hides it; it's always there when no note is open).
@@ -194,6 +223,8 @@ impl App {
             side: true,
             alpha: 1.0,
             followed: None,
+            deck: Deck::default(),
+            rev: None,
         }
     }
 
@@ -600,6 +631,7 @@ impl App {
             },
             "shots" | "pics" => self.insert_shots(),
             "new" => self.new_note(),
+            "revise" | "rev" => self.start_revise(),
             "e" | "edit" if !arg.is_empty() => {
                 let p = expand(arg, self.open.as_ref().map(|o| o.path.as_path()));
                 self.open_path(&p, None);
@@ -684,6 +716,10 @@ impl App {
         let deleting = matches!(key, Key::Char('x') | Key::Char(':') | Key::Enter) || self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Command);
         if !deleting {
             self.armed = None;
+        }
+        if self.rev.is_some() {
+            self.rev_key(key);
+            return;
         }
         if ctrl && key == Key::Char('b') {
             self.toggle_side();
@@ -868,6 +904,7 @@ impl App {
                 }
                 self.sel = 0;
             }
+            Key::Char('R') => self.start_revise(),
             Key::Char('r') => {
                 self.reload();
                 self.say("Read again", false);
@@ -975,6 +1012,98 @@ impl App {
         self.list_top = 0;
     }
 
+    // -------------------------------------------------------------- revising (flashcards)
+
+    /// What R revises: the class (its tab), the lit folder (All), or every note.
+    fn revise_scope(&self) -> (String, Vec<PathBuf>) {
+        let pick = |c: &str, s: Option<&str>| -> Vec<PathBuf> { self.all.iter().filter(|n| n.context == c && s.is_none_or(|s| n.session == s)).map(|n| n.path.clone()).collect() };
+        match (self.view, self.rows().get(self.sel)) {
+            (View::Notes, Some(Row::Folder(f))) if !f.session.is_empty() => (f.session.clone(), pick(&f.context, Some(&f.session))),
+            (View::Notes, Some(Row::Folder(f))) if !f.context.is_empty() => (f.context.clone(), pick(&f.context, None)),
+            (View::Class, _) if self.followed.is_some() => {
+                let (c, s) = self.followed.clone().unwrap_or_default();
+                (s.clone(), pick(&c, Some(&s)))
+            }
+            _ => ("every note".into(), self.all.iter().map(|n| n.path.clone()).collect()),
+        }
+    }
+
+    /// How many cards are waiting in what R would revise.
+    fn due_count(&self) -> usize {
+        let (_, paths) = self.revise_scope();
+        let all = cards::from_notes(paths.iter().map(PathBuf::as_path));
+        cards::due_now(&all, &self.deck, chrono::Local::now().date_naive()).len()
+    }
+
+    fn start_revise(&mut self) {
+        self.save();
+        let today = chrono::Local::now().date_naive();
+        self.deck = Deck::load();
+        let (title, paths) = self.revise_scope();
+        let all = cards::from_notes(paths.iter().map(PathBuf::as_path));
+        if all.is_empty() {
+            let how = if self.notes.claude { "c asks Claude for questions, or write Q: … / A: …" } else { "write Q: … then A: … in a note" };
+            self.say(format!("No flashcards in {title} yet: {how}"), false);
+            return;
+        }
+        let due = cards::due_now(&all, &self.deck, today);
+        if due.is_empty() {
+            let next = self.deck.next_due(&all, today).map(|d| notebook::until(d, today)).unwrap_or_default();
+            self.say(format!("Nothing to revise in {title} now · next {next}"), false);
+            return;
+        }
+        let total = due.len();
+        self.rev = Some(Rev { title, queue: due.into(), all, shown: false, knew: 0, again: 0, total, missed: Default::default() });
+        self.focus = Focus::Editor;
+    }
+
+    /// Knew it (l) or again (h): spaced out, and the next card.
+    fn rev_answer(&mut self, knew: bool) {
+        let today = chrono::Local::now().date_naive();
+        let Some(r) = &mut self.rev else { return };
+        if !r.shown {
+            return;
+        }
+        let Some(card) = r.queue.pop_front() else { return };
+        self.deck.answer(&card, knew, today);
+        if knew {
+            r.knew += 1;
+        } else {
+            r.again += 1;
+            // once more at the end of this round
+            if r.missed.insert(card.id()) {
+                r.queue.push_back(card);
+            }
+        }
+        r.shown = false;
+        self.deck.save();
+    }
+
+    fn rev_key(&mut self, key: Key) {
+        let Some(r) = &mut self.rev else { return };
+        let done = r.queue.is_empty();
+        match key {
+            Key::Escape | Key::Char('q') => self.rev = None,
+            _ if done => {
+                if matches!(key, Key::Enter | Key::Char(' ')) {
+                    self.rev = None;
+                }
+            }
+            Key::Char(' ') | Key::Enter | Key::Char('j') | Key::Down if !r.shown => r.shown = true,
+            Key::Char('l' | 'y') | Key::Right => self.rev_answer(true),
+            Key::Char('h' | 'n') | Key::Left => self.rev_answer(false),
+            Key::Char('e') => self.rev_open_note(),
+            _ => {}
+        }
+    }
+
+    /// e: the note the card is from, at its line (to fix it).
+    fn rev_open_note(&mut self) {
+        let Some(c) = self.rev.as_ref().and_then(|r| r.queue.front().cloned()) else { return };
+        self.rev = None;
+        self.open_path(&c.note, Some(c.line));
+    }
+
     /// h l: the tab to the left or right.
     fn step_tab(&mut self, by: i32) {
         let tabs = self.tabs();
@@ -1029,6 +1158,14 @@ impl App {
                 self.focus = Focus::List;
                 self.set_view(v);
             }
+            Some(Hit::RevShow) => {
+                if let Some(r) = &mut self.rev {
+                    r.shown = true;
+                }
+            }
+            Some(Hit::RevKnew) => self.rev_answer(true),
+            Some(Hit::RevAgain) => self.rev_answer(false),
+            Some(Hit::RevNote) => self.rev_open_note(),
             Some(Hit::ClearTag) => {
                 self.tag = None;
                 self.sel = 0;
@@ -1601,12 +1738,16 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
         ("Tab: the list", "")
     } else {
         match app.view {
-            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "x delete · c Claude · Tab writing" } else { "x delete · Tab back to writing" }),
-            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · x delete · c Claude · Tab writing" } else { "n new · x delete · Tab writing" }),
+            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "R revise · x delete · c Claude · Tab writing" } else { "R revise · x delete · Tab writing" }),
+            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · R revise · x delete · c Claude" } else { "n new · R revise · x delete · Tab writing" }),
             View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab back to writing"),
             View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab back to writing"),
         }
     };
+    // how many cards wait in what R would revise
+    let due = if active && app.listing() && !app.searching { app.due_count() } else { 0 };
+    let l2 = if due > 0 { l2.replacen("R revise", &format!("R revise ({due})"), 1) } else { l2.to_string() };
+    let l2 = l2.as_str();
     x::set(cr, p.surface0);
     cr.rectangle(0.0, h - foot, SIDE, 1.0);
     let _ = cr.fill();
@@ -1620,6 +1761,10 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     let small = f.sized(0.88);
     let x0 = if app.shows_side() { SIDE + 1.0 } else { 0.0 };
     let ew = w - x0;
+    if app.rev.is_some() {
+        draw_rev(cr, app, x0, w, h);
+        return;
+    }
     app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
     let Some(path) = app.open.as_ref().map(|o| o.path.clone()) else {
         let cx = x0 + ew / 2.0;
@@ -1846,6 +1991,124 @@ fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
     small.draw(cr, foot, cx + 18.0, cy + ch - 18.0, p.overlay0);
 }
 
+/// Revising: a card in the middle, the question, then (Space) the answer, and h / l.
+fn draw_rev(cr: &Context, app: &mut App, x0: f64, w: f64, h: f64) {
+    let p = app.pal.clone();
+    let f = app.font.sized(1.0);
+    let small = f.sized(0.88);
+    let bold = f.bold();
+    let Some(r) = &app.rev else { return };
+    let ew = w - x0;
+    let cx = x0 + ew / 2.0;
+    let mut hits = vec![];
+    // header: what's revised, how far
+    let done_n = r.knew + r.again.min(r.total.saturating_sub(r.knew));
+    let left = r.queue.len();
+    bold.draw(cr, &format!("{I_CARDS}  Revise · {}", r.title), x0 + 24.0, 22.0, p.text);
+    let count = if left == 0 { "done".to_string() } else { format!("{left} to go") };
+    let tw = small.measure(cr, &count).0;
+    small.draw(cr, &count, w - tw - 24.0, 22.0, p.overlay1);
+    // progress
+    let (px, pw) = (x0 + 24.0, ew - 48.0);
+    x::fill_rounded(cr, px, 42.0, pw, 4.0, 2.0, p.surface0);
+    let frac = if r.total == 0 { 1.0 } else { (r.total - left.min(r.total)) as f64 / r.total as f64 };
+    let _ = done_n;
+    x::fill_rounded(cr, px, 42.0, (pw * frac).max(4.0), 4.0, 2.0, p.accent);
+
+    let cw = (ew - 80.0).min(680.0);
+    let body_h = h - STATUS;
+    let measure = |font: &Font, text: &str, mw: f64| -> f64 {
+        let s = ImageSurface::create(Format::ARgb32, 1, 1).ok();
+        s.and_then(|s| Context::new(&s).ok()).map(|c| font.draw_wrapped(&c, text, (0.0, 0.0), (mw, 2000.0), p.text)).unwrap_or(20.0)
+    };
+    let Some(card) = r.queue.front() else {
+        // the end of the round
+        let cy = body_h / 2.0;
+        x::set(cr, p.green.mix(p.base, 0.8));
+        cr.arc(cx, cy - 70.0, 32.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+        f.sized(1.8).draw_centered(cr, "\u{f012c}", cx, cy - 70.0, p.green);
+        f.sized(1.3).bold().draw_centered(cr, "Done for now", cx, cy - 16.0, p.text);
+        let sum = format!("{} knew · {} again", r.knew, r.again);
+        f.draw_centered(cr, &sum, cx, cy + 14.0, p.subtext1);
+        let today = chrono::Local::now().date_naive();
+        let next = app.deck.next_due(&r.all, today);
+        let comes = next.map(|d| {
+            let n = r.all.iter().filter(|c| app.deck.seen.get(&c.id()).is_some_and(|s| s.due == d)).count();
+            format!("Next: {} card{} {}", n, if n == 1 { "" } else { "s" }, notebook::until(d, today))
+        });
+        if let Some(t) = comes {
+            small.draw_centered(cr, &t, cx, cy + 40.0, p.overlay1);
+        }
+        small.draw_centered(cr, "Enter or Esc: back to your notes", cx, cy + 74.0, p.overlay0);
+        draw_status(cr, app, x0, w, h);
+        return;
+    };
+    // the card
+    let inner = cw - 64.0;
+    let qf = f.sized(1.25).bold();
+    let qh = measure(&qf, &card.question, inner);
+    let ah = if r.shown { measure(&f.sized(1.05), &card.answer, inner) + 44.0 } else { 0.0 };
+    let ch = (96.0 + qh + ah).max(200.0);
+    let (cx0, cy0) = (cx - cw / 2.0, ((body_h - ch) / 2.0 - 30.0).max(64.0));
+    x::fill_rounded(cr, cx0 - 1.0, cy0 + 3.0, cw + 2.0, ch, 18.0, p.crust);
+    x::fill_rounded(cr, cx0, cy0, cw, ch, 16.0, p.mantle);
+    x::set(cr, if r.shown { p.green.mix(p.mantle, 0.55) } else { p.surface1 });
+    cr.set_line_width(1.5);
+    x::rounded(cr, cx0 + 0.75, cy0 + 0.75, cw - 1.5, ch - 1.5, 15.25);
+    let _ = cr.stroke();
+    // where it's from (click: open it)
+    let from = app
+        .all
+        .iter()
+        .find(|n| n.path == card.note)
+        .map(|n| match (n.context.is_empty(), n.claude) {
+            (true, _) => n.title.clone(),
+            (false, true) => format!("{} · Claude's notes", n.place()),
+            (false, false) => format!("{} · {}", n.place(), n.title),
+        })
+        .unwrap_or_default();
+    let new = app.deck.is_new(card);
+    let lab = if new { "New card" } else { "Question" };
+    small.bold().draw(cr, lab, cx0 + 32.0, cy0 + 30.0, if new { p.peach } else { p.accent });
+    let lw = small.bold().measure(cr, lab).0;
+    small.draw_clipped(cr, &format!("·  {from}"), cx0 + 40.0 + lw, cy0 + 30.0, inner - lw - 10.0, p.overlay1);
+    hits.push((cx0 + 32.0, cy0 + 18.0, inner, 24.0, Hit::RevNote));
+    qf.draw_wrapped(cr, &card.question, (cx0 + 32.0, cy0 + 56.0), (inner, qh + 4.0), p.text);
+    if r.shown {
+        let ly = cy0 + 56.0 + qh + 18.0;
+        x::set(cr, p.surface0);
+        cr.rectangle(cx0 + 32.0, ly, inner, 1.0);
+        let _ = cr.fill();
+        f.sized(1.05).draw_wrapped(cr, &card.answer, (cx0 + 32.0, ly + 18.0), (inner, ah), p.subtext1);
+    } else {
+        hits.push((cx0, cy0, cw, ch, Hit::RevShow));
+    }
+    // under the card: turn it over, or how it went
+    let by = cy0 + ch + 34.0;
+    if !r.shown {
+        let t = "Space shows the answer";
+        let bw = small.measure(cr, t).0 + 36.0;
+        x::fill_rounded(cr, cx - bw / 2.0, by - 17.0, bw, 34.0, 17.0, p.surface0);
+        small.bold().draw_centered(cr, t, cx, by, p.text);
+        hits.push((cx - bw / 2.0, by - 17.0, bw, 34.0, Hit::RevShow));
+    } else {
+        let bw = 170.0;
+        for (i, (text, key, c, hit)) in [("Again", "h", p.red, Hit::RevAgain), ("Knew it", "l", p.green, Hit::RevKnew)].into_iter().enumerate() {
+            let bx = if i == 0 { cx - bw - 8.0 } else { cx + 8.0 };
+            let hover = app.mouse.0 >= bx && app.mouse.0 < bx + bw && app.mouse.1 >= by - 20.0 && app.mouse.1 < by + 20.0;
+            x::fill_rounded(cr, bx, by - 20.0, bw, 40.0, 20.0, c.mix(p.base, if hover { 0.6 } else { 0.78 }));
+            let label = format!("{key}   {text}");
+            small.bold().draw_centered(cr, &label, bx + bw / 2.0, by, c);
+            hits.push((bx, by - 20.0, bw, 40.0, hit));
+        }
+        let when = if new { "Knew it: tomorrow · Again: once more now, and tomorrow" } else { "Knew it: later than last time · Again: once more now, and tomorrow" };
+        small.draw_centered(cr, when, cx, by + 40.0, p.overlay0);
+    }
+    app.hits.extend(hits);
+    draw_status(cr, app, x0, w, h);
+}
+
 fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     let p = &app.pal;
     let f = &app.font;
@@ -1854,6 +2117,14 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
     fill_bg(cr, p.mantle, app.alpha, x0, y, w - x0, STATUS);
     let cy = y + STATUS / 2.0;
     let mut x = x0 + 12.0;
+    if app.rev.is_some() {
+        let bf = small.bold();
+        let (lw, _) = bf.measure(cr, "REVISE");
+        x::fill_rounded(cr, x, cy - 11.0, lw + 16.0, 22.0, 11.0, p.peach);
+        bf.draw(cr, "REVISE", x + 8.0, cy, p.crust);
+        small.draw(cr, "Space answer · l knew it · h again · e open the note · Esc stop", x + lw + 28.0, cy, p.overlay0);
+        return;
+    }
     if let Some(o) = &app.open {
         // : and / typing take the whole line
         if matches!(o.ed.mode, Mode::Command | Mode::Search) {
@@ -2173,6 +2444,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
     app.side = load_side(&cfg.notes.place);
     app.reload();
     app.followed = ctx::active().map(|a| (a.context, a.session));
+    app.deck = Deck::load();
     app.view = app.home_view();
     app.outside = notebook::progress().filter(|o| o.working());
     // what to show first
@@ -2352,7 +2624,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             day.join("Claude.md"),
-            "# Mathematics · 9 Dec 2026\n#calculus #integrals #substitution\n\n## Summary\nThe class moved from Riemann sums to the definite integral.\n\n## Important dates\n- 2026-12-14 — Problems 1 to 12 due\n- 2026-12-20 — Midterm exam, room 4\n\n## Revise\n- [ ] What does the definite integral measure?\n  - Answer: the signed area under the curve.\n",
+            "# Mathematics · 9 Dec 2026\n#calculus #integrals #substitution\n\n## Summary\nThe class moved from Riemann sums to the definite integral.\n\n## Important dates\n- 2026-12-14 — Problems 1 to 12 due\n- 2026-12-20 — Midterm exam, room 4\n\n## Revise\n- [ ] What does the definite integral measure?\n  - Answer: the signed area under the curve.\n- [ ] What does the Fundamental Theorem of Calculus connect?\n  - Answer: differentiation and integration: integrating a rate of change gives the total change, so ∫ₐᵇ f′(x) dx = f(b) − f(a).\n",
         )
         .unwrap();
         std::fs::write(home.join("Context/College/Physics/08_Dec_2026/Notes.md"), "# Waves\n#physics #waves\nLab report due 2026-12-11.\n").unwrap();
@@ -2435,6 +2707,33 @@ mod tests {
         app.job = Some(Job { pid: 0, prog });
         shot(&mut app, "9-claude");
         app.job = None;
+        // revising: the College folder's cards, a round of them
+        app.set_view(View::Notes);
+        app.focus = Focus::List;
+        app.sel = app.rows().iter().position(|r| matches!(r, Row::Folder(f) if f.label == "College")).unwrap();
+        assert_eq!(app.due_count(), 2);
+        shot(&mut app, "14-revise-list");
+        app.key(Key::Char('R'), false, &tx);
+        assert_eq!(app.rev.as_ref().map(|r| r.total), Some(2));
+        shot(&mut app, "15-revise-question");
+        app.key(Key::Char(' '), false, &tx);
+        shot(&mut app, "16-revise-answer");
+        app.key(Key::Char('l'), false, &tx);
+        app.key(Key::Char(' '), false, &tx);
+        app.key(Key::Char('h'), false, &tx);
+        // the missed one comes back at the end
+        assert_eq!(app.rev.as_ref().unwrap().queue.len(), 1);
+        app.key(Key::Char(' '), false, &tx);
+        app.key(Key::Char('l'), false, &tx);
+        assert!(app.rev.as_ref().unwrap().queue.is_empty());
+        shot(&mut app, "17-revise-done");
+        app.key(Key::Escape, false, &tx);
+        assert!(app.rev.is_none());
+        // kept: nothing more today
+        assert_eq!(Deck::load().seen.len(), 2);
+        assert_eq!(app.due_count(), 0);
+        app.key(Key::Char('R'), false, &tx);
+        assert!(app.rev.is_none());
         // h l walk the tabs in the list
         app.focus = Focus::List;
         app.key(Key::Char('l'), false, &tx);
