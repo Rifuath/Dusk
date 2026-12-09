@@ -9,7 +9,9 @@ Ctrl+S). Your config is saved, the i3 and kitty configs are regenerated, and the
 reloads in place.
 
 - **Appearance:** theme (Manhattan / Catppuccin Mocha), accent colour, background darkness,
-  gaps, borders, and a live preview.
+  gaps, borders, the compositor, rounded corners, **Dim windows you're not in** (0–40 %,
+  15 % to start: the window you're typing in stands out; the bar, popups, notifications and
+  fullscreen video never dim; needs the compositor), and a live preview.
 - **Top bar:** the bar as three columns (left, centre, right) and a tray of unused modules:
   drag a module where you want it (or `h` / `l` to move it, Enter to take it off or put it
   back). The clock format is picked from a list that shows each one as it reads now, or

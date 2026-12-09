@@ -1172,6 +1172,12 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
             app.cfg.i3.radius = r as u16;
         }
     }
+    let desc = if app.cfg.i3.compositor { "Darker, so the one you're typing in stands out. Never the bar or popups" } else { "Needs the compositor" };
+    let cy = row(ui, area, &mut y, "Dim windows you're not in", desc);
+    let mut d = app.cfg.i3.dim_inactive.min(40) as f64;
+    if ui.stepper("diminactive", right(area), cy, &mut d, 0.0, 40.0, 5.0, &|v| if v == 0.0 { "Off".into() } else { format!("{v}%") }) {
+        app.cfg.i3.dim_inactive = d as u8;
+    }
 }
 
 /// Miniature desktop drawn with the current settings.
@@ -1210,6 +1216,13 @@ fn preview(ui: &mut Ui, p: &Palette, cfg: &Config, r: R) {
         let lines: [(f64, dusk_core::Rgb); 5] = [(0.5, p.green), (0.7, p.text), (0.35, p.blue), (0.6, p.subtext0), (0.25, p.accent)];
         for (j, (frac, c)) in lines.iter().enumerate() {
             ui.rect(R::new(wx + 10.0, wy + 12.0 + j as f64 * 11.0, (ww - 20.0) * frac, 4.0), 2.0, *c);
+        }
+        // the window you're not in, dimmed as picom will
+        let dim = cfg.i3.dim_inactive.min(40) as f64 / 100.0;
+        if i == 1 && cfg.i3.compositor && dim > 0.0 {
+            ui.cr.set_source_rgba(0.0, 0.0, 0.0, dim);
+            ui.cr.rectangle(wx, wy, ww, wh);
+            ui.cr.fill().ok();
         }
     }
     ui.cr.restore().ok();
@@ -2595,6 +2608,7 @@ mod pictures {
         let mut app = new_app(cfg, &tx, 1920);
         app.page = match std::env::var("DUSK_SETUP_PAGE").as_deref() {
             Ok("bar") => Page::Bar,
+            Ok("appearance") => Page::Appearance,
             _ => Page::Keyboard,
         };
         app.kb_query = std::env::var("DUSK_SETUP_TYPED").unwrap_or_default();

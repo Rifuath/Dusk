@@ -323,6 +323,9 @@ pub struct I3Config {
     /// on its workspace stays square. dusk's own popups are rounded either way.
     pub rounded: bool,
     pub radius: u16,
+    /// Darken the windows you're not in by this much, 0–40 % (needs the compositor). The bar,
+    /// dusk's popups, notifications and fullscreen windows never dim.
+    pub dim_inactive: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -347,7 +350,7 @@ pub struct LockConfig {
 
 impl Default for I3Config {
     fn default() -> Self {
-        I3Config { modkey: "auto".into(), gaps: 10, border: 2, compositor: true, rounded: false, radius: 8 }
+        I3Config { modkey: "auto".into(), gaps: 10, border: 2, compositor: true, rounded: false, radius: 8, dim_inactive: 15 }
     }
 }
 

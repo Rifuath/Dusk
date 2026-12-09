@@ -104,6 +104,7 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         // Rounded window corners need the glx backend (xrender cuts the border off at the
         // corners); square ones keep the cheaper xrender. Not in VirtualBox (its GL is shaky).
         .replace("{{radius}}", &(if rounded(cfg, hw) { cfg.i3.radius } else { 0 }).to_string())
+        .replace("{{dim}}", &format!("{:.2}", cfg.i3.dim_inactive.min(40) as f64 / 100.0))
         .replace("{{picom_backend}}", if rounded(cfg, hw) { "glx" } else { "xrender" })
         .replace("{{gsettings}}", &gsettings_cmd(cfg))
         .replace("{{gtk_env}}", &gtk_env(cfg))
@@ -533,6 +534,20 @@ mod tests {
         assert!(round.contains("_NET_FRAME_EXTENTS[0] = 0"), "lone windows stay square");
         cfg.i3.compositor = false;
         assert!(render(T_PICOM, &cfg, &hw).contains("corner-radius = 0;"));
+    }
+
+    #[test]
+    fn dims_windows_you_are_not_in() {
+        let hw = Hw::empty();
+        let mut cfg = Config::default();
+        assert!(render(T_PICOM, &cfg, &hw).contains("inactive-dim = 0.15;"));
+        cfg.i3.dim_inactive = 0;
+        assert!(render(T_PICOM, &cfg, &hw).contains("inactive-dim = 0.00;"));
+        cfg.i3.dim_inactive = 90;
+        assert!(render(T_PICOM, &cfg, &hw).contains("inactive-dim = 0.40;"), "never darker than 40%");
+        if let Ok(out) = std::env::var("DUSK_PICOM_OUT") {
+            std::fs::write(out, render(T_PICOM, &Config::default(), &hw)).unwrap();
+        }
     }
 
     #[test]

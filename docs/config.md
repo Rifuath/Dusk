@@ -22,6 +22,7 @@ border = 2
 compositor = true    # picom for vsync, xrender backend, no shadows/blur
 rounded = false      # round tiled windows' corners (a lone window stays square; uses glx)
 radius = 8
+dim_inactive = 15    # darken windows you're not in, 0–40 % (0 = off; needs the compositor)
 
 [panels]
 weather_location = ""   # "" = from your IP
