@@ -11,7 +11,7 @@
 | `mod+Shift+n` | quick settings, on the Wi-Fi page |
 | `mod+Shift+b` | quick settings, on the Bluetooth page |
 | `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
-| `mod+c` | clock / calendar / weather panel (click a day to copy its date) |
+| `mod+c` | clock / calendar / weather panel, top right (see [Popups](popups.md#clock-calendar-and-weather)) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
 | `mod+y` | Notes: show or hide (today's class while a session runs) |

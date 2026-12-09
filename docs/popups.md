@@ -81,6 +81,36 @@
   switches straight back without drawing anything. Icons come from the windows themselves, so
   it opens instantly. Dusk Settings is listed like any window; the bar never is.
 
+## Clock, calendar and weather
+
+`mod+c` opens it at the top right, where quick settings opens; a click on the bar's clock opens
+it under the clock.
+
+- **The time** with seconds, the date, the week number and how many days are left this year.
+- **The calendar** with week numbers. Today is filled in the accent colour; the day you're on
+  has a ring, and the line under the month says what it is ("Sunday 13 December · in 3 days",
+  "day 347 of 365"). A dot beside the month's name means you've moved away from this month;
+  click the name to come back.
+- **The weather**: where, and how old it is (click it, or `r`, to fetch it again; "offline"
+  in peach when it's the last one there was). Now: a picture of the sky, the temperature,
+  what it's like, feels-like and today's high and low. Then wind, humidity, the chance of
+  rain and the next sunrise or sunset; the next five 3-hour slots with their chance of rain;
+  and three days, each with a bar for its range on a shared scale (a dot marks now on today's).
+  The pictures are drawn by Dusk, not taken from the font. The place comes from
+  `[panels] weather_location` (empty: worked out from your connection), `units` = `c` or `f`.
+
+| Key | Does |
+|---|---|
+| `h` `l` / ← → | a day back / forward |
+| `j` `k` / ↓ ↑ | a week forward / back |
+| `[` `]`, `H` `L`, `u` `d`, PgUp PgDn, wheel | a month back / forward |
+| `K` `J` | a year back / forward |
+| `g` `G` | first / last day of the month |
+| `t`, `0`, Home | today |
+| Enter, Space, `y`, a click on a day | copy that date (2026-12-13) |
+| `r` | fetch the weather again |
+| Esc, `q`, a click outside | close |
+
 ## Tray
 
 Apps that keep running in the background (launchers, chat apps, Steam, Nextcloud, …) don't
