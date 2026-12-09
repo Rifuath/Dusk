@@ -38,9 +38,29 @@ enum Msg {
 }
 
 fn main() {
-    if let Err(e) = run() {
+    // i3 starts this with nowhere to print to: what goes wrong is kept in
+    // $XDG_RUNTIME_DIR/dusk/wall.log, and a failure right at login (X still settling) gets
+    // one more try a moment later
+    let mut r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("crashed".into()));
+    if let Err(e) = &r {
+        note(&format!("{e}; trying again"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("crashed".into()));
+    }
+    if let Err(e) = r {
+        note(&e.to_string());
         eprintln!("dusk-wall: {e}");
         std::process::exit(1);
+    }
+}
+
+fn note(line: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("dusk");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("wall.log")) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "{secs} dusk-wall: {line}");
     }
 }
 
