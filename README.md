@@ -789,6 +789,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.40.0 | Notes (mod+y): Markdown with vim keys, kept with each class day; #tags, pictures (paste with Ctrl+V), what's coming up from any note; Claude sums up a class from its files (summary, key points, dates, revision questions), writes course overviews and answers questions |
 | 0.39.2 | Sessions: new files saved to your home, Desktop, Documents, Videos or Music move into the day too; files already there at the start stay, even when edited; ~/Dev and ~/Context are never touched |
 | 0.39.1 | Sessions: workspaces stay as they are; pictures saved into ~/Pictures move too (only files made during the session); files go straight into the day's folder; day folders named 09_Dec_2026 |
 | 0.39.0 | Contexts and sessions (mod+x, the bar's left side): Normal or the running session in the bar; new downloads and screenshots sorted into the session's day folder (Images, Documents…), a PDF of the screenshots at the end, schedule reminders, this week |
