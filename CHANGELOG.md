@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.46.0 | Dim the windows you are not in (Settings › Appearance); the password popup in the middle, with everything but the bar dimmed behind it |
 | 0.45.0 | Keyboard languages: pick them in Settings (English first, at login), switch from the bar or with mod+Ctrl+Space, `dusk kb`; the lock screen takes your password in the first |
 | 0.44.0 | Notes: revise with flashcards (R): the questions in your notes as cards, Space shows the answer, l knew it / h again, each card spaced out over days |
 | 0.43.1 | Notes: a left side panel; Tab shows or hides the list; the list goes once you pick a note in a side panel; more than one note a class day (n); a compact folder tree |
