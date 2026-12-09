@@ -27,6 +27,8 @@ use x11rb::wrapper::ConnectionExt as _;
 
 const SIDE: f64 = 330.0;
 const ROW: f64 = 50.0;
+/// A row of the All tab's tree.
+const TREE_ROW: f64 = 30.0;
 const STATUS: f64 = 30.0;
 
 const I_NOTES: &str = "\u{f082e}";
@@ -376,7 +378,7 @@ impl App {
                 Some(Scope::Day(d, c, s)) => (c, s, d.file_name().and_then(|n| ctx::parse_day(&n.to_string_lossy()))),
                 _ => (String::new(), String::new(), None),
             };
-            let title = if day == Some(chrono::Local::now().date_naive()) { "Today's note (not written yet)" } else { "New note (not written yet)" };
+            let title = if day == Some(chrono::Local::now().date_naive()) && path.file_name().is_some_and(|f| f == notebook::MINE) { "Today's note (not written yet)" } else { "New note (not written yet)" };
             Note { path: path.to_path_buf(), context, session, day, claude: false, title: title.into(), tags: vec![], modified: chrono::Local::now().timestamp() }
         });
         if let Some(l) = at_line {
@@ -410,17 +412,36 @@ impl App {
     }
 
     /// `n`: today's note of the running session, else a new note in the course or in Normal.
-    fn new_note(&mut self) {
-        // in a session, new notes are today's note for the class, whatever the list shows
+    /// Today's note for the running class (Notes.md in the day folder), at its end.
+    fn today_note(&mut self) {
         if let Some(a) = ctx::active() {
-            {
-                let p = notebook::day_note(&a.day);
-                self.open_path(&p, None);
-                if let Some(o) = &mut self.open {
-                    o.ed.row = o.ed.lines.len() - 1;
-                }
+            let p = notebook::day_note(&a.day);
+            self.open_path(&p, None);
+            if let Some(o) = &mut self.open {
+                o.ed.row = o.ed.lines.len() - 1;
+            }
+        }
+    }
+
+    fn new_note(&mut self) {
+        // in a session: today's note first; once that's written, another note in the day's folder
+        if let Some(a) = ctx::active() {
+            let today = notebook::day_note(&a.day);
+            let open_is_today = self.open.as_ref().is_some_and(|o| o.path == today);
+            if !today.exists() && !open_is_today {
+                self.today_note();
                 return;
             }
+            let _ = std::fs::create_dir_all(&a.day);
+            let p = notebook::new_note_in(&a.day);
+            self.open_path(&p, None);
+            if let Some(o) = &mut self.open {
+                o.ed.key(K::Ch('i'));
+                for c in "# ".chars() {
+                    o.ed.key(K::Ch(c));
+                }
+            }
+            return;
         }
         // no session: in the course whose folder is lit (All tab), else in Normal
         let lit = match self.rows().get(self.sel) {
@@ -430,8 +451,7 @@ impl App {
         let p = match &lit {
             Some((c, s)) => match ctx::session(c, s) {
                 Some((_, x)) => {
-                    let n = notebook::new_normal_note();
-                    x.dir.join(n.file_name().unwrap_or_default())
+                    notebook::new_note_in(&x.dir)
                 }
                 None => notebook::new_normal_note(),
             },
@@ -852,7 +872,8 @@ impl App {
                 self.reload();
                 self.say("Read again", false);
             }
-            Key::Tab if self.open.is_some() => self.focus = Focus::Editor,
+            // Tab: the list away, back to writing (Tab in the editor brings it back)
+            Key::Tab if self.open.is_some() => self.toggle_side(),
             Key::Char(c @ ('c' | 'C' | 'O')) => {
                 let base = match self.rows().get(self.sel) {
                     Some(Row::Note(n)) => Scope::of(n),
@@ -919,7 +940,7 @@ impl App {
         self.searching = false;
         self.set_view(self.home_view());
         if self.followed.is_some() {
-            self.new_note();
+            self.today_note();
         } else {
             self.focus = Focus::List;
         }
@@ -982,7 +1003,15 @@ impl App {
                 self.tag = Some(tag);
                 self.set_view(View::Notes);
             }
-            Some((p, line, None)) => self.open_path(&p, line),
+            Some((p, line, None)) => {
+                self.open_path(&p, line);
+                // as a side panel there's little room: the list goes once a note is picked
+                // (Ctrl+B or Tab brings it back)
+                if self.notes.place != "window" {
+                    self.side = false;
+                    self.focus = Focus::Editor;
+                }
+            }
             None => {}
         }
     }
@@ -1434,8 +1463,11 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     // rows
     let foot = 50.0;
     let list_h = h - y - foot;
-    let fits = ((list_h / ROW).floor() as usize).max(1);
     let rows_len = app.rows().len();
+    // the All tab is a compact tree: one line a folder or note
+    let tree = app.view == View::Notes;
+    let row_h = if tree { TREE_ROW } else { ROW };
+    let fits = ((list_h / row_h).floor() as usize).max(1);
     // while you're in the editor, the list lights the note that's open
     if app.focus == Focus::Editor && app.listing() {
         if let Some(i) = app.open.as_ref().and_then(|o| app.rows().iter().position(|r| matches!(r, Row::Note(n) if n.path == o.path))) {
@@ -1465,38 +1497,51 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     }
     let rows = app.rows();
     for (i, row) in rows.iter().enumerate().skip(app.list_top).take(fits) {
-        let ry = y + (i - app.list_top) as f64 * ROW;
+        let ry = y + (i - app.list_top) as f64 * row_h;
         let (rx, rw) = (8.0, SIDE - 16.0);
         let selected = i == app.sel;
-        let hover = app.mouse.0 >= rx && app.mouse.0 < rx + rw && app.mouse.1 >= ry && app.mouse.1 < ry + ROW - 4.0;
+        let bh = row_h - if tree { 2.0 } else { 4.0 };
+        let hover = app.mouse.0 >= rx && app.mouse.0 < rx + rw && app.mouse.1 >= ry && app.mouse.1 < ry + bh;
         if selected && active {
-            x::fill_rounded(cr, rx, ry, rw, ROW - 4.0, 10.0, p.surface0);
+            x::fill_rounded(cr, rx, ry, rw, bh, if tree { 7.0 } else { 10.0 }, p.surface0);
         } else if selected || hover {
-            x::fill_rounded(cr, rx, ry, rw, ROW - 4.0, 10.0, p.surface0.mix(p.mantle, 0.5));
+            x::fill_rounded(cr, rx, ry, rw, bh, if tree { 7.0 } else { 10.0 }, p.surface0.mix(p.mantle, 0.5));
         }
-        hits.push((rx, ry, rw, ROW - 4.0, Hit::Row(i)));
-        // a folder: ▸/▾, its icon, its name and how many notes
-        if let Row::Folder(fo) = row {
-            let ind = fo.depth as f64 * 16.0;
-            let ccy = ry + (ROW - 4.0) / 2.0;
-            small.draw_centered(cr, if fo.open { "\u{f0140}" } else { "\u{f0142}" }, rx + 14.0 + ind, ccy, p.overlay1);
-            let colour = if fo.depth == 0 { p.yellow } else { p.blue };
-            f.sized(1.1).draw_centered(cr, if fo.open { I_FOLDER_OPEN } else { I_FOLDER }, rx + 36.0 + ind, ccy, colour);
-            let count = fo.count.to_string();
-            let cw = small.measure(cr, &count).0;
-            small.draw(cr, &count, rx + rw - cw - 12.0, ccy, p.overlay1);
-            let font = if fo.depth == 0 { bold.sized(1.0) } else { f.sized(1.0) };
-            font.draw_clipped(cr, &fo.label, rx + 54.0 + ind, ccy, rw - 54.0 - ind - cw - 24.0, if selected { p.text } else { p.subtext1 });
+        hits.push((rx, ry, rw, bh, Hit::Row(i)));
+        let ccy = ry + bh / 2.0;
+        // the tree: ▸/▾ and a folder, or a note's icon; the name; the count or the day
+        if tree {
+            let (ind, glyph, colour, label, right, strong) = match row {
+                Row::Folder(fo) => {
+                    let colour = if fo.depth == 0 { p.yellow } else { p.blue };
+                    let glyph = if fo.open { I_FOLDER_OPEN } else { I_FOLDER };
+                    (fo.depth as f64 * 14.0, glyph, colour, fo.label.clone(), fo.count.to_string(), fo.depth == 0)
+                }
+                Row::Note(n) => {
+                    let claude = n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md");
+                    let day = n.day.map(|d| d.format("%-d %b").to_string()).or_else(|| chrono::DateTime::from_timestamp(n.modified, 0).map(|t| t.with_timezone(&chrono::Local).format("%-d %b").to_string())).unwrap_or_default();
+                    let depth = if n.context.is_empty() { 1.0 } else { 2.0 };
+                    (depth * 14.0 + 14.0, if claude { I_CLAUDE } else { I_NOTE }, if claude { p.peach } else { p.blue }, n.title.clone(), day, false)
+                }
+                _ => continue,
+            };
+            if let Row::Folder(fo) = row {
+                small.draw_centered(cr, if fo.open { "\u{f0140}" } else { "\u{f0142}" }, rx + 12.0 + ind, ccy, p.overlay1);
+            }
+            let ix = rx + 30.0 + ind;
+            f.draw_centered(cr, glyph, ix, ccy, if selected { colour } else { colour.mix(p.overlay2, 0.25) });
+            let rw2 = small.measure(cr, &right).0;
+            small.draw(cr, &right, rx + rw - rw2 - 10.0, ccy, p.overlay0);
+            let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
+            let font = if strong || selected || open_here { bold.sized(1.0) } else { f.sized(1.0) };
+            font.draw_clipped(cr, &label, ix + 14.0, ccy, rx + rw - rw2 - 20.0 - (ix + 14.0), if selected || open_here { p.text } else { p.subtext1 });
+            if open_here {
+                x::set(cr, p.accent);
+                x::rounded(cr, rx + 1.0, ccy - 7.0, 3.0, 14.0, 1.5);
+                let _ = cr.fill();
+            }
             continue;
         }
-        // in the All tab notes sit under their folders
-        let ind = match row {
-            Row::Note(n) if app.view == View::Notes => {
-                if n.context.is_empty() { 16.0 } else { 32.0 }
-            }
-            _ => 0.0,
-        };
-        let (rx, rw) = (rx + ind, rw - ind);
         let (icon, colour, title, line2, right): (&str, Rgb, String, String, String) = match row {
             Row::Folder(_) => unreachable!(),
             Row::Note(n) => {
@@ -1520,7 +1565,6 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
             }
         };
         let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
-        let ccy = ry + (ROW - 4.0) / 2.0;
         x::set(cr, colour.mix(p.mantle, if selected { 0.78 } else { 0.85 }));
         cr.arc(rx + 22.0, ccy, 15.0, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
@@ -1554,13 +1598,13 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let (l1, l2) = if app.searching {
         ("type to search", "⏎ done · Esc clear")
     } else if !active {
-        ("Tab back to the list", "")
+        ("Tab: the list", "")
     } else {
         match app.view {
-            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "x delete · c Claude · ^B hide the list" } else { "x delete · ^B hide the list" }),
-            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · x delete · c Claude · ^B hide" } else { "n new · x delete · ^B hide the list" }),
-            View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab editor · ^B hide the list"),
-            View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab editor · ^B hide the list"),
+            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "x delete · c Claude · Tab writing" } else { "x delete · Tab back to writing" }),
+            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · x delete · c Claude · Tab writing" } else { "n new · x delete · Tab writing" }),
+            View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab back to writing"),
+            View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab back to writing"),
         }
     };
     x::set(cr, p.surface0);
@@ -1857,10 +1901,10 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
         small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
     } else if app.open.is_some() && app.focus == Focus::Editor {
         let hint = match (app.notes.claude, app.shows_side()) {
-            (true, true) => "Tab list · Ctrl+B hide list · :sum Claude · :ask … · Ctrl+V picture · gx link",
-            (true, false) => "Ctrl+B show the list · :sum Claude · :ask … · Ctrl+V picture · gx link",
-            (false, true) => "Tab list · Ctrl+B hide list · Ctrl+V picture · :shots · gx link",
-            (false, false) => "Ctrl+B show the list · Ctrl+V picture · :shots · gx link",
+            (true, true) => "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx link",
+            (true, false) => "Tab shows the list · :sum Claude · :ask … · Ctrl+V picture · gx link",
+            (false, true) => "Tab list · Ctrl+V picture · :shots · gx link",
+            (false, false) => "Tab shows the list · Ctrl+V picture · :shots · gx link",
         };
         small.draw_clipped(cr, hint, x, cy, right_end - x, p.overlay0);
     }
@@ -1978,12 +2022,13 @@ fn seen(c: &mut dusk_core::i3::I3) -> Seen {
     }
 }
 
-/// (x, y, w, h) on a workspace's free area: in the middle, or down the right side.
+/// (x, y, w, h) on a workspace's free area: in the middle, or down the left or right side.
 fn place((wx, wy, ww, wh): (i32, i32, i32, i32), gap: i32, notes: &dusk_core::config::NotesConfig) -> (i32, i32, i32, i32) {
-    if notes.place == "right" {
+    if notes.place == "right" || notes.place == "left" {
         let w = (ww * notes.width.clamp(25, 70) as i32 / 100).max(520).min(ww - gap * 2);
         let h = (wh - gap * 2).max(300);
-        (wx + ww - gap - w, wy + gap, w, h)
+        let x = if notes.place == "left" { wx + gap } else { wx + ww - gap - w };
+        (x, wy + gap, w, h)
     } else {
         let (w, h) = (1180.min(ww - 80), 760.min(wh - 80));
         (wx + (ww - w) / 2, wy + (wh - h) / 2, w, h)
@@ -2029,7 +2074,7 @@ fn side_file() -> PathBuf {
 fn load_side(place: &str) -> bool {
     match std::fs::read_to_string(side_file()) {
         Ok(t) => t.trim() != "hidden",
-        Err(_) => place != "right",
+        Err(_) => place == "window",
     }
 }
 
@@ -2137,7 +2182,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
         }
         None => {
             if ctx::active().is_some() {
-                app.new_note();
+                app.today_note();
             }
         }
     }
@@ -2458,6 +2503,13 @@ mod tests {
             assert!(app.rows().iter().any(|r| matches!(r, Row::Note(n) if n.session == "Mathematics")));
             app.set_view(View::Class);
             assert_eq!(app.open.as_ref().unwrap().path, notebook::day_note(&phys));
+            // n: today's note is there, so another note in the day's folder
+            std::fs::write(notebook::day_note(&phys), "# Today\n").unwrap();
+            app.new_note();
+            let second = app.open.as_ref().unwrap().path.clone();
+            assert_eq!(second.parent(), Some(phys.as_path()));
+            assert_ne!(second, notebook::day_note(&phys));
+            app.open_path(&notebook::day_note(&phys), None);
             app.open_path(&day.join("Notes.md"), None);
             app.follow_session();
             assert_eq!(app.open.as_ref().unwrap().path, day.join("Notes.md"));
@@ -2466,6 +2518,24 @@ mod tests {
         app.follow_session();
         assert_eq!(app.view, View::Notes);
         assert_eq!(app.tabs(), vec![View::Notes, View::Tags, View::Dates]);
+        // Tab: in the editor, to the list; in the list, the list away and back to writing
+        app.notes.place = "window".into();
+        app.open_path(&day.join("Notes.md"), None);
+        app.side = true;
+        app.focus = Focus::Editor;
+        app.key(Key::Tab, false, &tx);
+        assert!(app.shows_side() && app.focus == Focus::List);
+        app.key(Key::Tab, false, &tx);
+        assert!(!app.shows_side() && app.focus == Focus::Editor);
+        app.key(Key::Tab, false, &tx);
+        assert!(app.shows_side() && app.focus == Focus::List);
+        // as a side panel, picking a note puts the list away
+        app.notes.place = "left".into();
+        app.side = true;
+        app.focus = Focus::List;
+        app.sel = app.rows().iter().position(|r| matches!(r, Row::Note(_))).unwrap();
+        app.key(Key::Enter, false, &tx);
+        assert!(!app.shows_side() && app.focus == Focus::Editor);
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
     }

@@ -1991,8 +1991,8 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     y += 8.0;
     section(ui, area, &mut y, "Notes and Claude (Super+Y)");
     let cy = row(ui, area, &mut y, "Show as", "Super+Y shows it, and hides it again");
-    ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("right", "Right side")]);
-    if app.cfg.notes.place == "right" {
+    ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("left", "Left side"), ("right", "Right side")]);
+    if app.cfg.notes.place != "window" {
         let cy = row(ui, area, &mut y, "Width", "Of the screen");
         let mut wv = app.cfg.notes.width.clamp(25, 70) as f64;
         if ui.stepper("noteswidth", right(area), cy, &mut wv, 25.0, 70.0, 5.0, &|v| format!("{v}%")) {

@@ -43,7 +43,7 @@ pub struct NotesConfig {
     pub claude_path: String,
     /// "" (Claude Code's own choice), "opus", "sonnet" or "haiku".
     pub model: String,
-    /// Where Super+Y shows it: "window" (in the middle) or "right" (a panel down the right side).
+    /// Where Super+Y shows it: "window" (in the middle), "left" or "right" (a panel down that side).
     pub place: String,
     /// The panel's width, % of the screen.
     pub width: u8,

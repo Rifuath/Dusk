@@ -320,18 +320,19 @@ From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathe
 ## Notes
 
 **Super+Y** opens Notes. While a session runs, it opens on today's note for that class
-(`~/Context/College/Mathematics/09_Dec_2026/Notes.md`), and `n` makes new notes there. The
+(`~/Context/College/Mathematics/09_Dec_2026/Notes.md`). `n` makes another note in that
+day's folder (as many as you like). As a side panel, the list goes away once you pick a note. The
 list has tabs (`h l`): the **class** (only while a session runs, with just its notes), **All**
-(every note in folders, context › session; Enter opens or closes a folder), Tags and Coming up. In
+(every note in a compact tree of folders, context › session; Enter opens or closes a folder), Tags and Coming up. In
 Normal, notes go to `~/Context/Notes`. They're plain Markdown files: they stay with the
 class's files, and any editor can open them.
 
 Super+Y again hides it, like the dropdown terminal, and the next press brings it back as you
 left it. If the session changed while it was hidden, it goes with it: the new class and
 today's note for it, or every note once the session ended. Settings › Panels & alerts › Notes chooses how it shows: a **window** in the middle, or a
-**panel down the right side** (with its width). **Background opacity** lets what's behind show
-through (the text stays solid; it needs the compositor). **Ctrl+B** hides the list for more
-room to write, and shows it again. Notes remembers this, and as a side panel it starts with
+**panel down the left or right side** (with its width). **Background opacity** lets what's behind show
+through (the text stays solid; it needs the compositor). **Tab** (or Ctrl+B) hides the list for
+more room to write, and shows it again. Notes remembers this, and as a side panel it starts with
 the list hidden.
 
 - **The list** (left): newest first. `j k` move, `h l` go through the tabs, Enter opens.
@@ -351,7 +352,8 @@ the list hidden.
   - **Ctrl+V** pastes a copied picture into the note (saved next to it), and `:shots` adds
     today's screenshots. `gx` opens the link or file under the cursor.
   - It saves by itself: when you leave insert mode, and after two quiet seconds of typing.
-    `:w` and Ctrl+S also save. `Tab` goes back to the list (and shows it if hidden).
+    `:w` and Ctrl+S also save. `Tab` shows the list and goes to it; `Tab` in the list hides it
+    again and goes back to writing.
 - **Claude** uses the Claude Code you already have (`claude`; your subscription, no key). It
   works in the class's folder: it reads the PDFs, pictures, screenshots, subtitle files
   (`.srt`, `.vtt`) and the links in your notes, then writes **Claude.md** next to them. That

@@ -159,8 +159,12 @@ pub fn day_note(day_dir: &Path) -> PathBuf {
 
 /// A new note in Normal: "Note 9 Dec 14-05.md".
 pub fn new_normal_note() -> PathBuf {
+    new_note_in(&normal_dir())
+}
+
+/// A new note's file in `dir`, named for now ("Note 9 Dec 14-05.md"), never one that's there.
+pub fn new_note_in(dir: &Path) -> PathBuf {
     let now = chrono::Local::now();
-    let dir = normal_dir();
     let base = format!("Note {}", now.format("%-d %b %H-%M"));
     let mut p = dir.join(format!("{base}.md"));
     let mut n = 2;
