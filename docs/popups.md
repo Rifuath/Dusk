@@ -1,0 +1,198 @@
+# Launcher and popups
+
+[← The Dusk manual](README.md)
+
+## Launcher extras, clipboard, emoji, windows
+
+- **The launcher uses vim keys.** It opens in **normal** mode:
+  - `j` / `k` move, `g` / `G` jump to the first or last app, and `Ctrl+d` / `Ctrl+u` move half a page.
+  - Enter (or `l` / `o`) opens the app.
+  - `n` opens it **on the NVIDIA card** (through `prime-run`; right-click works too). When the card
+    is turned off, the launcher says so instead.
+  - `/` starts a new search, and `i` goes back into the current one.
+  - `q` or Esc closes it. With a search still active, Esc clears the search instead.
+
+  In **search** mode, typing filters the list and highlights the letters that matched.
+  `Ctrl+n` / `Ctrl+p` (or the arrows) move, Enter opens, and `Ctrl+Enter` opens on the NVIDIA
+  card. If nothing matches, Enter runs what you typed as a command. Esc goes back to normal
+  mode and keeps the results. The mode line at the bottom shows which mode you're in.
+- **Calculator in the launcher:** type `12*7`, `(3+4)^2/7`, `sqrt(2)`, `15% of 80`, or a
+  conversion like `5 km to mi`, `100f in c`, `2 gib to mb`, `90 min to h`. The answer is the
+  first row; Enter copies it.
+- **Clipboard history** (`mod+Shift+v`): the last 50 things you copied, text and images, newest
+  first, as cards (with a thumbnail for images and how long ago you copied it), and the
+  highlighted one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G`
+  first and last; Enter or Space copies it back. `x`, `dd` or Delete forgets one. `/` searches
+  (every word must match; "image" finds pictures); Enter keeps the results, Esc clears. `q` or
+  Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
+  secret are never kept. Turn it off in Settings → Night & power.
+- **Notification history** (`mod+n`): every notification, including the ones Do-not-disturb
+  kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
+  one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
+  last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`
+  copies. `x`, `dd` or Delete dismisses one, `D` twice clears them all. `/` searches; Enter keeps
+  the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
+  apps can opt out of history by marking a notification transient. Turn it off in Settings →
+  Panels & alerts.
+- **Dropdown terminal** (`mod+grave`, the key above Tab): your terminal down the left side of
+  the screen, full height and a third wide (or the right side, or across the top, and its size:
+  Settings → Terminal). Press again to hide it; whatever runs in it keeps running, and it comes
+  back on whichever workspace you're on. Works with kitty, alacritty, wezterm, xterm, urxvt
+  and st.
+- **System monitor** (`mod+m`, or click CPU or memory on the bar): four cards with the last
+  minute as a graph: CPU, memory, GPU (the built-in card's busiest engine per app; the NVIDIA
+  card only while it's awake, never woken to ask) and network, each with the three apps using
+  most of it. `h j k l` move between apps, `x` twice asks one to quit (the desktop's own
+  programs can't be ended), `b` or Enter opens btop. It measures only while open.
+- **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
+  can go, each with its size: Rust build folders (test builds; release builds stay), old
+  package downloads, AUR build leftovers, thumbnails, old temporary files, crash reports, app
+  caches, system logs, unused packages and the Trash. What comes back by itself is ticked;
+  one button cleans the ticked ones (it asks first; the password ones share one prompt).
+  **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
+  share, `l` in, `h` out. **Big files** lists everything of 50 MB or more. Both delete with
+  `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,
+  `.local` and your keys can't be deleted from here. Looking takes about a quarter of a
+  second.
+- **Terminal** (Settings → Terminal): kitty's background opacity, and zsh with Dusk's prompt:
+  the folder and git (branch, ahead / behind, staged, changed, new files) as coloured text, no
+  filled blocks, no clock; the arrow turns red after a failed command. Two lines or one. Plus
+  **fzf** (Ctrl+R history, Ctrl+T files, Alt+C folders, and Ctrl+Shift+F in kitty to search
+  the scrollback and copy a line), grey suggestions from history, colours while typing, and
+  vim keys. A live preview shows the result; missing packages install from the page.
+- **Emoji** (`mod+period`): a grid of big emoji with category tabs, the ones you use most in
+  "Frequently used" at the top. `h j k l` move, `Tab` / `Shift+Tab` jump between categories,
+  `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and last; Enter or Space copies it. `/`
+  searches by name (every word must match); Enter keeps the results so you can move through
+  them, Esc clears. `q` or Esc closes. Skin-tone variants are left out to keep the grid tidy.
+- **Window switcher** (`mod+Tab`, and `Alt+Tab` when your mod key is Super): a strip of big app
+  icons in the middle of the screen (the monitor your pointer is on), each with its workspace,
+  and the chosen window's title underneath. The one you were just in is already chosen. Hold
+  Alt and press Tab to move along (Shift+Tab goes back), let go to switch. `h j k l` and the
+  arrows move too, Enter switches, Esc closes, and you can click a tile. A quick Alt+Tab tap
+  switches straight back without drawing anything. Icons come from the windows themselves, so
+  it opens instantly. Dusk Settings is listed like any window; the bar never is.
+
+## Tray
+
+Apps that keep running in the background (launchers, chat apps, Steam, Nextcloud, …) don't
+crowd the bar: it shows **one icon** (stacked layers) with how many there are, peach when one
+wants your attention, and nothing at all when none are running. Click it, or press `mod+t`,
+for a popup at the top right listing them with their icons:
+
+- `j k` move, `⏎` (or click) opens the app
+- `m` (or `l`, `→`, right-click) shows the app's own menu right there: Show, Settings,
+  Quit…, submenus and checkboxes included (`h` / Esc back)
+- `x` twice quits it (through its own Quit)
+- middle-click does its second action, `q` / Esc closes
+
+The bar is the tray host (StatusNotifierItem / AppIndicator, the kind KDE, GNOME and waybar
+use), so apps built with libappindicator, ksni, Electron or Qt all work; very old apps that
+only know the X11 "XEmbed" tray don't show. Move or remove the icon with the bar arranger
+("Tray") like any other module.
+
+## Updates
+
+A package icon with a number appears on the bar when updates are waiting (nothing when
+you're up to date). It turns peach when Arch has posted news since your last upgrade; that's
+where Arch says an update needs you to do something by hand, so read it first. Click it, or
+press `mod+u`:
+
+- the list: **Arch news** first, then **official** packages and **AUR** packages, each with
+  old → new version (`j k`, ⏎ opens the news post or the package's page)
+- **Update** (`u`) opens a terminal running `yay -Syu`, so you see and answer every question,
+  and says when a new kernel means you should restart; `r` checks again
+- **Never automatic.** The check uses `checkupdates` (pacman-contrib), which works on its own
+  copy of the package database, so it can't leave you with a partial upgrade. It runs a
+  minute and a half after login, every 3 hours, and right after anything is installed:
+  a few seconds of network, nothing in between.
+
+`dusk install` sets up **yay** (from the AUR's prebuilt `yay-bin`) for software that isn't in
+the official repos. AUR packages are made by other users, not checked by Arch: look at
+what yay shows you before saying yes, and Dusk never installs from the AUR by itself.
+
+## Packages
+
+`mod+i` opens **Packages**: search, install and uninstall, from the official repos and the
+AUR, without a terminal. Installs run in the background (`dusk-pkg`): closing the popup, or
+an Esc too many, doesn't stop them.
+
+- **Search** as you type: official packages first, then the AUR with what tells you whether
+  to trust it: votes, popularity, and **out of date** / **orphan** in peach. `⏎` shows the
+  details: size, dependencies, website, and for the AUR the maintainer and the **PKGBUILD**
+  (the script that builds it on your computer: read it), then `⏎` again installs.
+- **Installed** lists what you installed yourself (not the hundreds of dependencies); `x`
+  shows what uninstalling takes along (the dependencies only it needed), `x` again does it.
+  What Dusk itself needs (i3, kitty, NetworkManager, …) can't be uninstalled here.
+- **Activity** follows the job: the steps (package lists, download with its speed, build,
+  install, finish) with a progress bar, what's waiting, and earlier jobs (`⏎` opens a log).
+  `x` twice stops a job while it's still downloading or building (nothing has changed yet);
+  once pacman is installing it finishes, so nothing is left half-done.
+- **The bar** shows the running job ("obs-studio · downloading 42%"), peach when it needs
+  you; a notification says when it's done (or why not, with **Show log**).
+- **Questions** pacman or yay ask on the way (which provider, import a key, a conflict) come
+  up as a Dusk popup wherever you are; nothing is answered for you except the "go ahead?" you
+  already said yes to.
+- **Your password** comes from the admin prompt (pkexec). A rule `dusk install` adds keeps it
+  for the job that asked for a few minutes, so an AUR install asks once.
+- Installs are `-Syu` with the package: on Arch, installing onto an out-of-date system is
+  how things break, so waiting updates come along (the popup says so first).
+- Logging out or shutting down ends a running job: the power menu warns first.
+
+## Passwords
+
+Your **Bitwarden** vault, the Dusk way. Bitwarden does the hard parts: the encryption, the
+syncing with your phone, and filling in passwords in the browser (its own extension, e.g.
+[Bitwarden for Firefox](https://addons.mozilla.org/firefox/addon/bitwarden-password-manager/)).
+Dusk adds a quick way in, through [rbw](https://github.com/doy/rbw), a small Bitwarden
+client that keeps the unlocked vault in memory:
+
+- **`mod+Shift+p`** or the **Passwords** tile in quick settings opens it. When it's locked,
+  the Dusk prompt asks for your master password (and a two-step code if you use one); the
+  first time, it asks for your Bitwarden email (and server, if you host your own) and logs in.
+- `/` search, `j k` move, **⏎ copies the password**, `u` the username, `t` the two-step code,
+  **`a` types username ⇥ password** into the window you came from (`A`: just the password),
+  `o` the details (`v` shows the password, `w` opens the website), `r` syncs, `L` locks.
+- **Copies are careful:** marked as a password so clipboard history (and other clipboard
+  managers) skip them, and cleared from the clipboard after 30 seconds.
+- **Locks itself** when the screen locks (and before suspend), and after 15 minutes unused.
+- The master password prompt is `dusk-pinentry`, so anything else that asks through pinentry
+  (gpg, for example: `pinentry-program /usr/local/bin/dusk-pinentry`) gets the same prompt.
+
+## Admin password prompt
+
+Some apps ask for admin rights through polkit instead of `sudo` (`pkexec`, installers,
+GParted, mounting internal disks, …). Without a polkit agent those requests just fail
+("no polkit authentication agent", pkexec's error 127). `dusk-auth` is that agent: it starts
+with i3 and, when an app asks, shows a popup over everything with what's asking, the command it
+wants to run, and a password field (⏎ Allow, Esc Cancel). The keyboard is grabbed while it's
+open. polkit checks the password itself; Dusk never stores it. Wrong passwords say so and let
+you try again (after 3 in a row, Arch locks the account for 10 minutes).
+
+## LocalSend (share with phones)
+
+Dusk speaks the [LocalSend](https://localsend.org) protocol itself, so any phone or computer
+running the LocalSend app on the same network can swap files with it. No account and no
+internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made on first use).
+
+- **Receiving** is off until you turn it on: the **LocalSend** tile in quick settings, Settings →
+  Panels & alerts, or `dusk-send on`. While it's on, other devices see this one by its name
+  (your hostname, or the one you set in Settings).
+- **Every offer asks first**: a notification says who wants to send what ("Pixel 8 wants to
+  send 3 photos · IMG_2041.jpg, … · 12.4 MB") with **Accept** and **Decline**; no answer in a
+  minute declines it. While it arrives the notification shows the progress, and at the end
+  **Open** shows the file or its folder. Text messages show in a notification with **Copy**.
+- **Sorted into Downloads**: files go to `~/Downloads/Pictures`, `Videos`, `Music`,
+  `Documents`, `Archives`, `Apps` (apk, AppImage…) or `Other`, by their type. A name that's
+  taken gets " (1)". Change the folder in Settings.
+- **Sending**: the › on the LocalSend tile (or `dusk-pick send`) opens a popup with the devices
+  nearby. Send **files** (`f`: a small file chooser, `j k` move, `l` open, Space picks, Tab
+  done), the text on your **clipboard** (`c`), or **type a message** (`i`, then ⏎ sends it to
+  the selected device, Esc stops typing). Pick a device with `j k` / `g G` and ⏎ (or click
+  it). In Thunar, right-click files → **Send with LocalSend**. The other side accepts, and a
+  notification follows the transfer.
+- **Favourites**: `s` (or the ☆ on a row) stars a device. Favourites stay at the top and show
+  even before they're seen on the network (dimmed, "not seen yet"); kept in
+  `~/.config/dusk/localsend-favourites.json`.
+- `dusk install` opens port 53317 (TCP and UDP) when ufw or firewalld is installed. Nothing
+  listens there while receiving is off.

@@ -1,0 +1,88 @@
+# Config
+
+[← The Dusk manual](README.md)
+
+## Config
+
+Everything in Dusk Settings is stored in `~/.config/dusk/config.toml`. Every key is optional.
+You can edit it by hand too:
+
+```toml
+theme = "manhattan"  # or "mocha"
+darken = 0.0
+accent = "pink"            # a colour name, or "#rrggbb"
+accent_from_wallpaper = false
+font = "JetBrainsMono Nerd Font 9"
+terminal = "kitty"
+
+[i3]
+modkey = "auto"      # auto | super | alt
+gaps = 6
+border = 2
+compositor = true    # picom for vsync, xrender backend, no shadows/blur
+rounded = false      # round tiled windows' corners (a lone window stays square; uses glx)
+radius = 8
+
+[panels]
+weather_location = ""   # "" = from your IP
+units = "c"
+notifications = true
+notify_timeout = 6
+media_card = true
+osd = true              # volume / brightness popup
+volume_sound = true     # a click for each volume / brightness step
+click_sound = ""        # your own click (wav, ogg, flac); empty = the built-in gear click
+clipboard = true        # clipboard history (dusk-clip)
+notify_history = true   # notification history (mod+n)
+
+[gtk]
+icon_theme = "Papirus-Dark"
+cursor_theme = "Bibata-Modern-Classic"
+gtk_theme = "Adwaita-dark"
+
+[lock]
+style = "dusk"       # dusk | i3lock
+idle_minutes = 10
+show_wallpaper = true
+show_media = true     # now playing card on the lock screen
+
+[night]
+schedule = false     # night light by itself between from and until
+from = "20:00"
+to = "07:00"
+temperature = 4000   # kelvin; lower is warmer
+
+[power]
+battery_alerts = true
+saver_auto = true    # power saver by itself below saver_at % on battery
+saver_at = 20
+dim_before_lock = true
+
+[touchpad]
+tap_to_click = true
+tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)
+disable_while_typing = true
+natural_scroll = false
+speed = 0.0                 # -1.0 … 1.0
+
+[mouse]
+natural_scroll = false
+speed = 0.0
+
+[bar]
+height = 22
+position = "top"
+all_monitors = true  # a bar on every monitor
+left = ["logo", "context", "caffeine", "media"]   # "launchers" for app buttons
+center = ["workspaces", "mode", "cpu", "mem", "disk"]
+right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]
+launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]
+
+[wallpaper]
+path = "~/Pictures/night.gif"
+max_fps = 15
+pause_on_battery = true
+pause_when_covered = true
+```
+
+After a hand edit, run `dusk configs` and then press `mod+Shift+r`.
