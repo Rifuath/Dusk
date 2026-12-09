@@ -224,7 +224,7 @@ impl<'a> Ctx<'a> {
         let tmp = std::env::temp_dir().join(format!("dusk-grub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let screen = dusk_core::x::Xc::connect().map(|x| x.primary_monitor()).map(|m| (m.w as u32, m.h as u32)).unwrap_or((1920, 1080));
-        info("drawing the theme (background, panel, icons, fonts)");
+        info("drawing the theme (logo, icons; GRUB's own Unifont)");
         if !self.o.dry_run {
             crate::grub::build(&self.cfg, &tmp, screen)?;
         }
