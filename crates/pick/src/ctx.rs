@@ -353,7 +353,7 @@ fn ctx_form(old: Option<&str>, back: View) -> Form {
             Field { label: "Icon", hint: "In the bar while a session runs · h l to choose", kind: FKind::Icon(icon) },
             t("Name screenshots", "Asks for a name after each one (new sessions)", s.shot_label),
             t("PDF at the end", "The day's screenshots in one PDF (new sessions)", s.pdf),
-            t("Sort downloads", "New downloads move to the day's folder: Images, Documents…", s.downloads),
+            t("Move downloads", "New downloads and saved pictures move to the day's folder", s.downloads),
             t("Screenshots here", "Screenshots go to the day's Screenshots folder", s.screenshots),
             t("Reminders", "5 minutes before a class, and “End it?” after", s.reminders),
         ],
@@ -372,7 +372,6 @@ fn session_form(ctx: &str, old: Option<&str>, back: View) -> Form {
             text("Schedule", "Like “Mon Wed 9:00-10:30; Fri 14-15” · empty: none", &s.schedule, "Wed 9:00-10:30"),
             Field { label: "Name screenshots", hint: "Asks for a name after each one", kind: FKind::Tri { value: s.shot_label, inherited: cs.shot_label } },
             Field { label: "PDF at the end", hint: "The day's screenshots in one PDF", kind: FKind::Tri { value: s.pdf, inherited: cs.pdf } },
-            text("Workspace", "Where it goes when it starts (empty: its name)", &s.workspace, "its name"),
         ],
         back: Box::new(back),
     }
@@ -419,7 +418,7 @@ fn save(f: &Form) -> Result<View, String> {
             })
         }
         Some(ctx) => {
-            let s = SessSettings { schedule: field_text(f, 1), shot_label: field_tri(f, 2), pdf: field_tri(f, 3), workspace: field_text(f, 4) };
+            let s = SessSettings { schedule: field_text(f, 1), shot_label: field_tri(f, 2), pdf: field_tri(f, 3) };
             c::save_session(ctx, f.old.as_deref(), &name, &s)?;
             Ok((*f.back).clone())
         }

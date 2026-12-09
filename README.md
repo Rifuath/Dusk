@@ -22,7 +22,7 @@ apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colour
 |---|---|
 | `dusk` | **Dusk Settings** window (run `dusk` or press `mod+comma`), plus the command-line installer |
 | `dusk-bar` | Top bar: logo, launcher icons, keep-awake button, media controls, workspaces, CPU/RAM/disk, USB drives, **updates** (how many, and Arch news), **tray** (one icon for the apps running in the background; `mod+t` lists them with their menus), volume, brightness, battery, Bluetooth, Wi-Fi, clock, power. Two styles: **calm** (one icon colour, a status pill) or **colourful** (two-tone pills) |
-| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them), **contexts** (sessions for classes and work: new downloads and screenshots sorted into the day's folder, a PDF at the end) |
+| `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **updates**, **packages** (search, install, uninstall), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them), **contexts** (sessions for classes and work: new downloads and screenshots moved into the day's folder, a PDF at the end) |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
@@ -266,18 +266,19 @@ the left of the bar) opens the menu.
   ```
   ~/Context/College/                 .context (its settings)
   ~/Context/College/Mathematics/     .session
-  ~/Context/College/Mathematics/9 Dec 2026/
-      Images/  Documents/  Videos/  …  Screenshots/  9 Dec 2026 - Mathematics.pdf
+  ~/Context/College/Mathematics/09_Dec_2026/
+      lecture.pdf  diagram.png  …  Screenshots/  09_Dec_2026 - Mathematics.pdf
   ```
 - **Starting a session** makes today's folder (the same one again if you start it twice in a
-  day) and goes to the session's workspace. The bar shows it (“College › Mathematics · 42 min”).
+  day); your workspaces stay as they are. The bar shows it (“College › Mathematics · 42 min”).
 - **Downloads:** `~/Downloads` stays as it is. While a session runs, each download moves into
-  today's folder the moment it finishes, sorted by kind: `Images/`, `Documents/`, `Videos/`,
-  `Audio/`, `Archives/`, `Apps/`, `Other/` (a browser's unfinished `.part` / `.crdownload`
-  is left alone until it's done). What was there before the session stays. Nothing moves back
+  today's folder the moment it finishes (and so does a picture saved into `~/Pictures`, like a
+  browser's “Save image as”), straight into the day's folder (a browser's unfinished
+  `.part` / `.crdownload` is left alone until it's done). Only files made during the session move: what was there
+  before stays, even if you change it now. Nothing moves back
   at the end. The bar does the moving, so it needs to be running.
 - **Screenshots** (the usual keys) go to the day's `Screenshots/`, named
-  “Mathematics - 9 Dec 2026 - 10-42-15.png”, still copied to the clipboard; other tools'
+  “Mathematics - 09_Dec_2026 - 10-42-15.png”, still copied to the clipboard; other tools'
   screenshots in `~/Pictures/Screenshots` move there too. Turn on *Name screenshots* and
   you're asked for a name after each one (Esc keeps the time).
 - **Ending it** (the menu, Normal, or the reminder at its end time) makes one PDF of the day's
@@ -289,8 +290,8 @@ the left of the bar) opens the menu.
   start it (one click); at its end, “End Mathematics?”. *This week* lists them all; inside a
   context the class that's on now is listed first.
 - **Settings** (`e` on a context or session, or right-click): the name (renames the folder),
-  the icon in the bar, the schedule, screenshot names, the PDF, sorting downloads, screenshots
-  into the session, reminders, the workspace. A session leaves a setting on “Context's” to
+  the icon in the bar, the schedule, screenshot names, the PDF, moving downloads, screenshots
+  into the session, reminders. A session leaves a setting on “Context's” to
   follow its context.
 - **Removing** (`x`): *Move to the archive* (to `~/Context/.archive`, nothing lost) or
   *Delete for good* (press twice). The running session can't be removed; end it first.

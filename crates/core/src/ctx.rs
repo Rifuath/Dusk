@@ -3,13 +3,14 @@
 //! A **context** is a folder in ~/Context (College, Work); a **session** is a folder inside
 //! it (Mathematics), started again every class. With no session running you're in
 //! **Normal**: your usual folders, nothing moved. Starting a session makes today's folder
-//! (`9 Dec 2026/`) and goes to the session's workspace; ending it makes a PDF of the day's
-//! screenshots. The folders are the list; each keeps its settings in a hidden file
+//! (`09_Dec_2026/`); ending it makes a PDF of the day's screenshots. Workspaces are left as
+//! they are. The folders are the list; each keeps its settings in a hidden file
 //! (`.context`, `.session`).
 //!
-//! Files: ~/Downloads stays as it is. While a session runs, whatever finishes downloading
-//! there (and screenshots other tools put in ~/Pictures/Screenshots) moves into today's
-//! folder, sorted by kind: `Images/`, `Documents/`, `Videos/`… (`watch`, run by the bar).
+//! Files: ~/Downloads stays as it is. While a session runs, whatever new lands there or in
+//! ~/Pictures (a browser's “Save image as”) moves into today's folder; screenshots other tools
+//! put in ~/Pictures/Screenshots go to its `Screenshots/` (`watch`, run by the bar). Only
+//! files made during the session move.
 //! Dusk's own screenshots go straight to `Screenshots/`. Nothing moves back at the end. A
 //! session left running (a crash, a reboot) is ended at login.
 
@@ -79,8 +80,6 @@ pub struct SessSettings {
     /// Unset = the context's.
     pub shot_label: Option<bool>,
     pub pdf: Option<bool>,
-    /// The i3 workspace; empty = the session's name.
-    pub workspace: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,10 +106,6 @@ impl Session {
     }
     pub fn pdf(&self, c: &Context) -> bool {
         self.s.pdf.unwrap_or(c.s.pdf)
-    }
-    pub fn workspace(&self) -> String {
-        let w = self.s.workspace.trim();
-        if w.is_empty() { self.name.clone() } else { w.to_string() }
     }
     /// The days it was started, newest first.
     pub fn days(&self) -> Vec<NaiveDate> {
@@ -372,13 +367,14 @@ pub fn now() -> NaiveDateTime {
 
 // ------------------------------------------------------------------ days
 
-/// "9 Dec 2026"
+/// "09_Dec_2026"
 pub fn day_name(d: NaiveDate) -> String {
-    format!("{} {}", d.day(), d.format("%b %Y"))
+    d.format("%d_%b_%Y").to_string()
 }
 
+/// A day folder's date ("09_Dec_2026"; "9 Dec 2026" from before).
 pub fn parse_day(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%d %b %Y").ok()
+    NaiveDate::parse_from_str(s, "%d_%b_%Y").or_else(|_| NaiveDate::parse_from_str(s, "%d %b %Y")).ok()
 }
 
 /// "today", "yesterday", "Mon 8 Dec", "8 Dec 2025"
@@ -441,7 +437,7 @@ pub fn shot_target() -> Option<(PathBuf, String, bool)> {
     Some((a.day.join("Screenshots"), a.session.clone(), a.shot_label))
 }
 
-/// "Mathematics - 9 Dec 2026 - 10-42-15"
+/// "Mathematics - 09_Dec_2026 - 10-42-15"
 pub fn shot_name(session: &str) -> String {
     let n = Local::now();
     format!("{session} - {} - {}", day_name(n.date_naive()), n.format("%H-%M-%S"))
@@ -470,20 +466,6 @@ pub fn downloads_dir() -> PathBuf {
 /// Where other screenshot tools save (~/Pictures/Screenshots).
 pub fn screenshots_dir() -> PathBuf {
     xdg_dir("XDG_PICTURES_DIR", "Pictures").join("Screenshots")
-}
-
-/// The folder in a day a file goes to: Images, Videos, Audio, Documents, Archives, Apps, Other.
-pub fn kind_folder(name: &str) -> &'static str {
-    use crate::filekind::Kind;
-    match crate::filekind::of(name) {
-        Some(Kind::Picture) => "Images",
-        Some(Kind::Video) => "Videos",
-        Some(Kind::Music) => "Audio",
-        Some(Kind::Document) => "Documents",
-        Some(Kind::Archive) => "Archives",
-        Some(Kind::App) => "Apps",
-        None => "Other",
-    }
 }
 
 /// Still being written: a browser's part file, a hidden file.
@@ -516,24 +498,42 @@ fn move_into(file: &Path, dir: &Path) -> Result<PathBuf, String> {
     Ok(to)
 }
 
-/// Where a finished file found in `from` (Downloads or Screenshots) goes now, if anywhere.
-fn destination(a: &Active, from: &Path, name: &str, downloads: &Path, shots: &Path) -> Option<PathBuf> {
+/// The folders watched during a session, and what they're for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Src {
+    /// Downloads, Pictures: into the day's folder (the context's “Move downloads”).
+    Sorted,
+    /// Other tools' screenshots: into Screenshots (“Screenshots here”).
+    Shots,
+}
+
+fn sources() -> Vec<(PathBuf, Src)> {
+    vec![(downloads_dir(), Src::Sorted), (xdg_dir("XDG_PICTURES_DIR", "Pictures"), Src::Sorted), (screenshots_dir(), Src::Shots)]
+}
+
+/// Where a finished file found in `from` goes now, if anywhere.
+fn destination(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Option<PathBuf> {
     if unfinished(name) {
         return None;
     }
-    if from == shots && a.screenshots {
-        Some(a.day.join("Screenshots"))
-    } else if from == downloads && a.downloads {
-        Some(a.day.join(kind_folder(name)))
-    } else {
-        None
+    match srcs.iter().find(|(d, _)| d == from)?.1 {
+        Src::Shots if a.screenshots => Some(a.day.join("Screenshots")),
+        Src::Sorted if a.downloads => Some(a.day.clone()),
+        _ => None,
     }
 }
 
+/// When a file was made (its birth time; the last change where the disk doesn't keep that).
+fn made(m: &fs::Metadata) -> Option<i64> {
+    let t = m.created().or_else(|_| m.modified()).ok()?;
+    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
 /// Move a finished file of `from` into the running session, if it should go. A file with a
-/// part file next to it (Firefox makes the final name first) is still downloading.
-fn sort_file(a: &Active, from: &Path, name: &str, downloads: &Path, shots: &Path) -> Option<PathBuf> {
-    let dir = destination(a, from, name, downloads, shots)?;
+/// part file next to it (Firefox makes the final name first) is still downloading; a file
+/// made before the session (one you edit now) stays.
+fn sort_file(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Option<PathBuf> {
+    let dir = destination(a, from, name, srcs)?;
     let file = from.join(name);
     let meta = fs::symlink_metadata(&file).ok()?;
     if !meta.is_file() {
@@ -542,31 +542,29 @@ fn sort_file(a: &Active, from: &Path, name: &str, downloads: &Path, shots: &Path
     if [".part", ".crdownload"].iter().any(|e| from.join(format!("{name}{e}")).exists()) {
         return None;
     }
-    // only what came during the session
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-    if modified < a.started {
+    if made(&meta)? < a.started {
         return None;
     }
     move_into(&file, &dir).ok()
 }
 
-/// Everything new in Downloads (and other tools' Screenshots) that hasn't moved yet: at the end
-/// of a session, in case the bar wasn't running to move it as it came.
+/// Everything new in the watched folders that hasn't moved yet: at the end of a session, in
+/// case the bar wasn't running to move it as it came.
 fn sweep(a: &Active) {
-    let (dl, sh) = (downloads_dir(), screenshots_dir());
-    for dir in [&dl, &sh] {
+    let srcs = sources();
+    for (dir, _) in &srcs {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            sort_file(a, dir, &file_name(&e.path()), &dl, &sh);
+            sort_file(a, dir, &file_name(&e.path()), &srcs);
         }
     }
 }
 
-/// Watch Downloads and Screenshots and move what arrives into the running session, as it
-/// arrives. Blocks for ever (the bar runs it on a thread); asleep until a file appears.
+/// Watch Downloads, Pictures and Screenshots and move what arrives into the running session,
+/// as it arrives. Blocks for ever (the bar runs it on a thread); asleep until a file appears.
 pub fn watch() {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
-    let (dl, sh) = (downloads_dir(), screenshots_dir());
+    let srcs = sources();
     // SAFETY: plain inotify calls on our own fd; the buffer outlives every read.
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
     if fd < 0 {
@@ -584,20 +582,22 @@ pub fn watch() {
             wds.insert(wd, d.to_path_buf());
         }
     };
-    add(&mut wds, &dl);
-    add(&mut wds, &sh);
+    for (d, _) in &srcs {
+        add(&mut wds, d);
+    }
     // files seen, moved a moment later (a browser renames its part file into place; give it time)
     let mut pending: HashMap<(PathBuf, String), Instant> = HashMap::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         // a folder made later (Screenshots, the first time) is watched from the next look
-        if wds.len() < 2 {
-            add(&mut wds, &dl);
-            add(&mut wds, &sh);
+        if wds.len() < srcs.len() {
+            for (d, _) in &srcs {
+                add(&mut wds, d);
+            }
         }
         let wait = match pending.values().min() {
             Some(t) => t.saturating_duration_since(Instant::now()).as_millis() as i32,
-            None if wds.len() < 2 => 60_000,
+            None if wds.len() < srcs.len() => 60_000,
             None => -1,
         };
         let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -636,7 +636,7 @@ pub fn watch() {
                 pending.insert((dir, name), now + Duration::from_secs(2));
                 continue;
             }
-            sort_file(a, &dir, &name, &dl, &sh);
+            sort_file(a, &dir, &name, &srcs);
         }
     }
 }
@@ -668,9 +668,6 @@ pub fn start(ctx: &str, name: &str) -> Result<Vec<String>, String> {
         let _ = fs::create_dir_all(dir);
     }
     write_toml(&state_file(), &a)?;
-    if let Ok(mut i3) = crate::i3::I3::connect() {
-        let _ = i3.command(&format!("workspace \"{}\"", s.workspace().replace('\\', "\\\\").replace('"', "\\\"")));
-    }
     crate::sys::poke_bar();
     Ok(vec![])
 }
@@ -694,8 +691,7 @@ pub fn counts(a: &Active) -> (usize, usize) {
     let since = |p: &Path| fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() as i64 >= a.started);
     let files = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && !file_name(p).starts_with('.') && since(p)).count();
     let shots = files(&a.day.join("Screenshots"));
-    let downloads = subdirs(&a.day).iter().filter(|d| file_name(d) != "Screenshots").map(|d| files(d)).sum();
-    (downloads, shots)
+    (files(&a.day), shots)
 }
 
 /// Pictures in `dir`, oldest first.
@@ -817,9 +813,10 @@ mod tests {
     #[test]
     fn day_folders_round_trip() {
         let d = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
-        assert_eq!(day_name(d), "9 Dec 2026");
+        assert_eq!(day_name(d), "09_Dec_2026");
+        assert_eq!(parse_day("09_Dec_2026"), Some(d));
         assert_eq!(parse_day("9 Dec 2026"), Some(d));
-        assert_eq!(parse_day("16 Dec 2026"), NaiveDate::from_ymd_opt(2026, 12, 16));
+        assert_eq!(parse_day("16_Dec_2026"), NaiveDate::from_ymd_opt(2026, 12, 16));
         assert_eq!(parse_day("Download"), None);
     }
 
@@ -828,15 +825,19 @@ mod tests {
         let t = std::env::temp_dir().join(format!("dusk-ctx-dl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);
         let (dl, sh) = (t.join("Downloads"), t.join("Pictures/Screenshots"));
-        let day = t.join("Context/College/Maths/9 Dec 2026");
+        let pics = t.join("Pictures");
+        let srcs = vec![(dl.clone(), Src::Sorted), (pics.clone(), Src::Sorted), (sh.clone(), Src::Shots)];
+        let day = t.join("Context/College/Maths/09_Dec_2026");
         fs::create_dir_all(&dl).unwrap();
         fs::create_dir_all(&sh).unwrap();
         fs::write(dl.join("old.pdf"), "x").unwrap();
         let a = Active { day: day.clone(), started: Local::now().timestamp() + 0, downloads: true, screenshots: true, ..Default::default() };
-        // older than the session: stays
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        fs::File::options().write(true).open(dl.join("old.pdf")).unwrap().set_modified(old).unwrap();
-        assert_eq!(sort_file(&a, &dl, "old.pdf", &dl, &sh), None);
+        // made before the session (even if changed since): stays
+        let b = Active { started: a.started + 2, ..a.clone() };
+        assert_eq!(sort_file(&b, &dl, "old.pdf", &srcs), None);
+        // a browser's “Save image as” into ~/Pictures
+        fs::write(pics.join("cat.webp"), "c").unwrap();
+        assert_eq!(sort_file(&a, &pics, "cat.webp", &srcs), Some(day.join("cat.webp")));
         fs::write(dl.join("notes.pdf"), "y").unwrap();
         fs::write(dl.join("photo.JPG"), "z").unwrap();
         fs::write(dl.join("weird.thing"), "w").unwrap();
@@ -844,21 +845,21 @@ mod tests {
         // Firefox: the final name exists while its part file is still being written
         fs::write(dl.join("big.zip"), "").unwrap();
         fs::write(dl.join("big.zip.part"), "...").unwrap();
-        assert_eq!(sort_file(&a, &dl, "notes.pdf", &dl, &sh), Some(day.join("Documents/notes.pdf")));
-        assert_eq!(sort_file(&a, &dl, "photo.JPG", &dl, &sh), Some(day.join("Images/photo.JPG")));
-        assert_eq!(sort_file(&a, &dl, "weird.thing", &dl, &sh), Some(day.join("Other/weird.thing")));
-        assert_eq!(sort_file(&a, &sh, "Screenshot 1.png", &dl, &sh), Some(day.join("Screenshots/Screenshot 1.png")));
-        assert_eq!(sort_file(&a, &dl, "big.zip", &dl, &sh), None);
-        assert_eq!(sort_file(&a, &dl, "big.zip.part", &dl, &sh), None);
+        assert_eq!(sort_file(&a, &dl, "notes.pdf", &srcs), Some(day.join("notes.pdf")));
+        assert_eq!(sort_file(&a, &dl, "photo.JPG", &srcs), Some(day.join("photo.JPG")));
+        assert_eq!(sort_file(&a, &dl, "weird.thing", &srcs), Some(day.join("weird.thing")));
+        assert_eq!(sort_file(&a, &sh, "Screenshot 1.png", &srcs), Some(day.join("Screenshots/Screenshot 1.png")));
+        assert_eq!(sort_file(&a, &dl, "big.zip", &srcs), None);
+        assert_eq!(sort_file(&a, &dl, "big.zip.part", &srcs), None);
         // a name already taken in the day folder
         fs::write(dl.join("notes.pdf"), "again").unwrap();
-        assert_eq!(sort_file(&a, &dl, "notes.pdf", &dl, &sh), Some(day.join("Documents/notes (2).pdf")));
+        assert_eq!(sort_file(&a, &dl, "notes.pdf", &srcs), Some(day.join("notes (2).pdf")));
         assert!(dl.join("old.pdf").exists() && !dl.join("notes.pdf").exists());
-        assert_eq!(counts(&a), (4, 1));
+        assert_eq!(counts(&a), (5, 1));
         // downloads off: they stay
         let off = Active { downloads: false, ..a.clone() };
         fs::write(dl.join("keep.pdf"), "k").unwrap();
-        assert_eq!(sort_file(&off, &dl, "keep.pdf", &dl, &sh), None);
+        assert_eq!(sort_file(&off, &dl, "keep.pdf", &srcs), None);
         let _ = fs::remove_dir_all(&t);
     }
 
@@ -877,7 +878,7 @@ mod tests {
         let dl = t.join("Downloads");
         fs::create_dir_all(&dl).unwrap();
         fs::create_dir_all(t.join("Pictures/Screenshots")).unwrap();
-        let day = t.join("Context/College/Maths/9 Dec 2026");
+        let day = t.join("Context/College/Maths/09_Dec_2026");
         let a = Active { context: "College".into(), session: "Maths".into(), day: day.clone(), started: Local::now().timestamp() - 1, downloads: true, screenshots: true, ..Default::default() };
         fs::create_dir_all(state_file().parent().unwrap()).unwrap();
         write_toml(&state_file(), &a).unwrap();
@@ -895,8 +896,8 @@ mod tests {
         fs::rename(dl.join("pic.png.crdownload"), dl.join("pic.png")).unwrap();
         fs::write(t.join("Pictures/Screenshots/other tool.png"), "s").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(4500));
-        assert_eq!(fs::read_to_string(day.join("Documents/slides.pdf")).unwrap(), "the whole lecture");
-        assert!(day.join("Images/pic.png").exists());
+        assert_eq!(fs::read_to_string(day.join("slides.pdf")).unwrap(), "the whole lecture");
+        assert!(day.join("pic.png").exists());
         assert!(day.join("Screenshots/other tool.png").exists());
         assert!(fs::read_dir(&dl).unwrap().next().is_none(), "Downloads should be empty now");
         // ended: nothing moves
