@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.49.0 | The boot menu in Catppuccin Mocha with icons (GRUB only; `dusk grub`) |
 | 0.48.0 | Launcher: star apps into a Starred tab, hide the ones you never use (a Hidden tab brings them back); search still finds every app |
 | 0.47.1 | A toast at the bottom middle says which keyboard language you switched to |
 | 0.47.0 | A file and folder picker of its own for apps that call zenity (Choose a folder, Open, Save as), with nothing extra to install |
