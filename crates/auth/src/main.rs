@@ -8,6 +8,7 @@
 //!
 //!   dusk-auth      (started with i3; one per session, a new one replaces the old)
 
+mod backdrop;
 mod helper;
 mod prompt;
 

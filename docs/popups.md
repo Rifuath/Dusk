@@ -164,8 +164,10 @@ client that keeps the unlocked vault in memory:
 Some apps ask for admin rights through polkit instead of `sudo` (`pkexec`, installers,
 GParted, mounting internal disks, …). Without a polkit agent those requests just fail
 ("no polkit authentication agent", pkexec's error 127). `dusk-auth` is that agent: it starts
-with i3 and, when an app asks, shows a popup over everything with what's asking, the command it
-wants to run, and a password field (⏎ Allow, Esc Cancel). The keyboard is grabbed while it's
+with i3 and, when an app asks, shows a popup in the middle of the screen with what's asking,
+the command it wants to run, and a password field (⏎ Allow, Esc Cancel). Everything else goes
+dark behind it, other popups too (the Updates or Packages popup that asked, say), except the
+bar, so it's plain what wants your password. The same goes for the vault's unlock prompt. The keyboard is grabbed while it's
 open. polkit checks the password itself; Dusk never stores it. Wrong passwords say so and let
 you try again (after 3 in a row, Arch locks the account for 10 minutes).
 

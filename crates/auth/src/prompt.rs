@@ -1,5 +1,6 @@
 //! The password popup: what's asking and for what, the command it wants to run, your password,
-//! Cancel and Allow. It grabs the keyboard while open, so nothing else sees what you type.
+//! Cancel and Allow. It grabs the keyboard while open, so nothing else sees what you type. It
+//! opens in the middle of the screen, with everything but the bar dimmed behind it.
 //!
 //!   ⏎ allow · Esc cancel · Ctrl+U clear
 
@@ -107,9 +108,12 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     let _open = dusk_core::sys::prompt_open();
     let xc = Arc::new(Xc::connect()?);
     let mon = xc.primary_monitor();
+    // everything else goes dark (other popups too), the bar stays; then the popup on top
+    let dim = crate::backdrop::open(&xc, &cfg).unwrap_or_default();
+    // in the middle of the screen
     let rect = Rect {
         x: mon.x + ((mon.w as f64 - W) / 2.0) as i16,
-        y: mon.y + ((mon.h as f64 - H) / 2.5) as i16,
+        y: mon.y + ((mon.h as f64 - H) / 2.0) as i16,
         w: W as u16,
         h: H as u16,
     };
@@ -318,7 +322,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
         draw(&pass, &status, caps, hover)?;
     }
     let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    crate::backdrop::close(&xc, &dim);
     if ok {
         return Ok(Some(pass));
     }

@@ -37,7 +37,7 @@ x11rb::atom_manager! {
 
 pub type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: i16,
     pub y: i16,

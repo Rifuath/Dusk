@@ -3,6 +3,8 @@
 //! the Assuan protocol on stdin/stdout and shows the same popup as the admin prompt.
 //!
 //!   rbw config set pinentry dusk-pinentry
+#[path = "backdrop.rs"]
+mod backdrop;
 
 #[path = "helper.rs"]
 #[allow(dead_code)]
