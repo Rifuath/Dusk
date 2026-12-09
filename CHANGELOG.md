@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.44.0 | Notes: revise with flashcards (R): the questions in your notes as cards, Space shows the answer, l knew it / h again, each card spaced out over days |
 | 0.43.1 | Notes: a left side panel; Tab shows or hides the list; the list goes once you pick a note in a side panel; more than one note a class day (n); a compact folder tree |
 | 0.43.0 | Notes: a tab for the running class and an All tab with folders (context › session) you open and close; new notes follow the session; Ctrl+B back puts you in the list |
 | 0.42.0 | Notes: Super+Y shows and hides it, as a window or a see-through panel on the right; follows the session; h l tabs, Ctrl+B hides the list; Claude's progress in the session menu; no notifications over the lock screen; clearer Restart/Shut Down confirm |
