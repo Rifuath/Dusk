@@ -825,6 +825,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.43.1 | Notes: a left side panel; Tab shows or hides the list; the list goes once you pick a note in a side panel; more than one note a class day (n); a compact folder tree |
 | 0.43.0 | Notes: a tab for the running class and an All tab with folders (context › session) you open and close; new notes follow the session; Ctrl+B back puts you in the list |
 | 0.42.0 | Notes: Super+Y shows and hides it, as a window or a see-through panel on the right; follows the session; h l tabs, Ctrl+B hides the list; Claude's progress in the session menu; no notifications over the lock screen; clearer Restart/Shut Down confirm |
 | 0.41.0 | Sessions: schedules are picked, not typed (days as buttons, times with h l or typed like 930, more than one time a week); Notes: delete a note to the bin (x twice), Backspace clears the tag filter |
