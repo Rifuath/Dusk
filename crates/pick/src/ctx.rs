@@ -11,7 +11,8 @@
 //!   dusk-pick ctx --mode login                     ends a session left running (i3 runs it)
 //!
 //! Keys: j k move · ⏎ / l open or start · h back · n new · e edit · x remove · w this week ·
-//! 1–9 jump · Esc / q back or close. In a form: j k move · ⏎ / i type · h l change ·
+//! 1–9 jump · Esc / q back or close. In a form: j k move · ⏎ / i type (⏎ on Schedule opens the
+//! picker: h l days and times, space a day, w a e weekdays / all / weekend, n x add / remove) · h l change ·
 //! Ctrl+S save · Esc cancel; while typing ⏎ done, Ctrl+V paste, Ctrl+U clear.
 
 use crate::Args;
@@ -156,7 +157,36 @@ enum View {
     Running,
     Week,
     Form(Form),
+    /// The schedule picker of a session form.
+    Sched(Box<Sched>),
     Remove { ctx: String, session: Option<String>, files: usize, back: Box<View> },
+}
+
+/// The schedule picker: one card per class time (its days and hours). It edits a copy and
+/// hands it back to the form, which saves it.
+#[derive(Clone)]
+struct Sched {
+    form: Form,
+    times: Vec<c::Times>,
+    /// What's lit: card i's days (3i), start (3i+1), end (3i+2); then Add, then Done.
+    focus: usize,
+    /// The lit day in a card's row of days (0 = Monday).
+    day: usize,
+    /// Digits typed into a time ("930" → 9:30).
+    typed: String,
+}
+
+impl Sched {
+    fn add_at(&self) -> usize {
+        self.times.len() * 3
+    }
+    fn done_at(&self) -> usize {
+        self.add_at() + 1
+    }
+    /// (card, part): part 0 days, 1 start, 2 end.
+    fn part(&self) -> Option<(usize, usize)> {
+        (self.focus < self.add_at()).then(|| (self.focus / 3, self.focus % 3))
+    }
 }
 
 #[derive(Clone)]
@@ -166,6 +196,8 @@ enum FKind {
     /// On / off / the context's (None).
     Tri { value: Option<bool>, inherited: bool },
     Icon(usize),
+    /// Class times (the picker opens on Enter).
+    Schedule(Vec<c::Times>),
 }
 
 #[derive(Clone)]
@@ -203,6 +235,12 @@ enum Chip {
     Remove,
     Cancel,
     Save,
+    /// The picker: a day of a card, a time of a card (1 start, 2 end), Add, Done, remove a card.
+    Day(usize, usize),
+    Time(usize, usize),
+    AddTime,
+    Done,
+    Drop(usize),
 }
 
 const COLOURS: usize = 5;
@@ -322,7 +360,7 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             v.push(r);
             v.push(row(G_BACK, p.overlay1, "Back".into(), "Keep it".into(), Act::Back));
         }
-        View::Form(_) => {}
+        View::Form(_) | View::Sched(_) => {}
     }
     v
 }
@@ -380,7 +418,7 @@ fn session_form(ctx: &str, old: Option<&str>, back: View) -> Form {
         old: old.map(String::from),
         fields: vec![
             text("Name", leak(format!("Its folder: ~/Context/{ctx}/<name>")), old.unwrap_or(""), "Mathematics"),
-            text("Schedule", "Like “Mon Wed 9:00-10:30; Fri 14-15” · empty: none", &s.schedule, "Wed 9:00-10:30"),
+            Field { label: "Schedule", hint: "⏎ picks the days and times · empty: none", kind: FKind::Schedule(c::group_slots(&c::parse_schedule(&s.schedule).unwrap_or_default())) },
             Field { label: "Name screenshots", hint: "Asks for a name after each one", kind: FKind::Tri { value: s.shot_label, inherited: cs.shot_label } },
             Field { label: "PDF at the end", hint: "The day's screenshots in one PDF", kind: FKind::Tri { value: s.pdf, inherited: cs.pdf } },
         ],
@@ -429,7 +467,11 @@ fn save(f: &Form) -> Result<View, String> {
             })
         }
         Some(ctx) => {
-            let s = SessSettings { schedule: field_text(f, 1), shot_label: field_tri(f, 2), pdf: field_tri(f, 3) };
+            let schedule = match &f.fields[1].kind {
+                FKind::Schedule(t) => c::schedule_text(t),
+                _ => field_text(f, 1),
+            };
+            let s = SessSettings { schedule, shot_label: field_tri(f, 2), pdf: field_tri(f, 3) };
             c::save_session(ctx, f.old.as_deref(), &name, &s)?;
             Ok((*f.back).clone())
         }
@@ -477,6 +519,7 @@ fn form_h(n: usize) -> f64 {
 fn height(st: &St, p: &Palette) -> f64 {
     match &st.view {
         View::Form(f) => form_h(f.fields.len()),
+        View::Sched(sc) => sched_h(sc.times.len()),
         _ => list_h(rows(st, p).len()),
     }
 }
@@ -520,6 +563,13 @@ fn head_of(st: &St, p: &Palette) -> (String, Option<Rgb>, String, String) {
             };
             let sub = if f.ctx.is_some() { "Left empty: the context's" } else { "Sessions here start with these" };
             (if f.ctx.is_some() { G_PLAY.into() } else { G_GEAR.into() }, None, what, sub.into())
+        }
+        View::Sched(sc) => {
+            let name = field_text(&sc.form, 0);
+            let title = if name.is_empty() { "Schedule".to_string() } else { format!("{name} · schedule") };
+            let slots: Vec<c::Slot> = c::parse_schedule(&c::schedule_text(&sc.times)).unwrap_or_default();
+            let sub = if slots.is_empty() { "No class times yet · n adds one".to_string() } else { c::fmt_slots(&slots) };
+            (G_WEEK.into(), None, title, sub)
         }
         View::Remove { ctx, session, .. } => {
             let (title, sub) = match session {
@@ -568,6 +618,9 @@ fn render(st: &mut St, p: &Palette, fx: &Fonts, h: f64) -> Res<cairo::ImageSurfa
         if let View::Form(f) = &st.view {
             let f = f.clone();
             footer = draw_form(&cr, st, &f, p, fx, h);
+        } else if let View::Sched(sc) = &st.view {
+            let sc = (**sc).clone();
+            footer = draw_sched(&cr, st, &sc, p, fx);
         } else {
             let rs = rows(st, p);
             footer = draw_rows(&cr, st, &rs, p, fx);
@@ -652,7 +705,7 @@ fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], p: &Palette, fx: &Fon
         View::Running => "⏎ choose · e end · n notes · c Claude · o folder · s switch · q".into(),
         View::Week => if rs.len() > 1 { "j k · ⏎ start · h back".into() } else { "Nothing scheduled · h back".into() },
         View::Remove { .. } => if st.armed { "⏎ again deletes it · Esc keeps it".into() } else { "⏎ choose · Esc back".into() },
-        View::Form(_) => String::new(),
+        View::Form(_) | View::Sched(_) => String::new(),
     }
 }
 
@@ -720,6 +773,21 @@ fn draw_form(cr: &cairo::Context, st: &mut St, f: &Form, p: &Palette, fx: &Fonts
                 };
                 segmented(cr, fx, p, &[&ctxs, "On", "Off"], i, vx, vw, cy);
             }
+            FKind::Schedule(t) => {
+                let slots: Vec<c::Slot> = c::parse_schedule(&c::schedule_text(t)).unwrap_or_default();
+                let fh = 28.0;
+                fill_rounded(cr, vx, cy - fh / 2.0, vw, fh, fh / 2.0, p.mantle);
+                x::set(cr, if on { p.accent.mix(p.base, 0.35) } else { p.surface1 });
+                cr.set_line_width(1.0);
+                x::rounded(cr, vx + 0.5, cy - fh / 2.0 + 0.5, vw - 1.0, fh - 1.0, fh / 2.0 - 0.5);
+                let _ = cr.stroke();
+                fx.font.draw_centered(cr, G_WEEK, vx + 16.0, cy, if slots.is_empty() { p.overlay0 } else { p.blue });
+                if slots.is_empty() {
+                    fx.font.draw_clipped(cr, "None · ⏎ to pick", vx + 30.0, cy, vw - 40.0, p.overlay0);
+                } else {
+                    fx.small.draw_clipped(cr, &c::fmt_slots(&slots), vx + 30.0, cy, vw - 40.0, p.text);
+                }
+            }
             FKind::Icon(sel) => {
                 let n = c::ICONS.len();
                 let step = vw / n as f64;
@@ -768,6 +836,7 @@ fn draw_form(cr: &cairo::Context, st: &mut St, f: &Form, p: &Palette, fx: &Fonts
     match f.fields.get(st.sel).map(|fl| &fl.kind) {
         Some(FKind::Text { .. }) if st.editing => "typing · ⏎ done · Ctrl+V paste · Ctrl+U clear".into(),
         Some(FKind::Text { .. }) => "j k · ⏎ or i type · Ctrl+S save · Esc cancel".into(),
+        Some(FKind::Schedule(_)) => "j k · ⏎ or l pick days and times · Ctrl+S save · Esc cancel".into(),
         Some(_) => "j k · h l or ⏎ change · Ctrl+S save · Esc cancel".into(),
         None => "h l · ⏎ press · Esc cancel".into(),
     }
@@ -904,6 +973,7 @@ fn back(st: &mut St) -> Out {
         View::Home | View::Running => None,
         View::Ctx(_) | View::Week => Some(View::Home),
         View::Form(f) => Some((*f.back).clone()),
+        View::Sched(_) => return sched_close(st),
         View::Remove { back, .. } => Some((**back).clone()),
     };
     match up {
@@ -1014,6 +1084,9 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
     if let View::Form(_) = st.view {
         return form_key(st, p, k, ctrl);
     }
+    if let View::Sched(_) = st.view {
+        return sched_key(st, p, k, ctrl);
+    }
     let rs = rows(st, p);
     let n = rs.len();
     let in_list = matches!(st.view, View::Home | View::Ctx(_));
@@ -1072,12 +1145,15 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
 fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
     // chips first (Edit / Remove on a row, Cancel / Save)
     let chip = st.chips.iter().find(|(cx, cy, cw, ch, _)| x >= *cx && x <= cx + cw && y >= *cy && y <= cy + ch).map(|c| c.4);
+    if let View::Sched(_) = st.view {
+        return sched_click(st, p, chip, button);
+    }
     if button == 1 {
         match chip {
             Some(Chip::Edit | Chip::Remove) => return edit_or_remove(st, p, chip.unwrap()),
             Some(Chip::Cancel) => return back(st),
             Some(Chip::Save) => return form_save(st, p),
-            None => {}
+            _ => {}
         }
     }
     let Some(i) = hit(st, p, x, y) else { return Out::Stay };
@@ -1141,6 +1217,15 @@ fn form_change(st: &mut St, p: &Palette, fwd: bool) -> Out {
             }
         }
         FKind::Icon(i) => *i = if fwd { (*i + 1) % c::ICONS.len() } else { (*i + c::ICONS.len() - 1) % c::ICONS.len() },
+        FKind::Schedule(t) => {
+            let times = if t.is_empty() { vec![c::Times::default()] } else { t.clone() };
+            let new = t.is_empty();
+            let form = f.clone();
+            go(st, View::Sched(Box::new(Sched { form, times, focus: 0, day: 0, typed: String::new() })));
+            if new {
+                st.note = Some(("Pick its days (space), then its times (h l)".into(), p.peach));
+            }
+        }
     }
     Out::Stay
 }
@@ -1212,6 +1297,326 @@ fn form_key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
                 st.editing = true;
             }
         }
+        _ => {}
+    }
+    Out::Stay
+}
+
+// ------------------------------------------------------------------ the schedule picker
+
+const CARD: f64 = 92.0;
+const CHIP: f64 = 36.0;
+
+fn sched_h(n: usize) -> f64 {
+    TOP + n as f64 * (CARD + 8.0) + 40.0 + 30.0 + FOOT
+}
+
+/// Back to the form with the times (ones without a day are dropped).
+fn sched_close(st: &mut St) -> Out {
+    let View::Sched(sc) = &st.view else { return Out::Stay };
+    let mut form = sc.form.clone();
+    let times: Vec<c::Times> = sc.times.iter().filter(|t| t.days.iter().any(|d| *d)).cloned().collect();
+    let dropped = sc.times.len() - times.len();
+    form.fields[1].kind = FKind::Schedule(times);
+    go(st, View::Form(form));
+    st.sel = 1;
+    let _ = dropped;
+    Out::Stay
+}
+
+/// "1 h 30 min"
+fn length(a: u16, b: u16) -> String {
+    let m = b.saturating_sub(a);
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// Typed digits as a time: "9" 9:00, "93" 9:30, "930" 9:30, "1415" 14:15.
+fn typed_time(s: &str) -> Option<u16> {
+    let d: Vec<u16> = s.chars().filter_map(|c| c.to_digit(10).map(|d| d as u16)).collect();
+    let (h, m) = match d.as_slice() {
+        [h] => (*h, 0),
+        [a, b] if a * 10 + b < 24 => (a * 10 + b, 0),
+        [h, m] => (*h, m * 10),
+        [h, a, b] => (*h, a * 10 + b),
+        [a, b, c2, d2] => (a * 10 + b, c2 * 10 + d2),
+        _ => return None,
+    };
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Set a card's start (the class keeps its length) or end (after the start).
+fn set_time(t: &mut c::Times, part: usize, v: u16) {
+    const LAST: u16 = 23 * 60 + 59;
+    if part == 1 {
+        let len = t.end.saturating_sub(t.start).max(5);
+        let v = v.min(LAST - 5);
+        t.start = v;
+        t.end = (v + len).min(LAST);
+    } else {
+        t.end = v.clamp(t.start + 5, LAST);
+    }
+}
+
+fn draw_sched(cr: &cairo::Context, st: &mut St, sc: &Sched, p: &Palette, fx: &Fonts) -> String {
+    let (x0, w) = (PAD - 6.0, W - PAD * 2.0 + 12.0);
+    let focus = sc.part();
+    for (i, t) in sc.times.iter().enumerate() {
+        let y = TOP + i as f64 * (CARD + 8.0);
+        let lit = focus.is_some_and(|(g, _)| g == i);
+        fill_rounded(cr, x0, y, w, CARD, 12.0, if lit { p.surface0 } else { p.mantle });
+        if lit {
+            x::set(cr, p.accent.mix(p.base, 0.35));
+            cr.set_line_width(1.5);
+            x::rounded(cr, x0 + 0.75, y + 0.75, w - 1.5, CARD - 1.5, 11.25);
+            let _ = cr.stroke();
+        }
+        // the days: M T W T F S S
+        let dy = y + 26.0;
+        for d in 0..7 {
+            let cx = PAD + 8.0 + d as f64 * (CHIP + 6.0);
+            let on = t.days[d];
+            let cur = focus == Some((i, 0)) && sc.day == d;
+            fill_rounded(cr, cx, dy - 14.0, CHIP, 28.0, 14.0, if on { p.accent } else if cur { p.surface1 } else { p.base });
+            if cur {
+                x::set(cr, if on { p.accent.mix(p.text, 0.4) } else { p.accent });
+                cr.set_line_width(1.5);
+                x::rounded(cr, cx - 3.0, dy - 17.0, CHIP + 6.0, 34.0, 17.0);
+                let _ = cr.stroke();
+            }
+            let label = &c::DAYS[d][..2];
+            let f = if on { &fx.bold } else { &fx.small };
+            let (lw, _) = f.measure(cr, label);
+            f.draw(cr, label, cx + (CHIP - lw) / 2.0, dy, if on { p.crust } else if cur { p.text } else { p.subtext0 });
+            st.chips.push((cx, dy - 14.0, CHIP, 28.0, Chip::Day(i, d)));
+        }
+        let dt = t.days_text();
+        let (tw, _) = fx.small.measure(cr, &dt);
+        fx.small.draw(cr, &dt, x0 + w - tw - 14.0, dy, if t.days.iter().any(|d| *d) { p.overlay1 } else { p.peach });
+        // the hours: from [9:00] to [10:30] · 1 h 30 min
+        let ty = y + 66.0;
+        let mut tx = PAD + 8.0;
+        tx += fx.small.draw(cr, "from", tx, ty, p.overlay1) + 8.0;
+        for part in [1usize, 2] {
+            let cur = focus == Some((i, part));
+            let v = if part == 1 { t.start } else { t.end };
+            let text = if cur && !sc.typed.is_empty() { sc.typed.clone() } else { c::fmt_time(v) };
+            let fw = 74.0;
+            fill_rounded(cr, tx, ty - 14.0, fw, 28.0, 14.0, if cur { p.base } else { p.base.mix(p.mantle, 0.5) });
+            x::set(cr, if cur { p.accent } else { p.surface1 });
+            cr.set_line_width(if cur { 1.5 } else { 1.0 });
+            x::rounded(cr, tx + 0.75, ty - 13.25, fw - 1.5, 26.5, 13.25);
+            let _ = cr.stroke();
+            let f = if cur { &fx.bold } else { &fx.font };
+            let (lw, _) = f.measure(cr, &text);
+            f.draw(cr, &text, tx + (fw - lw) / 2.0, ty, if cur && !sc.typed.is_empty() { p.accent } else { p.text });
+            if cur {
+                fx.small.draw_centered(cr, "\u{f0141}", tx + 10.0, ty, p.overlay1);
+                fx.small.draw_centered(cr, "\u{f0142}", tx + fw - 10.0, ty, p.overlay1);
+            }
+            st.chips.push((tx, ty - 14.0, fw, 28.0, Chip::Time(i, part)));
+            tx += fw + 8.0;
+            if part == 1 {
+                tx += fx.small.draw(cr, "to", tx, ty, p.overlay1) + 8.0;
+            }
+        }
+        fx.small.draw(cr, &length(t.start, t.end), tx + 4.0, ty, p.overlay1);
+        // remove this time (a small × on the right)
+        if sc.times.len() > 1 || t.days.iter().any(|d| *d) {
+            let bx = x0 + w - 30.0;
+            fx.font.draw_centered(cr, "\u{f0156}", bx + 10.0, ty, if lit { p.overlay2 } else { p.surface2 });
+            st.chips.push((bx, ty - 12.0, 22.0, 24.0, Chip::Drop(i)));
+        }
+    }
+    // + Add another time · Done
+    let ay = TOP + sc.times.len() as f64 * (CARD + 8.0);
+    let add_on = sc.focus == sc.add_at();
+    let done_on = sc.focus == sc.done_at();
+    let bw = 100.0;
+    let aw = w - bw - 8.0;
+    fill_rounded(cr, x0, ay, aw, 34.0, 10.0, if add_on { p.surface0 } else { p.base });
+    if add_on {
+        x::set(cr, p.green.mix(p.base, 0.35));
+        cr.set_line_width(1.5);
+        x::rounded(cr, x0 + 0.75, ay + 0.75, aw - 1.5, 32.5, 9.25);
+        let _ = cr.stroke();
+    }
+    fx.font.draw_centered(cr, G_ADD, x0 + 18.0, ay + 17.0, p.green);
+    fx.font.draw(cr, "Add another time", x0 + 34.0, ay + 17.0, if add_on { p.text } else { p.subtext0 });
+    st.chips.push((x0, ay, aw, 34.0, Chip::AddTime));
+    let bx = x0 + w - bw;
+    fill_rounded(cr, bx, ay, bw, 34.0, 10.0, if done_on { p.accent.mix(p.text, 0.12) } else { p.accent });
+    if done_on {
+        x::set(cr, p.accent);
+        cr.set_line_width(1.5);
+        x::rounded(cr, bx - 3.0, ay - 3.0, bw + 6.0, 40.0, 13.0);
+        let _ = cr.stroke();
+    }
+    let (lw, _) = fx.bold.measure(cr, "Done");
+    fx.bold.draw(cr, "Done", bx + (bw - lw) / 2.0, ay + 17.0, p.crust);
+    st.chips.push((bx, ay, bw, 34.0, Chip::Done));
+    // what the keys do right now
+    let hint = match focus {
+        Some((_, 0)) => "h l day · space on/off · 1–7 · w weekdays · a every day · e weekend",
+        Some(_) if !sc.typed.is_empty() => "typing a time (930 is 9:30, 1415 is 14:15) · ⏎ done",
+        Some((_, 1)) => "h l 15 min · H L 1 hour · or type 930 · the end moves along",
+        Some(_) => "h l 15 min · H L 1 hour · or type 1045",
+        None => "",
+    };
+    fx.small.draw_clipped(cr, hint, PAD + 4.0, ay + 52.0, W - PAD * 2.0 - 8.0, p.overlay1);
+    "j k move · n add · x remove time · Esc done · Ctrl+S save".into()
+}
+
+fn sched_key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
+    if ctrl && k == Key::Char('s') {
+        sched_close(st);
+        return form_save(st, p);
+    }
+    let View::Sched(sc) = &mut st.view else { return Out::Stay };
+    let last = sc.done_at();
+    // typing a time
+    if let Some((g, part)) = sc.part().filter(|(_, part)| *part > 0) {
+        match k {
+            Key::Char(d) if d.is_ascii_digit() && sc.typed.len() < 4 => {
+                sc.typed.push(d);
+                return Out::Stay;
+            }
+            Key::Backspace if !sc.typed.is_empty() => {
+                sc.typed.pop();
+                return Out::Stay;
+            }
+            Key::Escape if !sc.typed.is_empty() => {
+                sc.typed.clear();
+                return Out::Stay;
+            }
+            _ => {}
+        }
+        // anything else first takes what was typed
+        if !sc.typed.is_empty() {
+            match typed_time(&sc.typed) {
+                Some(v) => set_time(&mut sc.times[g], part, v),
+                None => st.note = Some((format!("“{}” isn't a time", sc.typed), p.red)),
+            }
+            let View::Sched(sc) = &mut st.view else { return Out::Stay };
+            sc.typed.clear();
+            if k == Key::Enter {
+                return Out::Stay;
+            }
+        }
+    }
+    let View::Sched(sc) = &mut st.view else { return Out::Stay };
+    let focus = sc.part();
+    match k {
+        Key::Escape | Key::Char('q') => return sched_close(st),
+        Key::Char('j') | Key::Down | Key::Tab => sc.focus = (sc.focus + 1).min(last),
+        Key::Char('k') | Key::Up => sc.focus = sc.focus.saturating_sub(1),
+        Key::Char('g') | Key::Home => sc.focus = 0,
+        Key::Char('G') | Key::End => sc.focus = last,
+        Key::Char('n' | 'o') => {
+            let mut t = sc.times.last().cloned().unwrap_or_default();
+            t.days = [false; 7];
+            sc.times.push(t);
+            sc.focus = (sc.times.len() - 1) * 3;
+            sc.day = 0;
+        }
+        Key::Char('x') | Key::Char('d') | Key::Delete => {
+            if let Some((g, _)) = focus {
+                sc.times.remove(g);
+                if sc.times.is_empty() {
+                    sc.times.push(c::Times::default());
+                }
+                sc.focus = (g.min(sc.times.len() - 1)) * 3;
+            }
+        }
+        _ => match focus {
+            // the days
+            Some((g, 0)) => {
+                let t = &mut sc.times[g];
+                match k {
+                    Key::Char('h') | Key::Left => sc.day = (sc.day + 6) % 7,
+                    Key::Char('l') | Key::Right => sc.day = (sc.day + 1) % 7,
+                    Key::Char('0' | '^') => sc.day = 0,
+                    Key::Char('$') => sc.day = 6,
+                    Key::Char(' ') | Key::Enter => t.days[sc.day] = !t.days[sc.day],
+                    Key::Char(d @ '1'..='7') => {
+                        let i = d as usize - '1' as usize;
+                        t.days[i] = !t.days[i];
+                        sc.day = i;
+                    }
+                    Key::Char('w') => t.days = [true, true, true, true, true, false, false],
+                    Key::Char('e') => t.days = [false, false, false, false, false, true, true],
+                    Key::Char('a') => t.days = if t.days.iter().all(|d| *d) { [false; 7] } else { [true; 7] },
+                    _ => {}
+                }
+            }
+            // a time
+            Some((g, part)) => {
+                let t = &mut sc.times[g];
+                let v = if part == 1 { t.start } else { t.end };
+                let step = |v: u16, by: i32| -> u16 {
+                    // to the next quarter hour first, then by steps
+                    let v = v as i32;
+                    let n = if by > 0 { (v / by.abs() + 1) * by.abs() } else { ((v + by.abs() - 1) / by.abs() - 1) * by.abs() };
+                    n.clamp(0, 23 * 60 + 59) as u16
+                };
+                match k {
+                    Key::Char('h') | Key::Left | Key::Char('-') => set_time(t, part, step(v, -15)),
+                    Key::Char('l') | Key::Right | Key::Char('+' | '=') => set_time(t, part, step(v, 15)),
+                    Key::Char('H') => set_time(t, part, v.saturating_sub(60)),
+                    Key::Char('L') => set_time(t, part, (v + 60).min(23 * 60 + 59)),
+                    Key::Enter | Key::Char(' ') => sc.focus += 1,
+                    _ => {}
+                }
+            }
+            // Add / Done
+            None => match k {
+                Key::Enter | Key::Char(' ' | 'l') if sc.focus == sc.add_at() => {
+                    let mut t = sc.times.last().cloned().unwrap_or_default();
+                    t.days = [false; 7];
+                    sc.times.push(t);
+                    sc.focus = (sc.times.len() - 1) * 3;
+                    sc.day = 0;
+                }
+                Key::Char('h') | Key::Left => sc.focus = sc.add_at(),
+                Key::Char('l') | Key::Right => sc.focus = sc.done_at(),
+                Key::Enter | Key::Char(' ') => return sched_close(st),
+                _ => {}
+            },
+        },
+    }
+    Out::Stay
+}
+
+fn sched_click(st: &mut St, p: &Palette, chip: Option<Chip>, button: u8) -> Out {
+    let View::Sched(sc) = &mut st.view else { return Out::Stay };
+    sc.typed.clear();
+    match (chip, button) {
+        (Some(Chip::Day(g, d)), 1) => {
+            sc.focus = g * 3;
+            sc.day = d;
+            sc.times[g].days[d] = !sc.times[g].days[d];
+        }
+        // a time: click to light it, the wheel (or right-click) changes it
+        (Some(Chip::Time(g, part)), b) => {
+            sc.focus = g * 3 + part;
+            let k = match b {
+                4 => Some(Key::Char('l')),
+                5 | 3 => Some(Key::Char('h')),
+                _ => None,
+            };
+            if let Some(k) = k {
+                return sched_key(st, p, k, false);
+            }
+        }
+        (Some(Chip::Drop(g)), 1) => {
+            sc.focus = g * 3;
+            return sched_key(st, p, Key::Char('x'), false);
+        }
+        (Some(Chip::AddTime), 1) => return sched_key(st, p, Key::Char('n'), false),
+        (Some(Chip::Done), 1) => return sched_close(st),
         _ => {}
     }
     Out::Stay
@@ -1363,6 +1768,31 @@ mod tests {
             go(&mut st, View::Running);
             snap(&mut st, "9-running");
         }
+        // the schedule picker: a new session, Mon + Wed 9:00–10:30, then Fri 14:15–15:45
+        go(&mut st, View::Form(session_form("College", None, View::Home)));
+        let ty = |st: &mut St, keys: &str| {
+            for ch in keys.chars() {
+                let k = match ch {
+                    '\n' => Key::Enter,
+                    '\u{1b}' => Key::Escape,
+                    c => Key::Char(c),
+                };
+                key(st, &p, k, false);
+            }
+        };
+        ty(&mut st, "j\n");
+        snap(&mut st, "a-sched-new");
+        ty(&mut st, " ll ");
+        snap(&mut st, "b-sched-days");
+        ty(&mut st, "n5j1415\nj");
+        snap(&mut st, "c-sched-two");
+        ty(&mut st, "kkkkH");
+        snap(&mut st, "d-sched-time");
+        ty(&mut st, "\u{1b}");
+        snap(&mut st, "e-form");
+        let View::Form(f) = &st.view else { panic!("back on the form") };
+        let FKind::Schedule(t) = &f.fields[1].kind else { panic!() };
+        assert_eq!(c::schedule_text(t), "Mon Wed 8:00-9:30; Fri 14:15-15:45");
     }
 
     #[test]

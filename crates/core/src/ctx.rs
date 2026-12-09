@@ -330,6 +330,69 @@ pub fn fmt_slots(slots: &[Slot]) -> String {
         .join(" · ")
 }
 
+/// One class time as the schedule picker shows it: the days it's on and its hours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Times {
+    pub days: [bool; 7],
+    pub start: u16,
+    pub end: u16,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Times { days: [false; 7], start: 9 * 60, end: 10 * 60 + 30 }
+    }
+}
+
+impl Times {
+    /// "Weekdays", "Every day", "Mon, Wed", "No day yet"
+    pub fn days_text(&self) -> String {
+        let on: Vec<usize> = (0..7).filter(|d| self.days[*d]).collect();
+        match on.as_slice() {
+            [] => "No day yet".into(),
+            [0, 1, 2, 3, 4, 5, 6] => "Every day".into(),
+            [0, 1, 2, 3, 4] => "Weekdays".into(),
+            [5, 6] => "Weekends".into(),
+            d => d.iter().map(|d| DAYS[*d]).collect::<Vec<_>>().join(", "),
+        }
+    }
+}
+
+/// Slots grouped by their hours (one card each in the picker).
+pub fn group_slots(slots: &[Slot]) -> Vec<Times> {
+    let mut out: Vec<Times> = vec![];
+    for s in slots {
+        match out.iter_mut().find(|t| t.start == s.start && t.end == s.end) {
+            Some(t) => t.days[s.day as usize] = true,
+            None => {
+                let mut t = Times { days: [false; 7], start: s.start, end: s.end };
+                t.days[s.day as usize] = true;
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// The picker's class times as the schedule text ("Mon Wed 9:00-10:30; Fri 14:00-15:00").
+/// Times without a day are left out.
+pub fn schedule_text(times: &[Times]) -> String {
+    times
+        .iter()
+        .filter(|t| t.days.iter().any(|d| *d))
+        .map(|t| {
+            let days = match t.days_text().as_str() {
+                "Every day" => "daily".to_string(),
+                "Weekdays" => "weekdays".to_string(),
+                "Weekends" => "weekends".to_string(),
+                _ => (0..7).filter(|d| t.days[*d]).map(|d| DAYS[d]).collect::<Vec<_>>().join(" "),
+            };
+            format!("{days} {}-{}", fmt_time(t.start), fmt_time(t.end))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// A scheduled class on a date.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Upcoming {
@@ -831,6 +894,21 @@ pub fn next_today(now: NaiveDateTime) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picker_round_trips() {
+        for text in ["Mon Wed 9:00-10:30; Fri 14:00-15:00", "weekdays 8-9", "daily 19:00-20:00; Sat 10-12", "weekends 10:15-11"] {
+            let slots = parse_schedule(text).unwrap();
+            let again = parse_schedule(&schedule_text(&group_slots(&slots))).unwrap();
+            assert_eq!(again, slots, "{text}");
+        }
+        let mut t = Times::default();
+        assert_eq!(schedule_text(&[t.clone()]), "");
+        t.days[0] = true;
+        t.days[2] = true;
+        assert_eq!(schedule_text(&[t.clone()]), "Mon Wed 9:00-10:30");
+        assert_eq!(t.days_text(), "Mon, Wed");
+    }
 
     #[test]
     fn schedules_read_like_people_write_them() {

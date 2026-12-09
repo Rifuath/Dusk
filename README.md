@@ -288,9 +288,19 @@ the left of the bar) opens the menu.
   screenshots in the order you took them and tells you what you saved (“4 downloads, 12
   screenshots saved”). Starting another session ends the running one first. A session still
   running when you log in (the laptop went off mid-class) is ended then.
-- **Schedules** are written the way you'd say them: `Wed 9:00-10:30`, `Mon Wed 9-10:30; Fri
-  14:00-15:00`, `weekdays 8am-9am`. Five minutes before a class a notification asks to
-  start it (one click); at its end, “End Mathematics?”. *This week* lists them all; inside a
+- **Schedules** are picked, not typed: Enter on a session's *Schedule* opens the picker.
+  Each class time is a card, with its days (`M T W T F S S`) and its hours.
+  - Days: `h` `l` move along them, Space turns one on or off, and `1`–`7` toggle a day by
+    number. `w` sets weekdays, `a` every day, `e` the weekend.
+  - Hours: `j` `k` go to *from* and *to*. `h` `l` change a time by 15 minutes and `H` `L` by
+    an hour, or type it (`930` is 9:30, `1415` is 14:15). Moving the start keeps the class's
+    length.
+  - Other times: `n` adds one (Friday afternoons too, say), `x` removes one. Esc goes back to
+    the form, and Ctrl+S saves.
+  - The mouse works too: click a day, scroll on a time.
+
+  Five minutes before a class a notification asks to start it (one click); at its end,
+  “End Mathematics?”. *This week* lists them all; inside a
   context the class that's on now is listed first.
 - **Settings** (`e` on a context or session, or right-click): the name (renames the folder),
   the icon in the bar, the schedule, screenshot names, the PDF, moving downloads, screenshots
@@ -316,7 +326,9 @@ class's files, and any editor can open them.
 
 - **The list** (left): every note, newest class first. `a` switches between this course and
   every context. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
-  its notes. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,
+  its notes. Backspace takes the tag away once the search letters are gone (a click on the
+  tag does too). `x` deletes the lit note, and so does `:delete` in the editor. Press it
+  twice: the note goes to the bin (Trash in the file manager), so you can get it back. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,
   `20 Dec 2026`, `Dec 20, 2026`), soonest first. Enter opens the note at that line.
 - **The editor** (right) has vim keys:
   - Moving: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `{ }`, `f t ; ,`, counts, `Ctrl+D/U`.

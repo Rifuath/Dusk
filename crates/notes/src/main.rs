@@ -119,6 +119,8 @@ struct App {
     drawn: Vec<Drawn>,
     mouse: (f64, f64),
     quit: bool,
+    /// The note `x` (or `:delete`) was pressed on once: the next press moves it to the bin.
+    armed: Option<PathBuf>,
 }
 
 // ------------------------------------------------------------------ the notes and their list
@@ -154,6 +156,7 @@ impl App {
             drawn: vec![],
             mouse: (0.0, 0.0),
             quit: false,
+            armed: None,
         }
     }
 
@@ -387,6 +390,20 @@ impl App {
                 self.ask_claude(s, Some(arg.to_string()), tx);
             }
             "ask" => self.say("Write the question after it: :ask when is the exam?", true),
+            "delete" | "del" | "rm" => match &self.open {
+                Some(o) => {
+                    let path = o.path.clone();
+                    let title = self.open_note().map(|n| n.title.clone()).unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                    if !path.exists() {
+                        // never saved: nothing to keep
+                        self.open = None;
+                        self.focus = Focus::List;
+                    } else {
+                        self.delete(&path, &title, ":delete");
+                    }
+                }
+                None => self.say("Open the note first", false),
+            },
             "stop" => match &self.job {
                 Some(j) => {
                     let _ = std::process::Command::new("kill").arg(j.pid.to_string()).status();
@@ -476,6 +493,11 @@ impl App {
 
     fn key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
         self.note = None;
+        // any other key disarms a delete
+        let deleting = matches!(key, Key::Char('x') | Key::Char(':') | Key::Enter) || self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Command);
+        if !deleting {
+            self.armed = None;
+        }
         if self.focus == Focus::Editor && self.open.is_some() {
             self.editor_key(key, ctrl, tx);
         } else {
@@ -575,8 +597,9 @@ impl App {
                     self.query.clear();
                 }
                 Key::Enter | Key::Down | Key::Tab => self.searching = false,
+                // past the last letter it takes the #tag away, then stops searching
                 Key::Backspace => {
-                    if self.query.pop().is_none() {
+                    if self.query.pop().is_none() && self.tag.take().is_none() {
                         self.searching = false;
                     }
                 }
@@ -626,8 +649,20 @@ impl App {
             Key::Char('t') => self.set_view(if self.view == View::Tags { View::Notes } else { View::Tags }),
             Key::Char('d') => self.set_view(if self.view == View::Dates { View::Notes } else { View::Dates }),
             Key::Char('a') => self.toggle_scope(),
-            Key::Char('x') => {
-                self.tag = None;
+            Key::Char('x') if self.view == View::Notes => {
+                let lit = match self.rows().get(self.sel) {
+                    Some(Row::Note(n)) => Some((n.path.clone(), n.title.clone())),
+                    _ => None,
+                };
+                if let Some((path, title)) = lit {
+                    self.delete(&path, &title, "x");
+                }
+            }
+            // Backspace in the list works like in the search box: a letter, then the #tag
+            Key::Backspace if self.view == View::Notes => {
+                if self.query.pop().is_none() {
+                    self.tag = None;
+                }
                 self.sel = 0;
             }
             Key::Char('r') => {
@@ -655,6 +690,28 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `x` / `:delete`: the first press asks, the second moves the note to the bin.
+    fn delete(&mut self, path: &Path, title: &str, again: &str) {
+        if self.armed.as_deref() != Some(path) {
+            self.armed = Some(path.to_path_buf());
+            self.say(format!("Press {again} again to move “{title}” to the bin"), true);
+            return;
+        }
+        self.armed = None;
+        // the open one isn't saved again after it's gone
+        if self.open.as_ref().is_some_and(|o| o.path == path) {
+            self.open = None;
+            self.focus = Focus::List;
+        }
+        match trash(path) {
+            Ok(()) => {
+                self.reload();
+                self.say(format!("“{title}” is in the bin (Files › Trash to get it back)"), false);
+            }
+            Err(e) => self.say(format!("Couldn't delete it: {e}"), true),
         }
     }
 
@@ -803,6 +860,37 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Move a file to the bin (the freedesktop Trash that file managers show, with where it came
+/// from, so “Restore” puts it back).
+fn trash(path: &Path) -> std::io::Result<()> {
+    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/share")).join("Trash");
+    let (files, info) = (base.join("files"), base.join("info"));
+    std::fs::create_dir_all(&files)?;
+    std::fs::create_dir_all(&info)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "note.md".into());
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((a, b)) => (a.to_string(), format!(".{b}")),
+        None => (name.clone(), String::new()),
+    };
+    let mut pick = name.clone();
+    let mut n = 2;
+    while files.join(&pick).exists() || info.join(format!("{pick}.trashinfo")).exists() {
+        pick = format!("{stem}.{n}{ext}");
+        n += 1;
+    }
+    let enc: String = path
+        .to_string_lossy()
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    std::fs::write(info.join(format!("{pick}.trashinfo")), format!("[Trash Info]\nPath={enc}\nDeletionDate={}\n", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")))?;
+    if let Err(e) = std::fs::rename(path, files.join(&pick)) {
+        let _ = std::fs::remove_file(info.join(format!("{pick}.trashinfo")));
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn sh_quote(s: &str) -> String {
@@ -1183,7 +1271,7 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
         ("Tab back to the list", "")
     } else {
         match app.view {
-            View::Notes => ("⏎ open · n new · / search · Tab editor", if app.notes.claude { "t tags · d dates · a this course/all · c Claude" } else { "t tags · d dates · a this course/all" }),
+            View::Notes => ("⏎ open · n new · / search · Tab editor", if app.notes.claude { "t tags · d dates · a all · x delete · c Claude" } else { "t tags · d dates · a this course/all · x delete" }),
             View::Tags => ("⏎ notes with this tag", "h back"),
             View::Dates => ("⏎ open where it's written", "h back"),
         }
@@ -1452,7 +1540,7 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
             cr.rectangle(x + tw + 1.0, cy - 7.0, 2.0, 14.0);
             let _ = cr.fill();
             if o.ed.mode == Mode::Command && o.ed.cmdline.is_empty() {
-                let cmds = if app.notes.claude { "   sum · course · overview · ask <question> · shots · stop · w · q" } else { "   shots · new · folder · w · q" };
+                let cmds = if app.notes.claude { "   sum · course · overview · ask <question> · shots · delete · stop · w · q" } else { "   shots · new · folder · delete · w · q" };
                 small.draw(cr, cmds, x + tw + 8.0, cy, p.overlay0);
             }
             return;
@@ -1822,6 +1910,19 @@ mod tests {
         app.key(Key::Char('d'), false, &tx);
         shot(&mut app, "7-dates");
         app.key(Key::Char('h'), false, &tx);
+        // a #tag, then Backspace past the letters takes it away
+        app.tag = Some("calculus".into());
+        app.key(Key::Char('/'), false, &tx);
+        app.key(Key::Char('z'), false, &tx);
+        app.key(Key::Backspace, false, &tx);
+        assert_eq!(app.tag.as_deref(), Some("calculus"));
+        app.key(Key::Backspace, false, &tx);
+        assert_eq!(app.tag, None);
+        assert!(app.searching);
+        app.key(Key::Escape, false, &tx);
+        app.tag = Some("calculus".into());
+        app.key(Key::Backspace, false, &tx);
+        assert_eq!(app.tag, None);
         app.key(Key::Char('/'), false, &tx);
         for c in "midterm".chars() {
             app.key(Key::Char(c), false, &tx);
@@ -1841,6 +1942,24 @@ mod tests {
         shot(&mut app, "9-claude");
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
+    }
+
+    #[test]
+    fn deleting_goes_to_the_bin() {
+        let dir = std::env::temp_dir().join(format!("dusk-notes-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a b")).unwrap();
+        std::env::set_var("XDG_DATA_HOME", dir.join("share"));
+        for _ in 0..2 {
+            std::fs::write(dir.join("a b/Notes.md"), "x").unwrap();
+            trash(&dir.join("a b/Notes.md")).unwrap();
+        }
+        assert!(!dir.join("a b/Notes.md").exists());
+        let bin = dir.join("share/Trash");
+        assert!(bin.join("files/Notes.md").exists() && bin.join("files/Notes.2.md").exists());
+        let info = std::fs::read_to_string(bin.join("info/Notes.md.trashinfo")).unwrap();
+        assert!(info.contains("a%20b/Notes.md"), "{info}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
