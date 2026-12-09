@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.47.1 | A toast at the bottom middle says which keyboard language you switched to |
 | 0.47.0 | A file and folder picker of its own for apps that call zenity (Choose a folder, Open, Save as), with nothing extra to install |
 | 0.46.2 | The wallpaper watches for 15 s after login and puts the picture back if something clears it |
 | 0.46.1 | The wallpaper tries again if it fails at login, and logs why |
