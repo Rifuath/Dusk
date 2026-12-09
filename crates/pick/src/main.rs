@@ -16,6 +16,7 @@ mod drop;
 mod clip;
 mod clipdata;
 mod emoji;
+mod files;
 mod emojidata;
 mod keyparse;
 mod keys;
@@ -34,6 +35,7 @@ mod sources;
 mod secret;
 mod switch;
 mod vault;
+mod zenity;
 mod monitor;
 mod storage;
 mod tray;
@@ -94,6 +96,22 @@ fn parse_args() -> Option<Args> {
 const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
+    // zenity's own options (apps call `zenity …`, which runs `dusk-pick zenity …`), and
+    // `dusk-pick files …` for the picker with the same options
+    let raw: Vec<String> = std::env::args().collect();
+    let as_zenity = raw.first().is_some_and(|a0| a0.rsplit('/').next() == Some("zenity"));
+    if as_zenity {
+        std::process::exit(zenity::run(&raw[1..]));
+    }
+    match raw.get(1).map(String::as_str) {
+        Some("zenity") => std::process::exit(zenity::run(&raw[2..])),
+        Some("files") => {
+            let mut a = vec!["--file-selection".to_string()];
+            a.extend(raw[2..].iter().cloned());
+            std::process::exit(zenity::run(&a));
+        }
+        _ => {}
+    }
     let Some(args) = parse_args() else {
         eprintln!("{USAGE}");
         std::process::exit(2);

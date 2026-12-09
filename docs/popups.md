@@ -171,6 +171,31 @@ bar, so it's plain what wants your password. The same goes for the vault's unloc
 open. polkit checks the password itself; Dusk never stores it. Wrong passwords say so and let
 you try again (after 3 in a row, Arch locks the account for 10 minutes).
 
+## File and folder picker
+
+When an app asks for "Choose a folder…", "Open…" or "Save as…" through `zenity` (many Rust
+and Tauri apps do when there's no desktop portal, like Craft Anything), Dusk opens its own
+picker. Nothing extra to install: the installer puts a small `zenity` command in
+`/usr/local/bin` that runs `dusk-pick zenity`. If you ever install the real zenity, it takes
+over. Apps with their own picker (Firefox, Thunar, most GTK and Electron apps) keep theirs.
+
+Places on the left (Home, Desktop, Documents, Downloads, Pictures, Videos, Music, Context,
+Computer, then plugged-in drives), the folder you're in on the right, folders first. It opens
+where you last chose something.
+
+- `j k` move · `l` open a folder · `h` (or Backspace, right click) up · `g G` top and bottom
+- `/` filters as you type; type a path (`~/…` or `/…`) and ⏎ goes there
+- Choosing a folder: ⏎ chooses the lit one, `c` (or **This folder**) the one you're in
+- Opening several: Space marks, ⏎ opens them all
+- Saving: type the name and ⏎. A file that's there already asks once more (red), a folder's
+  name goes into it
+- `n` new folder · `.` hidden files · `~` home · `f` the next file type (when the app gives
+  some) · `1`–`9` a place · Tab between places, files and the name · Esc cancels
+- The mouse: click lights, a double click opens or chooses, the wheel scrolls
+
+It also answers zenity's message boxes (`--question`, `--info`, `--warning`, `--error`) in the
+Dusk style. Try it: `dusk-pick files --directory` (or `zenity --file-selection`).
+
 ## LocalSend (share with phones)
 
 Dusk speaks the [LocalSend](https://localsend.org) protocol itself, so any phone or computer
