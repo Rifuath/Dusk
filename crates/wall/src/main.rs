@@ -90,6 +90,24 @@ fn run() -> Res<()> {
         xc.conn.set_close_down_mode(CloseDown::RETAIN_PERMANENT)?;
         set_root(&xc, pm, Root::Replace)?;
         xc.conn.flush()?;
+        note(&format!("set {}", path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "plain colour".into())));
+        // At login something can clear the desktop's picture just after (picom then draws
+        // black): keep an eye on it for a while and put it back.
+        for t in 1..=15 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let now = xc.conn.get_property(false, xc.root, xc.atoms._XROOTPMAP_ID, AtomEnum::PIXMAP, 0, 1)?.reply()?;
+            let ours = now.value32().and_then(|mut v| v.next()) == Some(pm);
+            if !ours {
+                // someone else set a picture on purpose (feh, nitrogen…): theirs wins
+                if now.value_len > 0 {
+                    note(&format!("another picture was set after {t} s; leaving it"));
+                    break;
+                }
+                note(&format!("the picture was cleared after {t} s; set again"));
+                set_root(&xc, pm, Root::Frame)?;
+                xc.conn.flush()?;
+            }
+        }
         return Ok(());
     }
     let frame_bytes = sw as u64 * sh as u64 * 4;
