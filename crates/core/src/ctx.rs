@@ -7,10 +7,13 @@
 //! they are. The folders are the list; each keeps its settings in a hidden file
 //! (`.context`, `.session`).
 //!
-//! Files: ~/Downloads stays as it is. While a session runs, whatever new lands there or in
-//! ~/Pictures (a browser's “Save image as”) moves into today's folder; screenshots other tools
-//! put in ~/Pictures/Screenshots go to its `Screenshots/` (`watch`, run by the bar). Only
-//! files made during the session move.
+//! Files: your folders stay as they are. While a session runs, a new file saved into your
+//! home, Downloads, Desktop, Documents, Pictures, Videos or Music (a download, a browser's
+//! “Save image as”, wherever its dialog was) moves into today's folder; screenshots other
+//! tools put in ~/Pictures/Screenshots go to its `Screenshots/` (`watch`, run by the bar).
+//! Only files made during the session move: a name that was already there when it started
+//! stays, even when an editor saves it as a new file. Only loose files at the top of those
+//! folders move, never folders; nothing in ~/Context or ~/Dev ever does.
 //! Dusk's own screenshots go straight to `Screenshots/`. Nothing moves back at the end. A
 //! session left running (a crash, a reboot) is ended at login.
 
@@ -407,6 +410,8 @@ pub struct Active {
     pub screenshots: bool,
     pub shot_label: bool,
     pub pdf: bool,
+    /// The files already in the watched folders when it started: these never move.
+    pub before: Vec<PathBuf>,
 }
 
 impl Active {
@@ -508,7 +513,29 @@ enum Src {
 }
 
 fn sources() -> Vec<(PathBuf, Src)> {
-    vec![(downloads_dir(), Src::Sorted), (xdg_dir("XDG_PICTURES_DIR", "Pictures"), Src::Sorted), (screenshots_dir(), Src::Shots)]
+    let mut v: Vec<(PathBuf, Src)> = vec![(home(), Src::Sorted)];
+    for (key, fallback) in [("XDG_DOWNLOAD_DIR", "Downloads"), ("XDG_DESKTOP_DIR", "Desktop"), ("XDG_DOCUMENTS_DIR", "Documents"), ("XDG_PICTURES_DIR", "Pictures"), ("XDG_VIDEOS_DIR", "Videos"), ("XDG_MUSIC_DIR", "Music")] {
+        let d = xdg_dir(key, fallback);
+        if !v.iter().any(|(x, _)| *x == d) {
+            v.push((d, Src::Sorted));
+        }
+    }
+    v.push((screenshots_dir(), Src::Shots));
+    // only the top of each folder is watched; ~/Context and ~/Dev never
+    v.retain(|(d, _)| !off_limits(d));
+    v
+}
+
+/// Folders whose files never move, wherever they are: ~/Context (the sessions' own) and
+/// ~/Dev (projects).
+fn off_limits(p: &Path) -> bool {
+    let h = home();
+    p.starts_with(root()) || p.starts_with(h.join("Dev"))
+}
+
+/// The files in the folders sorted from (not screenshots): what's there before a session.
+fn existing(srcs: &[(PathBuf, Src)]) -> Vec<PathBuf> {
+    srcs.iter().filter(|(_, k)| *k == Src::Sorted).flat_map(|(d, _)| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !p.is_dir())).collect()
 }
 
 /// Where a finished file found in `from` goes now, if anywhere.
@@ -533,6 +560,9 @@ fn made(m: &fs::Metadata) -> Option<i64> {
 /// part file next to it (Firefox makes the final name first) is still downloading; a file
 /// made before the session (one you edit now) stays.
 fn sort_file(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Option<PathBuf> {
+    if off_limits(from) {
+        return None;
+    }
     let dir = destination(a, from, name, srcs)?;
     let file = from.join(name);
     let meta = fs::symlink_metadata(&file).ok()?;
@@ -542,7 +572,7 @@ fn sort_file(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Op
     if [".part", ".crdownload"].iter().any(|e| from.join(format!("{name}{e}")).exists()) {
         return None;
     }
-    if made(&meta)? < a.started {
+    if made(&meta)? < a.started || a.before.contains(&file) {
         return None;
     }
     move_into(&file, &dir).ok()
@@ -663,6 +693,7 @@ pub fn start(ctx: &str, name: &str) -> Result<Vec<String>, String> {
         screenshots: c.s.screenshots,
         shot_label: s.shot_label(&c),
         pdf: s.pdf(&c),
+        before: existing(&sources()),
     };
     if let Some(dir) = state_file().parent() {
         let _ = fs::create_dir_all(dir);
@@ -826,7 +857,7 @@ mod tests {
         let _ = fs::remove_dir_all(&t);
         let (dl, sh) = (t.join("Downloads"), t.join("Pictures/Screenshots"));
         let pics = t.join("Pictures");
-        let srcs = vec![(dl.clone(), Src::Sorted), (pics.clone(), Src::Sorted), (sh.clone(), Src::Shots)];
+        let srcs = vec![(t.clone(), Src::Sorted), (dl.clone(), Src::Sorted), (pics.clone(), Src::Sorted), (sh.clone(), Src::Shots)];
         let day = t.join("Context/College/Maths/09_Dec_2026");
         fs::create_dir_all(&dl).unwrap();
         fs::create_dir_all(&sh).unwrap();
@@ -835,6 +866,16 @@ mod tests {
         // made before the session (even if changed since): stays
         let b = Active { started: a.started + 2, ..a.clone() };
         assert_eq!(sort_file(&b, &dl, "old.pdf", &srcs), None);
+        // a note that was there before, saved again by an editor (a new file, same name): stays
+        fs::write(t.join("notes.txt"), "old").unwrap();
+        let mut a = a.clone();
+        a.before = existing(&srcs);
+        fs::remove_file(t.join("notes.txt")).unwrap();
+        fs::write(t.join("notes.txt"), "edited").unwrap();
+        assert_eq!(sort_file(&a, &t, "notes.txt", &srcs), None);
+        // a save dialog left at home
+        fs::write(t.join("horizon.jpg"), "h").unwrap();
+        assert_eq!(sort_file(&a, &t, "horizon.jpg", &srcs), Some(day.join("horizon.jpg")));
         // a browser's “Save image as” into ~/Pictures
         fs::write(pics.join("cat.webp"), "c").unwrap();
         assert_eq!(sort_file(&a, &pics, "cat.webp", &srcs), Some(day.join("cat.webp")));
@@ -855,7 +896,7 @@ mod tests {
         fs::write(dl.join("notes.pdf"), "again").unwrap();
         assert_eq!(sort_file(&a, &dl, "notes.pdf", &srcs), Some(day.join("notes (2).pdf")));
         assert!(dl.join("old.pdf").exists() && !dl.join("notes.pdf").exists());
-        assert_eq!(counts(&a), (5, 1));
+        assert_eq!(counts(&a), (6, 1));
         // downloads off: they stay
         let off = Active { downloads: false, ..a.clone() };
         fs::write(dl.join("keep.pdf"), "k").unwrap();

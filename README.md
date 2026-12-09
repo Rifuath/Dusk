@@ -271,11 +271,13 @@ the left of the bar) opens the menu.
   ```
 - **Starting a session** makes today's folder (the same one again if you start it twice in a
   day); your workspaces stay as they are. The bar shows it (“College › Mathematics · 42 min”).
-- **Downloads:** `~/Downloads` stays as it is. While a session runs, each download moves into
-  today's folder the moment it finishes (and so does a picture saved into `~/Pictures`, like a
-  browser's “Save image as”), straight into the day's folder (a browser's unfinished
-  `.part` / `.crdownload` is left alone until it's done). Only files made during the session move: what was there
-  before stays, even if you change it now. Nothing moves back
+- **Downloads:** your folders stay as they are. While a session runs, each download moves into
+  today's folder the moment it finishes, and so does anything new saved into your home,
+  Desktop, Documents, Pictures, Videos or Music (a browser's “Save image as”, wherever its
+  dialog was), straight into the day's folder (a browser's unfinished
+  `.part` / `.crdownload` is left alone until it's done). Only files made during the session move: a name that was
+  already there when it started stays, even if you edit it now. Only loose files at the top
+  of those folders move, never folders, and nothing in `~/Dev` or `~/Context` ever does. Nothing moves back
   at the end. The bar does the moving, so it needs to be running.
 - **Screenshots** (the usual keys) go to the day's `Screenshots/`, named
   “Mathematics - 09_Dec_2026 - 10-42-15.png”, still copied to the clipboard; other tools'
