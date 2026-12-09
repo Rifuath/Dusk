@@ -742,6 +742,7 @@ No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/
 
 | Version | What changed |
 |---|---|
+| 0.39.1 | Sessions: workspaces stay as they are; pictures saved into ~/Pictures move too (only files made during the session); files go straight into the day's folder; day folders named 09_Dec_2026 |
 | 0.39.0 | Contexts and sessions (mod+x, the bar's left side): Normal or the running session in the bar; new downloads and screenshots sorted into the session's day folder (Images, Documents…), a PDF of the screenshots at the end, schedule reminders, this week |
 | 0.38.0 | Login screen follows your settings on every Apply (blur, lock picture, profile picture) once Update login screen has run; clearer power buttons; vim keys there (Esc, h j k l, Enter twice, i to type). The picture chooser is a grid of thumbnails |
 | 0.37.1 | Login screen fixes: its display now starts (it falls back to text no more) and shows your wallpaper. A picture just for the lock and login screens (Settings → Lock screen → Picture), for when the desktop has a video or animation |
