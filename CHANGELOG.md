@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.47.0 | A file and folder picker of its own for apps that call zenity (Choose a folder, Open, Save as), with nothing extra to install |
 | 0.46.2 | The wallpaper watches for 15 s after login and puts the picture back if something clears it |
 | 0.46.1 | The wallpaper tries again if it fails at login, and logs why |
 | 0.46.0 | Dim the windows you are not in (Settings › Appearance); the password popup in the middle, with everything but the bar dimmed behind it |
