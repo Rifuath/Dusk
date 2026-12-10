@@ -109,7 +109,10 @@ mod tests {
         assert_eq!(t.rgba.len(), (W * H * 4) as usize);
         // second time comes from the cache, same answer
         let b = load(&pic);
-        assert!(std::fs::read_dir(tmp.join("dusk/thumbs")).unwrap().count() == 2);
+        // its two cache files (other tests may cache their own pictures here too)
+        let k = key(&pic).unwrap();
+        let mine = std::fs::read_dir(tmp.join("dusk/thumbs")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&k)).count();
+        assert_eq!(mine, 2);
         assert_eq!(a.accent, b.accent);
         assert_eq!(b.thumb.unwrap().rgba, t.rgba);
         assert!(load(&tmp.join("missing.png")).thumb.is_none());

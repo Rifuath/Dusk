@@ -175,6 +175,8 @@ pub(super) struct App {
     browse_avatar: bool,
     /// The file browser is choosing the lock screen's picture.
     browse_lock: bool,
+    /// A wallpaper was just picked in the chooser: set it now (after the frame, not inside it).
+    set_wall_now: bool,
     /// A small preview of the lock screen's picture (the file it's of).
     lock_thumb: Option<(PathBuf, Option<cairo::ImageSurface>)>,
     /// the picture chooser's thumbnails, kept while Settings is open
@@ -280,6 +282,7 @@ fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
         mod_drag: None,
         browse_avatar: false,
         browse_lock: false,
+        set_wall_now: false,
         lock_thumb: None,
         thumbs: Default::default(),
         avatar: None,
@@ -374,6 +377,11 @@ pub fn run() -> Res<()> {
             }
             st.act = None;
             st.reveal = false;
+            if std::mem::take(&mut app.set_wall_now) {
+                set_wallpaper_now(&mut app);
+                redraw = true;
+                continue;
+            }
         }
         redraw = false;
         let Ok(first) = rx.recv() else { break };
@@ -791,6 +799,16 @@ fn search_overlay(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
 
 #[allow(clippy::too_many_arguments)]
 fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) -> Res<bool> {
+    let surf = x::new_surface(w, h);
+    let more = paint(&surf, w, h, app, inp, st, tx)?;
+    xc.put_surface(win, gc, &surf, 0, 0)?;
+    xc.conn.flush()?;
+    Ok(more)
+}
+
+/// One frame of the window onto `surf`. True when something changed and another frame is
+/// wanted (the caller runs up to three).
+fn paint(surf: &cairo::ImageSurface, w: u16, h: u16, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) -> Res<bool> {
     let before = app.cfg.to_toml();
     // "Wallpaper" accent: follow the wallpaper as it changes
     if app.cfg.accent_from_wallpaper {
@@ -801,11 +819,10 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
     let pal = app.cfg.palette();
     let (family, _) = app.cfg.font_parts();
     let fonts = Fonts::new(&family);
-    let surf = x::new_surface(w, h);
     let had_click = inp.click.is_some();
     let again;
     {
-        let cr = cairo::Context::new(&surf)?;
+        let cr = cairo::Context::new(surf)?;
         let mut ui = Ui::new(&cr, &pal, &fonts, inp, st);
         let (fw, fh) = (w as f64, h as f64);
         // room for the icon, the longest page name and its number key
@@ -843,8 +860,6 @@ fn frame(xc: &Xc, win: Window, gc: Gcontext, w: u16, h: u16, app: &mut App, inp:
             open_search(app, w, tx);
         }
     }
-    xc.put_surface(win, gc, &surf, 0, 0)?;
-    xc.conn.flush()?;
     let changed = app.cfg.to_toml() != before;
     if changed {
         app.status = (String::new(), false);
@@ -1007,6 +1022,23 @@ fn toml_parse(s: &str) -> Result<Config, String> {
     let c = Config::load_from(&tmp);
     let _ = std::fs::remove_file(tmp);
     Ok(c)
+}
+
+/// The wallpaper picked in the chooser, on screen now: only the wallpaper is saved (other
+/// unsaved changes stay unsaved, for Apply or Revert).
+fn set_wallpaper_now(app: &mut App) {
+    let Ok(mut saved) = toml_parse(&app.saved) else { return };
+    saved.wallpaper.path = app.cfg.wallpaper.path.clone();
+    app.hw();
+    match render::write_user(&saved, app.hw.as_ref().expect("hw"), false) {
+        Ok(_) => {
+            render::reload_session(&saved);
+            app.saved = saved.to_toml();
+            let name = saved.wallpaper.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            app.status = (format!("Wallpaper set: {name} ✓"), false);
+        }
+        Err(e) => app.status = (format!("Couldn't set the wallpaper: {e}"), true),
+    }
 }
 
 pub(super) fn apply(app: &mut App) {
@@ -2524,9 +2556,14 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         }
         if clicked {
             app.wall_text = shown;
+            app.cfg.wallpaper.path = Some(f.clone());
             app.browser = None;
             ui.changed = true;
             ui.st.kbd = None;
+            // a picture is the wallpaper right away (a video needs "Make light GIF" first)
+            if !is_video {
+                app.set_wall_now = true;
+            }
             return;
         }
     }
@@ -2597,6 +2634,73 @@ mod avatar_tests {
 #[cfg(test)]
 mod pictures {
     use super::*;
+
+    /// Run frames the way the window does after one event: up to three, while they change.
+    fn settle(surf: &cairo::ImageSurface, app: &mut App, inp: &mut Input, st: &mut Persist, tx: &Sender<Msg>) {
+        let (w, h) = (surf.width() as u16, surf.height() as u16);
+        for _ in 0..3 {
+            let more = paint(surf, w, h, app, inp, st, tx).unwrap();
+            inp.click = None;
+            inp.wheel = 0;
+            inp.keys.clear();
+            if !more {
+                break;
+            }
+        }
+    }
+
+    /// The wallpaper chooser: one click on a picture chooses it, closes the chooser, and the
+    /// page shows it straight away (no second click). DUSK_SETUP_PNG=dir also saves the frames.
+    #[test]
+    fn one_click_chooses_a_wallpaper() {
+        let dir = std::env::temp_dir().join(format!("dusk-wallpick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pics: Vec<PathBuf> = ["blue.png", "green.png"].iter().map(|n| dir.join(n)).collect();
+        for (p, c) in pics.iter().zip([[40u8, 60, 160], [40, 150, 70]]) {
+            image::RgbImage::from_pixel(64, 36, image::Rgb(c)).save(p).unwrap();
+        }
+        let (tx, _rx) = channel::<Msg>();
+        let mut cfg = Config::load();
+        cfg.wallpaper.path = None;
+        cfg.accent_from_wallpaper = false;
+        let mut app = new_app(cfg, &tx, 1920);
+        app.page = Page::Wallpaper;
+        app.wall_text.clear();
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, 1100, 760).unwrap();
+        let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
+        let mut st = Persist::default();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        // Browse… opens the chooser (with our two pictures in it)
+        app.browse_avatar = false;
+        app.browse_lock = false;
+        app.browser = Some(pics.clone());
+        app.browser_loading = false;
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        let save = |n: &str| {
+            if let Ok(d) = std::env::var("DUSK_SETUP_PNG") {
+                surf.write_to_png(&mut std::fs::File::create(PathBuf::from(d).join(n)).unwrap()).unwrap();
+            }
+        };
+        save("1-chooser.png");
+        // the first tile: where the browser puts it
+        let pr_x = app.side + 30.0;
+        let (cx, cy) = (pr_x + 10.0 + 60.0, 30.0 + 60.0 + 40.0);
+        inp.mouse = (cx, cy);
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        inp.click = Some((cx, cy));
+        inp.down = true;
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        inp.down = false;
+        st.active = None;
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        save("2-after-one-click.png");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(app.browser.is_none(), "one click closes the chooser");
+        assert_eq!(app.wall_text, pics[0].display().to_string(), "one click chooses the picture");
+        assert_eq!(app.cfg.wallpaper.path.as_ref(), Some(&pics[0]), "and the settings know it");
+        assert!(app.set_wall_now, "and it's set on screen straight away, no Apply needed");
+    }
 
     /// A page of Settings as a picture: DUSK_SETUP_PNG=out.png DUSK_SETUP_PAGE=keyboard cargo test -p dusk-setup page_picture
     #[test]
