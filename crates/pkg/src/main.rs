@@ -9,7 +9,8 @@
 //! Installs are always `-Syu PKG` (packages and the system updated together: installing onto
 //! an out-of-date Arch is how things break). The password comes from the Dusk admin prompt
 //! (pkexec → dusk-auth); questions pacman or yay ask come up as Dusk popups (dusk-pick
-//! question); the "go ahead?" you already answered in the popup is answered for you.
+//! question); the "go ahead?" you already answered in the popup is answered for you. Anything
+//! else it sits waiting on (quiet, and no CPU in its session for a few seconds) asks you too.
 
 use dusk_pkg::parse::{self, Ask};
 use dusk_pkg::*;
@@ -168,6 +169,10 @@ fn run(job: &mut Job) {
     let mut last_write = Instant::now();
     let mut asked_for = String::new();
     let mut buf = [0u8; 8192];
+    // quiet and not working (no CPU in its whole session) since then: waiting on you
+    let mut still: Option<(u64, Instant)> = None;
+    let mut last_look = Instant::now();
+    let sid = child.id() as i32;
     loop {
         let mut pfd = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd we own.
@@ -204,6 +209,10 @@ fn run(job: &mut Job) {
                         if let Some(l) = log.as_mut() {
                             let _ = writeln!(l, "{line}");
                         }
+                        // the answered question's line is finished: the same words again later
+                        // (yay's AUR install asks "Proceed with installation?" twice, once for
+                        // the dependencies and once for the package) are a new question
+                        asked_for.clear();
                         apply(job, &line);
                         recent.push(line);
                         if recent.len() > 30 {
@@ -218,6 +227,7 @@ fn run(job: &mut Job) {
                 }
             }
             last_data = Instant::now();
+            still = None;
         }
         // stopped mid-line for a while: probably a question
         let prompt = parse::strip(&partial);
@@ -226,6 +236,39 @@ fn run(job: &mut Job) {
                 // (the terminal echoes the question and its answer into the log itself)
                 asked_for = prompt.clone();
                 let answer = answer(job, a);
+                write_pty(&master, &answer);
+            }
+        }
+        // anything else it waits on (a question we don't know the words of): no output for a
+        // few seconds and no CPU used anywhere in its session, so it's not busy, it's waiting
+        if last_data.elapsed() > Duration::from_secs(2) && last_look.elapsed() >= Duration::from_secs(1) {
+            last_look = Instant::now();
+            let t = session_ticks(sid);
+            if still.map_or(true, |(t0, _)| t0 != t) {
+                still = Some((t, Instant::now()));
+            }
+        }
+        if still.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(3)) {
+            let (q, ctx) = if prompt.trim().is_empty() {
+                // a whole line ending like a question, then nothing
+                let mut ls = recent.iter().rev().filter(|l| !l.trim().is_empty());
+                match ls.next() {
+                    Some(l) if l.trim_end().ends_with(['?', ':', '>', ']']) => (l.trim().to_string(), ls.next().cloned()),
+                    _ => (String::new(), None),
+                }
+            } else if parse::line(&prompt).percent.is_some() || prompt.contains("/s") {
+                // a progress line that stalled (a slow mirror), not a question
+                (String::new(), None)
+            } else {
+                (prompt.trim().to_string(), recent.iter().rev().find(|l| !l.trim().is_empty()).cloned())
+            };
+            if !q.is_empty() && q != asked_for {
+                asked_for = q.clone();
+                let question = match ctx {
+                    Some(c) if !q.starts_with(":: ") => format!("{} {q}", c.trim()),
+                    _ => q,
+                };
+                let answer = answer(job, Ask::Text { question });
                 write_pty(&master, &answer);
             }
         }
@@ -319,6 +362,8 @@ fn answer(job: &mut Job, a: Ask) -> String {
     set_current(Some(job));
     let out = Command::new("dusk-pick").args(["question", "--title", &title, "--text", &q]).args(&extra).stderr(Stdio::null()).output();
     job.question = None;
+    // nothing printed: closed without an answer (an empty line is an answer: "the default")
+    let closed = out.as_ref().map_or(true, |o| o.stdout.is_empty());
     let got = out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default();
     match a {
         // closed without an answer: the careful one
@@ -329,8 +374,31 @@ fn answer(job: &mut Job, a: Ask) -> String {
             job.state = "cancelled".into();
             "\x03".into()
         }
+        // something to type, closed instead: stop rather than guess
+        Ask::Text { .. } if closed => {
+            job.state = "cancelled".into();
+            "\x03".into()
+        }
         _ => format!("{got}\n"),
     }
+}
+
+/// CPU time (clock ticks) used so far by every process in a session: the job and all it started,
+/// root's too (/proc/N/stat is readable by anyone).
+fn session_ticks(sid: i32) -> u64 {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return 0 };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter_map(|st| ticks_in(&st, sid))
+        .sum()
+}
+
+/// utime + stime from one /proc/N/stat, if it's in session `sid`.
+fn ticks_in(stat: &str, sid: i32) -> Option<u64> {
+    // "pid (name with spaces) S ppid pgrp session … utime stime …"
+    let f: Vec<&str> = stat.get(stat.rfind(')')? + 2..)?.split(' ').collect();
+    (f.get(3)?.parse::<i32>().ok()? == sid).then(|| Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))?
 }
 
 /// A notification at the end, with "Show log".
@@ -363,5 +431,15 @@ mod tests {
         assert!(a.contains(&"pkexec".to_string()) && a[0] == "yay");
         assert_eq!(command(&Job::new("remove", vec!["btop".into()], false))[2], "-Rns");
         assert!(queue_job("install", vec!["--root=/".into()], false).is_err());
+    }
+
+    #[test]
+    fn session_cpu() {
+        let st = "26207 (pacman (x)) S 20619 20619 20619 34816 20619 4194560 900 0 0 0 3 1 0 0 20 0 1 0 1 2 3";
+        assert_eq!(ticks_in(st, 20619), Some(4));
+        assert_eq!(ticks_in(st, 1), None);
+        // this test's own session uses some CPU
+        let me = unsafe { libc::getsid(0) };
+        assert!(session_ticks(me) > 0);
     }
 }

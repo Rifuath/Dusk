@@ -170,7 +170,10 @@ an Esc too many, doesn't stop them.
   you; a notification says when it's done (or why not, with **Show log**).
 - **Questions** pacman or yay ask on the way (which provider, import a key, a conflict) come
   up as a Dusk popup wherever you are; nothing is answered for you except the "go ahead?" you
-  already said yes to.
+  already said yes to (an AUR install asks it twice: dependencies, then the package). Anything
+  else it waits on, even a question Dusk doesn't know, comes up too: when the job prints
+  nothing and uses no CPU for a few seconds, you get what it last said and a box to type the
+  answer in (Enter alone takes its default; Esc stops the job).
 - **Your password** comes from the admin prompt (pkexec). A rule `dusk install` adds keeps it
   for the job that asked for a few minutes, so an AUR install asks once.
 - Installs are `-Syu` with the package: on Arch, installing onto an out-of-date system is
