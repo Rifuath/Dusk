@@ -23,7 +23,9 @@ reloads in place.
   wallpaper (its most common vivid colour, made light enough to read; the dot shows it) and
   keeps following it when you change the wallpaper, so the bar, borders, pickers, GTK apps and
   lock screen re-tint on Apply. Switch it off and your previous accent comes back; picking a
-  swatch on the Appearance page turns it off too.
+  swatch on the Appearance page turns it off too. **Lock screen picture** gives the lock and
+  login screens a picture of their own, set as soon as you choose it; *Use desktop's* makes
+  them follow the desktop again.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, wallpaper, now-playing
   card, preview button.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,

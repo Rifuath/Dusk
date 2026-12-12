@@ -178,6 +178,8 @@ pub(super) struct App {
     browse_lock: bool,
     /// A wallpaper was just picked in the chooser: set it now (after the frame, not inside it).
     set_wall_now: bool,
+    /// The same for the lock and login screens' picture.
+    set_lock_now: bool,
     /// A small preview of the lock screen's picture (the file it's of).
     lock_thumb: Option<(PathBuf, Option<cairo::ImageSurface>)>,
     /// the picture chooser's thumbnails, kept while Settings is open
@@ -288,6 +290,7 @@ fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
         browse_avatar: false,
         browse_lock: false,
         set_wall_now: false,
+        set_lock_now: false,
         lock_thumb: None,
         thumbs: Default::default(),
         avatar: None,
@@ -388,6 +391,11 @@ pub fn run() -> Res<()> {
             st.reveal = false;
             if std::mem::take(&mut app.set_wall_now) {
                 set_wallpaper_now(&mut app);
+                redraw = true;
+                continue;
+            }
+            if std::mem::take(&mut app.set_lock_now) {
+                set_lock_picture_now(&mut app);
                 redraw = true;
                 continue;
             }
@@ -1101,10 +1109,33 @@ fn set_wallpaper_now(app: &mut App) {
         Ok(_) => {
             render::reload_session(&saved);
             app.saved = saved.to_toml();
+            // the login screen shows this one too, unless it has its own
+            dusk_core::config::sync_greeter(&saved);
             let name = saved.wallpaper.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             app.status = (format!("Wallpaper set: {name} ✓"), false);
         }
         Err(e) => app.status = (format!("Couldn't set the wallpaper: {e}"), true),
+    }
+}
+
+/// The lock and login screens' picture, saved as soon as it's chosen (only that; other unsaved
+/// changes stay unsaved). The lock screen reads it the next time it locks.
+fn set_lock_picture_now(app: &mut App) {
+    let Ok(mut saved) = toml_parse(&app.saved) else { return };
+    saved.lock.wallpaper = app.cfg.lock.wallpaper.clone();
+    saved.lock.show_wallpaper = app.cfg.lock.show_wallpaper;
+    app.hw();
+    match render::write_user(&saved, app.hw.as_ref().expect("hw"), false) {
+        Ok(_) => {
+            app.saved = saved.to_toml();
+            let login = if dusk_core::config::sync_greeter(&saved) || !std::path::Path::new("/etc/dusk/config.toml").exists() { "" } else { " (login screen: System → Update login screen)" };
+            let what = match saved.lock.wallpaper.as_ref().and_then(|p| p.file_name()) {
+                Some(n) => format!("Lock screen picture set: {}", n.to_string_lossy()),
+                None => "The lock screen follows the desktop".into(),
+            };
+            app.status = (format!("{what} ✓{login}"), false);
+        }
+        Err(e) => app.status = (format!("Couldn't set the lock screen's picture: {e}"), true),
     }
 }
 
@@ -1554,7 +1585,11 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         y += 44.0;
     }
 
-    section(ui, area, &mut y, "How it shows");
+    section(ui, area, &mut y, "Lock and login screens");
+    lock_picture(ui, app, area, &mut y);
+    y += 12.0;
+
+    section(ui, area, &mut y, "How the desktop shows it");
     let cy = row(ui, area, &mut y, "Fit", "");
     ui.segmented("mode", right(area), cy, &mut app.cfg.wallpaper.mode, &[("cover", "Fill"), ("contain", "Fit")]);
     let cy = row(ui, area, &mut y, "Max frame rate", "Lower uses less power; the speed stays the same");
@@ -1578,7 +1613,7 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         app.cfg.lock.idle_minutes = m as u32;
     }
     if app.cfg.lock.style == "dusk" {
-        let cy = row(ui, area, &mut y, "Wallpaper", "Your wallpaper behind the lock screen, a little darker");
+        let cy = row(ui, area, &mut y, "Wallpaper", "A picture behind the lock screen, a little darker");
         ui.toggle("lockwall", right(area), cy, &mut app.cfg.lock.show_wallpaper);
         if app.cfg.lock.show_wallpaper {
             lock_picture(ui, app, area, &mut y);
@@ -1613,11 +1648,12 @@ fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let desktop_video = app.cfg.wallpaper.path.as_deref().is_some_and(dusk_core::config::is_video);
     let home = dusk_core::config::home();
     let desc = match &own {
+        _ if !app.cfg.lock.show_wallpaper => "A plain colour now; choosing one shows it".to_string(),
         Some(p) => p.strip_prefix(&home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| p.display().to_string()),
         None if desktop_video => "Your desktop wallpaper is a video: choose a picture for here".to_string(),
-        None => "The desktop's wallpaper (a still frame)".to_string(),
+        None => "Same as the desktop".to_string(),
     };
-    let cy = row(ui, area, y, "Picture", &desc);
+    let cy = row(ui, area, y, "Lock screen picture", &desc);
     let p = ui.p;
     let reset = R::new(right(area) - 120.0, cy - 16.0, 120.0, 32.0);
     let choose = R::new(if own.is_some() { reset.x - 104.0 } else { right(area) - 96.0 }, cy - 16.0, 96.0, 32.0);
@@ -1641,6 +1677,7 @@ fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     }
     if own.is_some() && ui.button("lockpic-reset", reset, "Use desktop's", false) {
         app.cfg.lock.wallpaper = None;
+        app.set_lock_now = true;
         ui.changed = true;
     }
 }
@@ -2621,6 +2658,8 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         }
         if clicked && lock {
             app.cfg.lock.wallpaper = Some(PathBuf::from(&shown));
+            app.cfg.lock.show_wallpaper = true;
+            app.set_lock_now = true;
             app.browser = None;
             app.browse_lock = false;
             ui.changed = true;
@@ -2775,12 +2814,49 @@ mod pictures {
         assert!(app.set_wall_now, "and it's set on screen straight away, no Apply needed");
     }
 
+    /// Choosing in the lock screen's chooser sets only the lock's picture, straight away.
+    #[test]
+    fn lock_picture_is_its_own() {
+        let dir = std::env::temp_dir().join(format!("dusk-lockpick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (desk, lock) = (dir.join("desk.png"), dir.join("lock.png"));
+        for p in [&desk, &lock] {
+            image::RgbImage::from_pixel(64, 36, image::Rgb([40, 60, 160])).save(p).unwrap();
+        }
+        let (tx, _rx) = channel::<Msg>();
+        let mut cfg = Config::default();
+        cfg.wallpaper.path = Some(desk.clone());
+        cfg.lock.show_wallpaper = false;
+        let mut app = new_app(cfg, &tx, 1920);
+        app.page = Page::Wallpaper;
+        app.browse_lock = true;
+        app.browser = Some(vec![lock.clone()]);
+        app.browser_loading = false;
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, 1100, 760).unwrap();
+        let at = (app.side + 24.0 + 70.0, 140.0);
+        let mut inp = Input { mouse: at, ..Default::default() };
+        let mut st = Persist::default();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        inp.click = Some(at);
+        inp.down = true;
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(app.browser.is_none());
+        assert_eq!(app.cfg.wallpaper.path.as_ref(), Some(&desk), "the desktop keeps its own");
+        assert_eq!(app.cfg.lock_wallpaper(), Some(lock), "the lock screen shows the chosen one");
+        assert!(app.set_lock_now && !app.set_wall_now);
+    }
+
     /// Every page as the window shows it: DUSK_SETUP_PAGES=dir cargo test -p dusk-setup every_page
     #[test]
     fn every_page() {
         let Ok(dir) = std::env::var("DUSK_SETUP_PAGES") else { return };
         let (tx, _rx) = channel::<Msg>();
-        let mut app = new_app(Config::load(), &tx, 1920);
+        let mut cfg = Config::load();
+        if let Ok(f) = std::env::var("DUSK_LOCK_WALL") {
+            cfg.lock.wallpaper = Some(f.into());
+        }
+        let mut app = new_app(cfg, &tx, 1920);
         let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, 860, 600).unwrap();
         let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
         let mut st = Persist::default();
