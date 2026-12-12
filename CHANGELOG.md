@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.50.7 | Lock screen: more room between your name and the password field |
 | 0.50.6 | Packages: every question a job waits on comes up as a popup |
 | 0.50.5 | Settings: choosing a wallpaper sets it at once |
 | 0.50.4 | Boot menu: Arch logo alone, #0d0f12 background, no BootNext entries, one Windows entry |
