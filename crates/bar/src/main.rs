@@ -759,7 +759,7 @@ fn eco_on_battery(battery: bool) {
         if !mode.is_empty() && mode != "eco" && msi::set("mode", "eco", None).is_ok() {
             let _ = std::fs::create_dir_all(sys::cache_dir());
             let _ = std::fs::write(&saved, &mode);
-            sys::spawn("notify-send -a 'Fans & power' -t 3000 -h boolean:transient:true -i battery 'Eco mode' 'On battery: cooler and longer-lasting.'");
+            sys::spawn("notify-send -a 'Fans & power' -t 3000 -h boolean:transient:true -i power-profile-power-saver 'Eco mode' 'On battery: cooler and longer-lasting.'");
         }
     } else if let Ok(prev) = std::fs::read_to_string(&saved) {
         let _ = std::fs::remove_file(&saved);
@@ -827,7 +827,7 @@ fn apply_saver(on: bool, cfg: &Config) {
         if sys::brightness().map(|b| b > 40).unwrap_or(false) {
             sys::spawn("brightnessctl -q set 40%");
         }
-        sys::spawn("notify-send -t 3000 -i battery 'Power saver on' 'Compositor off, screen dimmer, slower CPU'");
+        sys::spawn("notify-send -t 3000 -i power-profile-power-saver 'Power saver on' 'Compositor off, screen dimmer, slower CPU'");
     } else {
         if cfg.i3.compositor {
             sys::spawn("picom --config ~/.config/picom/picom.conf");
@@ -835,7 +835,7 @@ fn apply_saver(on: bool, cfg: &Config) {
         if ppd {
             sys::spawn("powerprofilesctl set balanced");
         }
-        sys::spawn("notify-send -t 3000 -i battery 'Power saver off' ''");
+        sys::spawn("notify-send -t 3000 -i power-profile-power-saver 'Power saver off' ''");
     }
 }
 

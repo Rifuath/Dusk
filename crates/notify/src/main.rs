@@ -17,7 +17,8 @@
 use chrono::Local;
 use dusk_core::ui::{self, BtnKind, Kit};
 use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
-use dusk_core::{icons, sys, Config};
+use dusk_core::theme::{Palette, Rgb};
+use dusk_core::{glyphs, icons, sys, Config};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -330,6 +331,9 @@ fn run() -> Res<()> {
                 }
                 let pic = n.image.as_ref().and_then(|p| icons::from_rgba_rows(&p.data, p.w, p.h, p.rowstride, p.channels)).or_else(|| {
                     let name = n.icon.clone()?;
+                    if power_glyph(&name, &k.p).is_some() {
+                        return None;
+                    }
                     let path = icons::lookup(&name, 48, &icons::current_theme())?;
                     icons::load(&path, 48).or_else(|| load_raster(&path))
                 });
@@ -637,6 +641,25 @@ fn layout_on(cr: &cairo::Context, f: &Font, markup: &str, width: f64, max_lines:
     l
 }
 
+/// Battery and power icons are drawn as the bar's own glyphs: the icon themes' are dark
+/// and busy on the panel.
+fn power_glyph(icon: &str, pal: &Palette) -> Option<(&'static str, Rgb)> {
+    if icon.starts_with("power-profile-power-saver") {
+        return Some(("\u{f032a}", pal.green));
+    }
+    let rest = icon.strip_prefix("battery")?;
+    if !rest.is_empty() && !rest.starts_with('-') {
+        return None;
+    }
+    Some(if rest.contains("charging") || rest.contains("charged") {
+        (glyphs::battery(100, true), pal.green)
+    } else if ["caution", "low", "empty"].iter().any(|w| rest.contains(w)) {
+        ("\u{f0083}", pal.peach)
+    } else {
+        (glyphs::battery(100, false), pal.green)
+    })
+}
+
 // Layout: the app's icon in a circle, then the title, the text, and "app · time" last; action
 // buttons under it; a close button while the pointer is on it; a thin countdown line.
 const TEXT_X: f64 = 66.0;
@@ -717,7 +740,11 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
                     fill_rounded(&cr, 16.0, 20.0, 36.0, 36.0, 18.0, k.card);
                     picture(&cr, pic, 23.0, 27.0, 22.0, 4.0)?;
                 }
-                None => k.circle(&cr, (34.0, 38.0, 18.0), if critical { ui::G_ALERT } else { "\u{f009a}" }, accent, pal.base),
+                None => {
+                    let own = n.icon.as_deref().and_then(|i| power_glyph(i, pal));
+                    let (g, c) = own.unwrap_or((if critical { ui::G_ALERT } else { "\u{f009a}" }, accent));
+                    k.circle(&cr, (34.0, 38.0, 18.0), g, if critical { accent } else { c }, pal.base)
+                }
             }
             let title = if n.summary.is_empty() { &n.app } else { &n.summary };
             // it ends where the close button can appear
@@ -842,7 +869,16 @@ mod tests {
         };
         let track = Track { player: "mpv".into(), playing: true, artist: "Marconi Union".into(), title: "Weightless".into(), album: "Ambient".into(), art: String::new() };
         let ask = [("a", "Accept"), ("d", "Decline")];
+        let power = |summary: &str, body: &str, urgency, icon: &str| {
+            let Kind::Note(mut n) = note(summary, body, urgency, &[]) else { unreachable!() };
+            (n.app, n.icon) = ("Power".into(), Some(icon.into()));
+            Kind::Note(n)
+        };
         let all = [
+            ("7-charging", power("Charging", "Battery at 64%", 1, "battery-good-charging"), false, Some(0.6)),
+            ("8-eco", power("Eco mode", "On battery: cooler and longer-lasting.", 1, "power-profile-power-saver"), false, Some(0.6)),
+            ("9-low", power("Battery at 20%", "Consider plugging in.", 1, "battery-caution"), false, Some(0.6)),
+            ("10-critical", power("Battery at 5%", "Plug in now.", 2, "battery-caution"), false, None),
             ("1-ask", note("Pixel 8 wants to send 3 photos", "12.4 MB", 1, &ask), false, Some(0.6)),
             ("2-hover", note("Pixel 8 wants to send 3 photos", "12.4 MB", 1, &ask), true, None),
             ("3-urgent", note("Battery is at 5 %", "Plug in now, or it will suspend.", 2, &[]), false, None),
