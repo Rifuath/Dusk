@@ -2,8 +2,10 @@
 //! (one per line, tab-separated, escaped), and `dusk-pick notes` shows and dismisses them.
 //! Plain std, so it's easy to test.
 
+use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 /// How many notifications are kept.
 pub const KEEP: usize = 200;
@@ -24,6 +26,69 @@ pub struct Note {
     /// Body as sent (may contain <b>, <i>, <u> markup): see [`plain`].
     pub body: String,
     pub icon: String,
+    /// What it's about (a LocalSend transfer): a later notification with the same key takes
+    /// this one's place, so "wants to send" becomes "received". Empty: nothing.
+    pub key: String,
+    /// The files it's about, when it says something arrived.
+    pub got: Option<Received>,
+}
+
+/// Files that arrived, as dusk-send tells it (the `x-dusk-received` hint) and as it's stored.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Received {
+    pub from: String,
+    /// Where they are (their common folder).
+    pub folder: PathBuf,
+    /// How many came; `files` has only the first few.
+    pub count: usize,
+    pub files: Vec<PathBuf>,
+}
+
+impl Received {
+    /// How many files are named in full.
+    pub const MAX: usize = 12;
+
+    /// `from,count,folder,file,file…`, percent-encoded: no tabs, and no colons either, which
+    /// notify-send doesn't take in a hint.
+    pub fn encode(&self) -> String {
+        let path = |p: &Path| percent(p.as_os_str().as_bytes());
+        let mut v = vec![percent(self.from.as_bytes()), self.count.to_string(), path(&self.folder)];
+        v.extend(self.files.iter().take(Self::MAX).map(|p| path(p)));
+        v.join(",")
+    }
+
+    pub fn decode(s: &str) -> Option<Received> {
+        let mut it = s.split(',');
+        let from = String::from_utf8_lossy(&unpercent(it.next()?)).into_owned();
+        let count = it.next()?.parse().ok()?;
+        let mut paths = it.map(|p| PathBuf::from(OsString::from_vec(unpercent(p))));
+        let folder = paths.next().filter(|p| p.is_absolute())?;
+        Some(Received { from, count, folder, files: paths.collect() })
+    }
+}
+
+fn percent(b: &[u8]) -> String {
+    let mut o = String::with_capacity(b.len());
+    for &c in b {
+        if c.is_ascii_alphanumeric() || b"/._-".contains(&c) {
+            o.push(c as char);
+        } else {
+            o.push_str(&format!("%{c:02X}"));
+        }
+    }
+    o
+}
+
+fn unpercent(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut o = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        o.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    o
 }
 
 fn esc(s: &str) -> String {
@@ -61,7 +126,7 @@ fn unesc(s: &str) -> String {
 impl Note {
     pub fn line(&self) -> String {
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.ms,
             self.sid,
             self.id,
@@ -70,7 +135,9 @@ impl Note {
             esc(&self.app),
             esc(&self.summary),
             esc(&self.body),
-            esc(&self.icon)
+            esc(&self.icon),
+            esc(&self.key),
+            self.got.as_ref().map(Received::encode).unwrap_or_default()
         )
     }
 
@@ -89,6 +156,8 @@ impl Note {
             summary: unesc(f[6]),
             body: unesc(f[7]),
             icon: f.get(8).map(|s| unesc(s)).unwrap_or_default(),
+            key: f.get(9).map(|s| unesc(s)).unwrap_or_default(),
+            got: f.get(10).and_then(|s| Received::decode(s)),
         })
     }
 
@@ -116,6 +185,9 @@ pub fn parse_all(text: &str) -> Vec<Note> {
             // an update: keep its first arrival time, take the new text
             let ms = old.ms;
             *old = Note { ms, ..n };
+        } else if let Some(old) = out.iter_mut().rev().find(|o| !n.key.is_empty() && o.key == n.key) {
+            // the next step of the same thing: it happened now
+            *old = n;
         } else {
             out.push(n);
         }
@@ -158,6 +230,15 @@ pub fn append(path: &Path, n: &Note) -> std::io::Result<()> {
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(f, "{}", n.line())
+}
+
+/// An offer nobody answered: its notification (by key) counts as missed. Nothing happens when
+/// it isn't in the history, or something came of it.
+pub fn mark_missed(path: &Path, key: &str) -> std::io::Result<()> {
+    match load(path).into_iter().rev().find(|n| !key.is_empty() && n.key == key) {
+        Some(n) if !n.missed && n.got.is_none() => append(path, &Note { missed: true, ..n }),
+        _ => Ok(()),
+    }
 }
 
 /// Display order: apps by their newest notification, each app's notifications newest first.
@@ -219,6 +300,43 @@ mod tests {
         assert_eq!(all[0].summary, "90%");
         assert_eq!(all[0].ms, 1);
         assert_eq!(all[2].summary, "new run");
+    }
+
+    #[test]
+    fn received() {
+        let r = Received {
+            from: "Rifey's S22, blue".into(),
+            folder: "/home/a b/Downloads".into(),
+            count: 30,
+            files: vec!["/home/a b/Downloads/50%, 12:30\tü.jpg".into(), "/x/y.mp4".into()],
+        };
+        assert!(!r.encode().contains([':', '\t', ' ']));
+        assert_eq!(Received::decode(&r.encode()), Some(r.clone()));
+        assert_eq!(Received::decode(""), None);
+        assert_eq!(Received::decode("a,1,relative"), None);
+        let a = Note { key: "k".into(), got: Some(r), ..n(5, 1, 2, "LocalSend", "Received") };
+        assert_eq!(Note::parse(&a.line()), Some(a));
+        // a line from before there were keys
+        let old = Note::parse("5\t1\t2\t1\t0\tapp\thi\tbody\ticon").unwrap();
+        assert_eq!((old.key.as_str(), old.got), ("", None));
+    }
+
+    #[test]
+    fn one_row_per_transfer() {
+        let k = |ms, id, key: &str, s: &str| Note { key: key.into(), ..n(ms, 7, id, "LocalSend", s) };
+        let text = [k(1, 1, "a", "wants to send"), k(2, 2, "b", "wants to send"), k(9, 3, "a", "received")].map(|n| n.line() + "\n").concat();
+        let all = parse_all(&text);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].summary.as_str(), all[0].ms), ("received", 9));
+
+        let p = std::env::temp_dir().join(format!("dusk-notes-missed-{}", std::process::id()));
+        save(&p, &all).unwrap();
+        mark_missed(&p, "b").unwrap();
+        mark_missed(&p, "gone").unwrap();
+        mark_missed(&p, "").unwrap();
+        let all = load(&p);
+        assert_eq!(all.iter().map(|n| (n.ms, n.missed)).collect::<Vec<_>>(), [(9, false), (2, true)]);
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]

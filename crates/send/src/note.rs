@@ -5,10 +5,31 @@ use std::time::{Duration, Instant};
 
 const APP: &str = "LocalSend";
 
+/// Only for the moment (progress): not kept in the history.
+pub const PASSING: &str = "boolean:transient:true";
+
+/// The transfer a notification is about: in the history, the next one takes its place.
+pub fn about(key: &str) -> String {
+    format!("string:x-dusk-key:{key}")
+}
+
+/// The files that arrived, so the history can show them and open their folder.
+pub fn received(r: &dusk_core::notes::Received) -> String {
+    format!("string:x-dusk-received:{}", r.encode())
+}
+
 /// Show (or update, when `id` is given) a notification; returns its id.
 pub fn show(id: Option<u32>, icon: &str, title: &str, body: &str, secs: u32) -> Option<u32> {
+    show_with(id, icon, title, body, secs, &[])
+}
+
+/// [`show`] with hints (`type:name:value`).
+pub fn show_with(id: Option<u32>, icon: &str, title: &str, body: &str, secs: u32, hints: &[&str]) -> Option<u32> {
     let mut c = Command::new("notify-send");
     c.args(["-a", APP, "-i", icon, "-p", "-t", &(secs * 1000).to_string()]);
+    for h in hints {
+        c.args(["-h", h]);
+    }
     if let Some(id) = id {
         c.args(["-r", &id.to_string()]);
     }
@@ -37,9 +58,12 @@ pub fn close(id: u32) {
 
 /// A notification with buttons; waits up to `secs` for one to be pressed and returns its key
 /// ("accept"), or None when dismissed or timed out.
-pub fn ask(icon: &str, title: &str, body: &str, actions: &[(&str, &str)], secs: u64) -> Option<String> {
+pub fn ask(icon: &str, title: &str, body: &str, actions: &[(&str, &str)], secs: u64, hints: &[&str]) -> Option<String> {
     let mut c = Command::new("notify-send");
     c.args(["-a", APP, "-i", icon, "-t", &(secs * 1000).to_string(), "--wait"]);
+    for h in hints {
+        c.args(["-h", h]);
+    }
     for (k, label) in actions {
         c.arg("-A").arg(format!("{k}={label}"));
     }
@@ -64,10 +88,11 @@ pub fn ask(icon: &str, title: &str, body: &str, actions: &[(&str, &str)], secs: 
 }
 
 /// A notification with one button that runs `then` when pressed (in the background).
-pub fn offer(icon: &str, title: &str, body: &str, button: &str, then: impl FnOnce() + Send + 'static) {
+pub fn offer(icon: &str, title: &str, body: &str, button: &str, hints: Vec<String>, then: impl FnOnce() + Send + 'static) {
     let (icon, title, body, button) = (icon.to_string(), title.to_string(), body.to_string(), button.to_string());
     std::thread::spawn(move || {
-        if ask(&icon, &title, &body, &[("go", &button)], 15).is_some() {
+        let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+        if ask(&icon, &title, &body, &[("go", &button)], 15, &hints).is_some() {
             then();
         }
     });

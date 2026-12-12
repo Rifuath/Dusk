@@ -38,7 +38,9 @@
   kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
   one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
   last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`
-  copies. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
+  copies. Files you received with LocalSend show as small pictures (other files as their icon), and
+  Enter or **Open the folder** opens where they are; a transfer is one row, and an offer you
+  didn't answer stays as *missed*. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
   the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
   apps can opt out of history by marking a notification transient. Turn it off in Settings →
   Panels & alerts.

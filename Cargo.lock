@@ -651,6 +651,7 @@ dependencies = [
  "dusk-core",
  "dusk-pkg",
  "dusk-tray",
+ "image",
  "qrcode",
  "serde",
  "serde_json",

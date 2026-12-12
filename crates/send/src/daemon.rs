@@ -32,6 +32,8 @@ struct Session {
     total: u64,
     done_bytes: u64,
     note: Option<u32>,
+    /// This transfer in the notification history.
+    key: String,
     touched: Instant,
     last_note: Instant,
 }
@@ -133,7 +135,7 @@ fn route(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<Str
                 // the file in flight is removed by upload() when its connection drops;
                 // finished files stay (they're complete and you accepted them)
                 let s = s.take().unwrap();
-                note::show(s.note, ICON, &format!("{} cancelled", s.from), "Nothing more will arrive.", 6);
+                note::show_with(s.note, ICON, &format!("{} cancelled", s.from), "Nothing more will arrive.", 6, &[&note::about(&s.key)]);
             }
             (200, None)
         }
@@ -157,7 +159,7 @@ fn prepare(p: Prepare, ip: IpAddr, sh: &Shared) -> (u16, Option<String>) {
         let text = text.join("\n\n");
         let shown: String = text.chars().take(400).collect();
         let copy = text.clone();
-        note::offer("mail-message-new", &format!("Message from {from}"), &shown, "Copy", move || copy_text(&copy));
+        note::offer("mail-message-new", &format!("Message from {from}"), &shown, "Copy", vec![], move || copy_text(&copy));
         return (204, None);
     }
 
@@ -187,23 +189,30 @@ fn prepare(p: Prepare, ip: IpAddr, sh: &Shared) -> (u16, Option<String>) {
     if names.len() > 3 {
         list += &format!(" and {} more", names.len() - 3);
     }
+    // one row in the history for the whole transfer: the offer, then what came of it
+    let key = proto::random_hex(8);
+    let asked = Instant::now();
     let answer = note::ask(
         ICON,
         &format!("{from} wants to send {}", sort::describe(&cats)),
         &format!("{list} · {}", sort::human(total)),
         &[("accept", "Accept"), ("decline", "Decline")],
         ASK_SECS,
+        &[&note::about(&key)],
     );
     *sh.asking.lock().unwrap() = false;
     if answer.as_deref() != Some("accept") {
+        if answer.is_none() && asked.elapsed() >= Duration::from_secs(ASK_SECS) {
+            let _ = dusk_core::notes::mark_missed(&dusk_core::sys::cache_dir().join("notes"), &key);
+        }
         return (403, None);
     }
 
     let id = proto::random_hex(16);
     let files: HashMap<String, Incoming> = p.files.into_iter().map(|(k, meta)| (k, Incoming { meta, token: proto::random_hex(16), saved: None })).collect();
     let reply = Prepared { session_id: id.clone(), files: files.iter().map(|(k, f)| (k.clone(), f.token.clone())).collect() };
-    let n = note::show(None, ICON, &format!("Receiving from {from}"), &format!("{} · {}", sort::describe(&cats), sort::human(total)), 600);
-    *sh.session.lock().unwrap() = Some(Session { id, from, ip, files, total, done_bytes: 0, note: n, touched: Instant::now(), last_note: Instant::now() });
+    let n = note::show_with(None, ICON, &format!("Receiving from {from}"), &format!("{} · {}", sort::describe(&cats), sort::human(total)), 600, &[note::PASSING]);
+    *sh.session.lock().unwrap() = Some(Session { id, from, ip, files, total, done_bytes: 0, note: n, key, touched: Instant::now(), last_note: Instant::now() });
     (200, serde_json::to_string(&reply).ok())
 }
 
@@ -235,7 +244,7 @@ fn upload(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<St
                 if s.last_note.elapsed() > Duration::from_millis(900) && s.total > 0 {
                     s.last_note = Instant::now();
                     let pct = ((s.done_bytes + n) * 100 / s.total).min(100);
-                    note::show(s.note, ICON, &format!("Receiving from {}", s.from), &format!("{pct}% · {} of {}", sort::human(s.done_bytes + n), sort::human(s.total)), 600);
+                    note::show_with(s.note, ICON, &format!("Receiving from {}", s.from), &format!("{pct}% · {} of {}", sort::human(s.done_bytes + n), sort::human(s.total)), 600, &[note::PASSING]);
                 }
             }
         })?;
@@ -273,7 +282,8 @@ fn upload(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<St
 }
 
 fn finished(s: &Session, root: &std::path::Path, from: &str, note_id: Option<u32>) {
-    let saved: Vec<PathBuf> = s.files.values().filter_map(|f| f.saved.clone()).collect();
+    let mut saved: Vec<PathBuf> = s.files.values().filter_map(|f| f.saved.clone()).collect();
+    saved.sort();
     let cats: Vec<&str> = s.files.values().map(|f| sort::category(&f.meta.file_name, &f.meta.file_type)).collect();
     // open the one subfolder they all went to, else Downloads itself
     let folder = match saved.first().and_then(|p| p.parent()) {
@@ -285,13 +295,17 @@ fn finished(s: &Session, root: &std::path::Path, from: &str, note_id: Option<u32
         note::close(id);
     }
     let title = format!("Received {} from {from}", sort::describe(&cats));
-    let body = if saved.len() == 1 {
-        format!("{} · in {shown}", saved[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-    } else {
-        format!("Saved in {shown}")
-    };
+    let names: Vec<String> = saved.iter().take(3).filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
+    let mut list = names.join(", ");
+    if saved.len() > names.len() {
+        list += &format!(" and {} more", saved.len() - names.len());
+    }
+    // (the text of a notification is markup)
+    let body = format!("{list}\nSaved to {shown}").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let got = dusk_core::notes::Received { from: from.into(), folder: folder.clone(), count: saved.len(), files: saved.iter().take(dusk_core::notes::Received::MAX).cloned().collect() };
+    let hints = vec![note::about(&s.key), note::received(&got)];
     let open = if saved.len() == 1 { saved[0].clone() } else { folder };
-    note::offer(ICON, &title, &body, "Open", move || {
+    note::offer(ICON, &title, &body, "Open", hints, move || {
         let _ = std::process::Command::new("xdg-open").arg(open).spawn();
     });
 }

@@ -170,6 +170,8 @@ impl Server {
                 summary: summary.clone(),
                 body: body.clone(),
                 icon: icon.clone().unwrap_or_default(),
+                key: hint_str(&hints, "x-dusk-key").unwrap_or_default(),
+                got: hint_str(&hints, "x-dusk-received").and_then(|s| dusk_core::notes::Received::decode(&s)),
             };
             let _ = dusk_core::notes::append(&sys::cache_dir().join("notes"), &n);
         }
