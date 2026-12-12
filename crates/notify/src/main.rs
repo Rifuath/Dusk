@@ -5,6 +5,9 @@
 //! * Popups stack at the top centre under the bar. Hovering pauses the countdown (the thin
 //!   line at the bottom); click to dismiss (and trigger the app's default action);
 //!   right-click dismisses everything. Critical ones stay until clicked.
+//! * Keys: popups never take the keyboard by themselves. `dusk-notify focus` (mod+g) hands it
+//!   to the newest one that asks something: Enter presses the lit button, h l choose, y n
+//!   accept / decline, j k the next popup, x closes it, Esc lets go.
 //! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a track
 //!   starts or changes, a card with cover art and ⏮ ⏯ ⏭ buttons appears.
 //! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
@@ -16,7 +19,7 @@
 
 use chrono::Local;
 use dusk_core::ui::{self, BtnKind, Kit};
-use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::theme::{Palette, Rgb};
 use dusk_core::{glyphs, icons, sys, Config};
 use std::collections::HashMap;
@@ -34,6 +37,11 @@ const W: u16 = 380;
 const PATH: &str = "/org/freedesktop/Notifications";
 const IFACE: &str = "org.freedesktop.Notifications";
 const MEDIA_ID: u32 = u32::MAX;
+const KEYS_PATH: &str = "/org/dusk/Notify";
+const KEYS_IFACE: &str = "org.dusk.Notify";
+/// The keyboard is let go after this long without a key: the lock screen can't lock while
+/// something else holds it.
+const KEYS_IDLE: Duration = Duration::from_secs(15);
 
 /// Picture attached to a notification (raw pixels already decoded on the D-Bus thread).
 #[derive(Clone)]
@@ -72,7 +80,28 @@ enum Cmd {
     Show(Box<Note>),
     Close(u32),
     Media(Option<Track>),
+    /// Hand the keyboard to a popup (mod+g).
+    Focus,
     X(Event),
+}
+
+/// `dusk-notify focus` asks the running one through this.
+struct Keys(std::sync::Mutex<Sender<Cmd>>);
+
+#[zbus::interface(name = "org.dusk.Notify")]
+impl Keys {
+    fn focus(&self) {
+        if let Ok(tx) = self.0.lock() {
+            let _ = tx.send(Cmd::Focus);
+        }
+    }
+}
+
+/// The popup that has the keyboard, and which of its buttons is lit.
+struct Focus {
+    id: u32,
+    sel: usize,
+    until: Instant,
 }
 
 struct Server {
@@ -237,10 +266,20 @@ struct Popup {
     hovered: bool,
     /// The pointer, while it's over the popup (its buttons light up under it).
     mouse: Option<(f64, f64)>,
+    /// It has the keyboard: which of its buttons is lit.
+    sel: Option<usize>,
     pic: Option<cairo::ImageSurface>,
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("focus") {
+        let asked = session_builder().and_then(|b| b.build()).and_then(|c| c.call_method(Some(IFACE), KEYS_PATH, Some(KEYS_IFACE), "Focus", &()).map(|_| ()));
+        if let Err(e) = asked {
+            eprintln!("dusk-notify: couldn't reach the running dusk-notify: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         eprintln!("dusk-notify: {e}");
         std::process::exit(1);
@@ -258,7 +297,8 @@ fn run() -> Res<()> {
     let mut conn = None;
     for _ in 0..30 {
         let server = Server { tx: tx.clone(), next: next.clone(), default_timeout, history, sid };
-        match session_builder()?.name(IFACE)?.serve_at(PATH, server)?.build() {
+        let keys = Keys(std::sync::Mutex::new(tx.clone()));
+        match session_builder()?.name(IFACE)?.serve_at(PATH, server)?.serve_at(KEYS_PATH, keys)?.build() {
             Ok(c) => {
                 conn = Some(c);
                 break;
@@ -292,10 +332,19 @@ fn run() -> Res<()> {
 
     let mut pops: Vec<Popup> = vec![];
     let mut last_track: Option<Track> = None;
+    let mut focus: Option<Focus> = None;
+    let mut keymap = Keymap::load(&xc)?;
     loop {
         // wake for the soonest expiry, or 5×/s while a countdown line is visible
         let soonest = pops.iter().filter_map(|p| p.deadline).min();
         let wait = soonest.map(|d| d.saturating_duration_since(Instant::now()).min(Duration::from_millis(200)));
+        let wait = match &focus {
+            Some(f) => {
+                let left = f.until.saturating_duration_since(Instant::now());
+                Some(wait.map_or(left, |w| w.min(left)))
+            }
+            None => wait,
+        };
         let msg = match wait {
             Some(w) => match rx.recv_timeout(w) {
                 Ok(m) => Some(m),
@@ -341,6 +390,61 @@ fn run() -> Res<()> {
                 upsert(&xc, &mut pops, kind, pic, &k, x0, start_y)?;
                 relayout = true;
             }
+            Some(Cmd::Focus) => {
+                // the newest one that asks something, or else the newest, or else the music
+                let asks = |p: &&Popup| matches!(&p.kind, Kind::Note(n) if n.actions.iter().any(|(k, _)| k != "default"));
+                let note = |p: &&Popup| matches!(p.kind, Kind::Note(_));
+                let to = pops.iter().find(asks).or_else(|| pops.iter().find(note)).or(pops.first()).map(|p| p.kind.id());
+                if let Some(id) = to {
+                    keymap = Keymap::load(&xc)?;
+                    take_keys(&xc, &mut pops, &mut focus, id)?;
+                    relayout = true;
+                }
+            }
+            Some(Cmd::X(Event::KeyPress(e))) if focus.is_some() => {
+                let (id, sel) = focus.as_ref().map(|f| (f.id, f.sel)).unwrap_or_default();
+                let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                let btns = buttons_of(&pops, id);
+                if let Some(f) = focus.as_mut() {
+                    f.until = Instant::now() + KEYS_IDLE;
+                }
+                let held = e.state.intersects(KeyButMask::MOD1 | KeyButMask::MOD4);
+                // what to press (None: the popup itself, as a click on it)
+                let mut press: Option<Option<Btn>> = None;
+                let mut step = 0i32;
+                match (key, ctrl) {
+                    (Key::Escape | Key::Char('q'), false) | (Key::Char('[' | 'c'), true) => let_go(&xc, &mut pops, &mut focus)?,
+                    // mod+g again
+                    (Key::Char('g'), false) if held => let_go(&xc, &mut pops, &mut focus)?,
+                    _ if held || ctrl => {}
+                    (Key::Enter | Key::Char(' '), _) => press = Some(btns.get(sel).cloned()),
+                    (Key::Char(c @ '1'..='9'), _) => press = btns.get(c as usize - '1' as usize).cloned().map(Some),
+                    (Key::Char(c @ ('y' | 'n')), _) => press = answer(&pops, id, c == 'y').map(|key| Some(Btn::Action(key))),
+                    (Key::Char('x') | Key::Delete, _) => press = Some(Some(Btn::Close)),
+                    (Key::Char('h') | Key::Left, _) => step = -1,
+                    (Key::Char('l') | Key::Right | Key::Tab, _) => step = 1,
+                    (Key::Char(c @ ('j' | 'k')), _) => {
+                        move_focus(&xc, &mut pops, &mut focus, c == 'j')?;
+                    }
+                    (Key::Down, _) => move_focus(&xc, &mut pops, &mut focus, true)?,
+                    (Key::Up, _) => move_focus(&xc, &mut pops, &mut focus, false)?,
+                    _ => {}
+                }
+                if let (true, Some(f)) = (step != 0 && !btns.is_empty(), focus.as_mut()) {
+                    f.sel = (sel as i32 + step).clamp(0, btns.len() as i32 - 1) as usize;
+                }
+                if let Some(b) = press {
+                    let at = pops.iter().position(|p| p.kind.id() == id).unwrap_or(0);
+                    let closing = matches!(b, Some(Btn::Close));
+                    act(&xc, &conn, &mut pops, id, b);
+                    // closed with x: on to the one that took its place
+                    if closing && !pops.is_empty() {
+                        let next = pops[at.min(pops.len() - 1)].kind.id();
+                        take_keys(&xc, &mut pops, &mut focus, next)?;
+                    }
+                }
+                relayout = true;
+            }
             Some(Cmd::Media(None)) => {
                 // player gone
                 close(&xc, &conn, &mut pops, MEDIA_ID, 3);
@@ -358,7 +462,7 @@ fn run() -> Res<()> {
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
                         p.total = Some(media_timeout);
                         p.left = Some(media_timeout);
-                        p.deadline = if p.hovered { None } else { Some(Instant::now() + media_timeout) };
+                        p.deadline = if p.hovered || p.sel.is_some() { None } else { Some(Instant::now() + media_timeout) };
                     }
                     relayout = true;
                 } else if visible {
@@ -378,7 +482,8 @@ fn run() -> Res<()> {
                     draw(&xc, p, &k)?;
                 }
             }
-            Some(Cmd::X(Event::EnterNotify(e))) => {
+            // (a grab makes such events too, without the pointer moving: not those)
+            Some(Cmd::X(Event::EnterNotify(e))) if e.mode == NotifyMode::NORMAL => {
                 if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
                     p.hovered = true;
                     if let Some(d) = p.deadline.take() {
@@ -387,7 +492,7 @@ fn run() -> Res<()> {
                     draw(&xc, p, &k)?;
                 }
             }
-            Some(Cmd::X(Event::LeaveNotify(e))) => {
+            Some(Cmd::X(Event::LeaveNotify(e))) if e.mode == NotifyMode::NORMAL => {
                 if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
                     p.hovered = false;
                     p.mouse = None;
@@ -395,7 +500,7 @@ fn run() -> Res<()> {
                         // give at least a couple of seconds after you move away
                         let l = l.max(Duration::from_secs(2)).min(t);
                         p.left = Some(l);
-                        p.deadline = Some(Instant::now() + l);
+                        p.deadline = p.sel.is_none().then(|| Instant::now() + l);
                     }
                     draw(&xc, p, &k)?;
                 }
@@ -412,47 +517,33 @@ fn run() -> Res<()> {
                 }
             }
             Some(Cmd::X(Event::ButtonPress(e))) => {
-                if e.detail == 3 {
-                    let ids: Vec<u32> = pops.iter().map(|p| p.kind.id()).collect();
-                    for id in ids {
-                        close(&xc, &conn, &mut pops, id, 2);
+                let (bx, by) = (e.event_x as f64, e.event_y as f64);
+                let on = pops.iter().find(|p| p.win == e.event && hot(Some((bx, by)), (0.0, 0.0, W as f64, p.h as f64))).map(|p| (p.kind.id(), p.win));
+                match on {
+                    // beside the popups, while one has the keyboard: let go
+                    None => let_go(&xc, &mut pops, &mut focus)?,
+                    Some(_) if e.detail == 3 => {
+                        let ids: Vec<u32> = pops.iter().map(|p| p.kind.id()).collect();
+                        for id in ids {
+                            close(&xc, &conn, &mut pops, id, 2);
+                        }
                     }
-                    relayout = true;
-                } else if let Some(p) = pops.iter().find(|p| p.win == e.event) {
-                    let id = p.kind.id();
-                    let (bx, by) = (e.event_x as f64, e.event_y as f64);
-                    let btn = BUTTONS.with(|b| {
-                        b.borrow().get(&p.win).and_then(|v| v.iter().find(|(x, y, w, h, _)| bx >= *x && bx < x + w && by >= *y && by < y + h).map(|b| b.4.clone()))
-                    });
-                    let player = match &p.kind {
-                        Kind::Media(t) => t.player.clone(),
-                        _ => String::new(),
-                    };
-                    let default = matches!(&p.kind, Kind::Note(n) if n.actions.iter().any(|(k, _)| k == "default"));
-                    match btn {
-                        Some(Btn::Player(cmd)) => {
-                            sys::spawn(&format!("playerctl -p '{}' {cmd}", player.replace('\'', "")));
-                        }
-                        Some(Btn::Action(key)) => {
-                            let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, key.as_str()));
-                            close(&xc, &conn, &mut pops, id, 2);
-                            relayout = true;
-                        }
-                        Some(Btn::Close) => {
-                            close(&xc, &conn, &mut pops, id, 2);
-                            relayout = true;
-                        }
-                        None => {
-                            if default {
-                                let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, "default"));
-                            }
-                            close(&xc, &conn, &mut pops, id, 2);
-                            relayout = true;
-                        }
+                    Some((id, win)) => {
+                        let btn = BUTTONS.with(|b| b.borrow().get(&win).and_then(|v| v.iter().find(|(x, y, w, h, _)| hot(Some((bx, by)), (*x, *y, *w, *h))).map(|b| b.4.clone())));
+                        act(&xc, &conn, &mut pops, id, btn);
                     }
                 }
+                relayout = true;
             }
             Some(Cmd::X(_)) => {}
+        }
+        // the popup with the keyboard is gone, or nothing was pressed for a while
+        if focus.as_ref().is_some_and(|f| f.until <= Instant::now() || !pops.iter().any(|p| p.kind.id() == f.id)) {
+            let_go(&xc, &mut pops, &mut focus)?;
+            relayout = true;
+        }
+        for p in pops.iter_mut() {
+            p.sel = focus.as_ref().filter(|f| f.id == p.kind.id()).map(|f| f.sel);
         }
         if relayout {
             let mut y = start_y;
@@ -466,6 +557,105 @@ fn run() -> Res<()> {
         }
     }
     Ok(())
+}
+/// The buttons of a popup, without its close button.
+fn buttons_of(pops: &[Popup], id: u32) -> Vec<Btn> {
+    let Some(p) = pops.iter().find(|p| p.kind.id() == id) else { return vec![] };
+    BUTTONS.with(|b| b.borrow().get(&p.win).map(|v| v.iter().map(|b| b.4.clone()).filter(|b| !matches!(b, Btn::Close)).collect()).unwrap_or_default())
+}
+
+/// What `y` or `n` presses: only on a popup with two answers, the second one a refusal
+/// ("Accept", "Decline").
+fn answer(pops: &[Popup], id: u32, yes: bool) -> Option<String> {
+    let Kind::Note(n) = &pops.iter().find(|p| p.kind.id() == id)?.kind else { return None };
+    yes_no(&n.actions).map(|(y, n)| if yes { y } else { n }.to_string())
+}
+
+fn yes_no(actions: &[(String, String)]) -> Option<(&str, &str)> {
+    let mut a = actions.iter().filter(|(k, _)| k != "default");
+    let (yes, no) = (a.next()?, a.next()?);
+    let refuses = ["decline", "deny", "reject", "refuse", "cancel", "ignore", "dismiss", "no", "not now"].contains(&no.1.to_lowercase().as_str());
+    (a.next().is_none() && refuses).then_some((yes.0.as_str(), no.0.as_str()))
+}
+
+/// Give the keyboard to the popup `id`; its countdown waits meanwhile.
+fn take_keys(xc: &Xc, pops: &mut [Popup], focus: &mut Option<Focus>, id: u32) -> Res<()> {
+    let Some(win) = pops.iter().find(|p| p.kind.id() == id).map(|p| p.win) else { return Ok(()) };
+    // i3 holds the keyboard until mod+g is let go
+    let mut got = false;
+    for _ in 0..40 {
+        if xc.try_grab(win)? {
+            got = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !got {
+        xc.ungrab()?;
+    }
+    resume(pops, focus);
+    if !got {
+        return Ok(());
+    }
+    if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == id) {
+        if let Some(d) = p.deadline.take() {
+            p.left = Some(d.saturating_duration_since(Instant::now()));
+        }
+        // music: play / pause is the one in the middle
+        let sel = usize::from(id == MEDIA_ID);
+        p.sel = Some(sel);
+        *focus = Some(Focus { id, sel, until: Instant::now() + KEYS_IDLE });
+    }
+    Ok(())
+}
+
+/// The popup that had the keyboard counts down again.
+fn resume(pops: &mut [Popup], focus: &mut Option<Focus>) {
+    let Some(f) = focus.take() else { return };
+    if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == f.id) {
+        p.sel = None;
+        if let (Some(l), Some(t), false) = (p.left, p.total, p.hovered) {
+            let l = l.max(Duration::from_secs(2)).min(t);
+            p.left = Some(l);
+            p.deadline = Some(Instant::now() + l);
+        }
+    }
+}
+
+fn let_go(xc: &Xc, pops: &mut [Popup], focus: &mut Option<Focus>) -> Res<()> {
+    if focus.is_some() {
+        xc.ungrab()?;
+        resume(pops, focus);
+    }
+    Ok(())
+}
+
+/// The keyboard to the popup below (or above).
+fn move_focus(xc: &Xc, pops: &mut [Popup], focus: &mut Option<Focus>, down: bool) -> Res<()> {
+    let Some(at) = focus.as_ref().and_then(|f| pops.iter().position(|p| p.kind.id() == f.id)) else { return Ok(()) };
+    let to = if down { (at + 1).min(pops.len() - 1) } else { at.saturating_sub(1) };
+    if to != at {
+        take_keys(xc, pops, focus, pops[to].kind.id())?;
+    }
+    Ok(())
+}
+
+/// Press a button of the popup `id` (None: the popup itself).
+fn act(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: u32, btn: Option<Btn>) {
+    let Some(p) = pops.iter().find(|p| p.kind.id() == id) else { return };
+    let invoke = |key: &str| {
+        let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, key));
+    };
+    match (btn, &p.kind) {
+        (Some(Btn::Player(cmd)), Kind::Media(t)) => {
+            sys::spawn(&format!("playerctl -p '{}' {cmd}", t.player.replace('\'', "")));
+            return;
+        }
+        (Some(Btn::Action(key)), _) => invoke(&key),
+        (None, Kind::Note(n)) if n.actions.iter().any(|(k, _)| k == "default") => invoke("default"),
+        _ => {}
+    }
+    close(xc, conn, pops, id, 2);
 }
 
 /// Create or replace the popup for this id (media card always sits on top).
@@ -487,7 +677,7 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         p.pic = pic;
         p.total = total;
         p.left = total;
-        p.deadline = if p.hovered { None } else { total.map(|t| Instant::now() + t) };
+        p.deadline = if p.hovered || p.sel.is_some() { None } else { total.map(|t| Instant::now() + t) };
         p.shown_at = Local::now().format("%H:%M").to_string();
         return Ok(());
     }
@@ -523,6 +713,7 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         deadline: total.map(|t| Instant::now() + t),
         hovered: false,
         mouse: None,
+        sel: None,
         pic,
     };
     if id == MEDIA_ID {
@@ -709,7 +900,7 @@ fn draw(xc: &Xc, p: &Popup, k: &Kit) -> Res<()> {
         (Some(l), Some(t)) if !p.hovered => Some((l.as_secs_f64() / t.as_secs_f64().max(0.01)).clamp(0.0, 1.0)),
         _ => None,
     };
-    let (surf, buttons) = render(k, &p.kind, p.pic.as_ref(), p.h, &p.shown_at, p.hovered, p.mouse, frac)?;
+    let (surf, buttons) = render(k, &p.kind, p.pic.as_ref(), p.h, &p.shown_at, p.hovered, p.mouse, p.sel, frac)?;
     // remember hit areas (draw only has &Popup; store through interior copy)
     BUTTONS.with(|b| b.borrow_mut().insert(p.win, buttons));
     xc.put_surface(p.win, p.gc, &surf, 0, 0)?;
@@ -721,7 +912,7 @@ type Hits = Vec<(f64, f64, f64, f64, Btn)>;
 
 /// The picture of a popup and what can be clicked on it. `left`: how much of its time is left.
 #[allow(clippy::too_many_arguments)]
-fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &str, hovered: bool, mouse: Option<(f64, f64)>, left: Option<f64>) -> Res<(cairo::ImageSurface, Hits)> {
+fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &str, hovered: bool, mouse: Option<(f64, f64)>, sel: Option<usize>, left: Option<f64>) -> Res<(cairo::ImageSurface, Hits)> {
     let pal = &k.p;
     let surf = x::new_surface(W, h);
     let (w, h) = (W as f64, h as f64);
@@ -760,7 +951,21 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
             if critical && n.timeout.is_none() {
                 meta.push_str(" · stays until you close it");
             }
-            k.s.draw_clipped(&cr, &meta, TEXT_X, meta_y, TEXT_W, k.quiet);
+            let shown: Vec<&str> = n.actions.iter().filter(|(k, _)| k != "default").take(3).map(|(_, l)| l.as_str()).collect();
+            if let Some(i) = sel {
+                // what Enter will do, then the other keys
+                let enter = match shown.get(i) {
+                    Some(l) => l,
+                    None if n.actions.is_empty() => "close",
+                    None => "open",
+                };
+                let more = if yes_no(&n.actions).is_some() { " · y / n" } else if shown.len() > 1 { " · h l choose" } else { "" };
+                let close = if enter == "close" { "" } else { " · x close" };
+                meta = format!("⏎ {enter}{more}{close} · Esc");
+            } else if !shown.is_empty() {
+                meta.push_str(" · mod+g for keys");
+            }
+            k.s.draw_clipped(&cr, &meta, TEXT_X, meta_y, TEXT_W, if sel.is_some() { pal.subtext1 } else { k.quiet });
             // the first one is what it's asking for
             let mut bx = TEXT_X;
             let by = meta_y + 16.0;
@@ -770,7 +975,7 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
                     break;
                 }
                 let r = (bx, by, bw, ACTION_H);
-                k.btn(&cr, r, label, if i == 0 { BtnKind::Main } else { BtnKind::Plain }, hot(mouse, r), false);
+                k.btn(&cr, r, label, if i == 0 { BtnKind::Main } else { BtnKind::Plain }, hot(mouse, r), sel == Some(i));
                 buttons.push((r.0, r.1, r.2, r.3, Btn::Action(key.clone())));
                 bx += bw + 8.0;
             }
@@ -799,6 +1004,9 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
                     (false, false) => pal.surface0,
                 };
                 fill_rounded(&cr, r.0, r.1, r.2, r.3, 17.0, bg);
+                if sel == Some(i) {
+                    k.ring(&cr, r.0, r.1, r.2, r.3, 17.0);
+                }
                 k.i.draw_centered(&cr, g, r.0 + 17.0, r.1 + 17.0, if i == 1 { pal.crust } else { pal.text });
                 buttons.push((r.0, r.1, r.2, r.3, Btn::Player(cmd)));
             }
@@ -829,7 +1037,7 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
     if critical {
         fill_rounded(&cr, 0.0, 20.0, 3.0, 36.0, 1.5, pal.red);
     }
-    let edge = if critical { pal.red.mix(pal.base, 0.2) } else if hovered { pal.overlay0 } else { pal.surface1 };
+    let edge = if critical { pal.red.mix(pal.base, 0.2) } else if sel.is_some() { pal.lavender } else if hovered { pal.overlay0 } else { pal.surface1 };
     k.edge(&cr, 0.0, 0.0, w, h, ui::RADIUS, edge, 1.5);
     drop(cr);
     Ok((surf, buttons))
@@ -857,6 +1065,14 @@ mod tests {
         assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
         assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
         }
+
+    #[test]
+    fn yes_and_no() {
+        let a = |v: &[(&str, &str)]| v.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<Vec<_>>();
+        assert_eq!(yes_no(&a(&[("accept", "Accept"), ("decline", "Decline")])), Some(("accept", "decline")));
+        assert_eq!(yes_no(&a(&[("open", "Open"), ("folder", "Folder")])), None);
+        assert_eq!(yes_no(&a(&[("copy", "Copy")])), None);
+    }
 
     /// DUSK_NOTIFY_PNG=dir cargo test -p dusk-notify pictures
     #[test]
@@ -886,8 +1102,13 @@ mod tests {
             ("5-title", note("Only a title", "", 1, &[]), false, Some(0.9)),
             ("6-music", Kind::Media(track), false, Some(0.8)),
         ];
+        let keys = [("11-keys", note("Pixel 8 wants to send 1 video", "VID_2041.mp4 · 48.2 MB", 1, &ask)), ("12-keys-plain", note("Only a title", "", 1, &[])), ("13-keys-music", Kind::Media(Track { playing: true, title: "Weightless".into(), player: "mpv".into(), ..Default::default() }))];
+        for (n, kind) in keys {
+            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", false, None, Some(usize::from(n.ends_with("music"))), None).unwrap();
+            s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
+        }
         for (n, kind, hover, left) in all {
-            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", hover, hover.then_some((90.0, 95.0)), left).unwrap();
+            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", hover, hover.then_some((90.0, 95.0)), None, left).unwrap();
             s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
         }
 }

@@ -305,6 +305,9 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             k => ("Apps".into(), format!("dusk-pick {k}")),
         };
     }
+    if w.contains(&"dusk-notify") && w.contains(&"focus") {
+        return ("Apps".into(), "Answer the notification on screen (y n, Enter, Esc)".into());
+    }
     if w.contains(&"dusk-notes") {
         return ("Apps".into(), "Notes: show or hide (today's class while a session runs)".into());
     }

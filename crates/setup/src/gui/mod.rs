@@ -1831,6 +1831,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Shift+d", "storage"),
         ("mod+m", "system monitor"),
         ("mod+n", "notifications"),
+        ("mod+g", "answer a notification"),
         ("mod+grave", "dropdown terminal"),
         ("mod+period", "emoji"),
         ("mod+Shift+n", "Wi-Fi"),

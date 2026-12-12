@@ -23,6 +23,7 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
+| `mod+g` | the keyboard to the notification on screen: Enter presses the lit button, `h l` or `1`–`3` choose, `y` / `n` accept / decline, `j k` the next one, `x` closes it, Esc goes back to your window |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
 | `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
 | `mod+u` | updates waiting (and the Arch news to read first): the Packages popup's Updates view |

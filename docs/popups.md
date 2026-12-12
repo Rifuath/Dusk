@@ -252,7 +252,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
   Panels & alerts, or `dusk-send on`. While it's on, other devices see this one by its name
   (your hostname, or the one you set in Settings).
 - **Every offer asks first**: a notification says who wants to send what ("Pixel 8 wants to
-  send 3 photos · IMG_2041.jpg, … · 12.4 MB") with **Accept** and **Decline**; no answer in a
+  send 3 photos · IMG_2041.jpg, … · 12.4 MB") with **Accept** and **Decline** (`mod+g`, then `y` or `n`); no answer in a
   minute declines it. While it arrives the notification shows the progress, and at the end
   **Open** shows the file or its folder. Text messages show in a notification with **Copy**.
 - **Sorted into Downloads**: files go to `~/Downloads/Pictures`, `Videos`, `Music`,

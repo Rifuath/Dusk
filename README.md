@@ -56,6 +56,7 @@ asks before it swaps your login manager. Flags, each step, and VMs: [Install](do
 | `mod+Tab` | window switcher |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |
+| `mod+g` | answer the notification on screen with keys |
 | `mod+grave` | dropdown terminal |
 | `mod+comma` | Dusk Settings |
 | `Print` | screenshot |
