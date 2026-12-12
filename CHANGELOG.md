@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.52.0 | Packages and Updates are one popup with four views; every question pacman or yay asks comes to you, with what it is about to do; the logo on the bar is centred |
 | 0.51.0 | A new look for every popup, notification and window (the bar stays): clearer text and cards, one header and one key line that says what Enter will do; `?` lists every key; removing things can be undone with `u` (clipboard, Notes); empty and failed lists say what to do next; Settings counts your changes and can undo them |
 | 0.50.7 | Lock screen: more room between your name and the password field |
 | 0.50.6 | Packages: every question a job waits on comes up as a popup |
