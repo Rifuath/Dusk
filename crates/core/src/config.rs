@@ -29,6 +29,7 @@ pub struct Config {
     pub touchpad: TouchpadConfig,
     pub mouse: MouseConfig,
     pub localsend: LocalSendConfig,
+    pub hotspot: HotspotConfig,
     pub term: TermConfig,
     pub notes: NotesConfig,
     pub keyboard: KeyboardConfig,
@@ -146,6 +147,15 @@ impl Default for TermConfig {
             drop_size: 34,
         }
     }
+}
+
+/// The hotspot in quick settings (its name and password live in NetworkManager).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotspotConfig {
+    /// How much all devices together may use, up and down, each time it's on, in MB
+    /// (1000 = 1 GB). 0 = no limit.
+    pub data_limit_mb: u64,
 }
 
 /// LocalSend: receive files from phones and PCs nearby (dusk-send), send from a popup.
@@ -450,6 +460,7 @@ impl Default for Config {
             touchpad: TouchpadConfig::default(),
             mouse: MouseConfig::default(),
             localsend: LocalSendConfig::default(),
+            hotspot: HotspotConfig::default(),
             notes: NotesConfig::default(),
             keyboard: KeyboardConfig::default(),
             term: TermConfig::default(),

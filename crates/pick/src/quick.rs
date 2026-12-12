@@ -5,7 +5,7 @@
 //!
 //! Wi-Fi, Bluetooth, Hotspot and GPU also have a details page inside the panel (the › on the
 //! tile): networks or devices to connect to, the connected network as a QR code to share,
-//! the hotspot's name, password and QR code.
+//! the hotspot's name, password and QR code, its lock and data limit, and who's on it.
 //!
 //! Keys are vim-style:
 //!   h j k l (or arrows)  move; on a slider h / l change it by 5 (H / L by 1)
@@ -20,6 +20,7 @@
 //!   h / Esc / Backspace         back           t           on / off
 //!   s                           share as QR    r           scan again
 //!   dd                          forget         y           copy the password (QR view)
+//!   h l / H L on the data limit: less, more (Esc goes back)
 //!   q                           close the panel
 //! Mouse works too: click, drag or scroll the sliders, click a tile's › or right-click it for
 //! its details.
@@ -33,6 +34,7 @@ use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, EDGE, FOOT, INSET, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,6 +52,9 @@ const LAST_H: f64 = 52.0;
 const MORE_W: f64 = 28.0;
 /// A details page: rows, the text entry block, and how tall it is on its own.
 const ROW_H: f64 = ROW1;
+/// The data limit's slider, between its name and its value.
+const LIMIT_X: f64 = 136.0;
+const LIMIT_W: f64 = 124.0;
 const INPUT_H: f64 = 72.0;
 const PAGE_H: f64 = 388.0;
 /// Corner radius of every tile, slider and button.
@@ -62,7 +67,7 @@ const KEYS: &[ui::Keys] = &[
 ];
 const PAGE_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("h", "back")]),
-    ("Do", &[("⏎", "join, change, choose"), ("t", "on, off"), ("r", "scan again"), ("s", "share as QR code"), ("y", "copy its password"), ("dd", "forget it")]),
+    ("Do", &[("⏎", "join, change, pause"), ("h/l", "the data limit"), ("t", "on, off"), ("r", "scan again"), ("s", "share as QR code"), ("y", "copy its password"), ("dd", "forget it")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -95,6 +100,10 @@ const G_QR: &str = "\u{f0432}";
 const G_PENCIL: &str = "\u{f03eb}";
 const G_KEY: &str = "\u{f0306}";
 const G_WARN: &str = "\u{f0026}";
+const G_UNLOCK: &str = "\u{f0fc6}";
+const G_LIMIT: &str = "\u{f04c5}";
+const G_PHONE: &str = "\u{f011c}";
+const G_LAPTOP: &str = "\u{f0322}";
 const G_GPU: &str = "\u{f08ae}";
 const G_SEND: &str = "\u{f048a}";
 const G_VAULT: &str = "\u{f0306}";
@@ -165,6 +174,7 @@ struct State {
     hs_busy: bool,
     /// Name and password, read when the hotspot page opens.
     hs: Option<hotspot::Hotspot>,
+    hsp: HsPage,
     gpu: gpu::State,
     /// Turning the card on or off (~30 s: the boot image is rebuilt).
     gpu_busy: bool,
@@ -179,6 +189,23 @@ struct State {
     cpu_temp: Option<u32>,
     /// The last change asked for (redone with the password the first time).
     msi_pending: Option<(String, String)>,
+}
+
+/// The hotspot's devices, lock and data limit.
+#[derive(Default)]
+struct HsPage {
+    live: hotspot::Live,
+    /// The data limit in MB as the slider shows it (0: none).
+    limit: u64,
+    /// It was changed but isn't in use yet: it is once you stop moving it.
+    dirty: bool,
+    /// Counts the changes, so only the last one is put to use.
+    change: u32,
+    /// The page is open: keep `live` fresh.
+    watch: Arc<AtomicBool>,
+    watching: bool,
+    /// The last thing asked for was turning it off (when sudo wants the password).
+    turn_off: bool,
 }
 
 impl State {
@@ -202,6 +229,7 @@ impl State {
             hs_on: hotspot::is_on(),
             hs_busy: false,
             hs: None,
+            hsp: HsPage { limit: hotspot::limit_mb(), ..HsPage::default() },
             gpu: gpu::state(),
             gpu_busy: false,
             send_on: send_running(),
@@ -211,6 +239,14 @@ impl State {
             cpu_temp: msi::state().and_then(|m| m.cpu_temp).or_else(msi::cpu_temp),
             msi_pending: None,
         }
+    }
+}
+
+impl State {
+    /// sudo's password is for something about the running hotspot: an older Dusk started it, so
+    /// it has to start again with this one's helper.
+    fn hs_restart(&self) -> bool {
+        self.hs_on && !self.hsp.turn_off
     }
 }
 
@@ -243,6 +279,9 @@ enum Msg {
     Wifi(sys::WifiStatus),
     Bt(Option<(bool, Option<String>)>),
     Hs(hotspot::Hotspot),
+    HsLive(hotspot::Live),
+    /// The data limit hasn't moved for a moment (which change it was).
+    HsLimit(u32),
     /// An action finished: Ok(message) or Err(message) for the status line.
     Done(Result<String, String>),
     NeedNetPassword(sources::Item),
@@ -344,6 +383,12 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     let (mut row, mut col) = (0usize, 0usize);
     let mut dragging: Option<Item> = None;
     let mut detail: Option<Detail> = page.map(|pg| Detail { direct: true, ..open_page(pg, &mut st, &tx, &p) });
+    if st.hs_on {
+        // who's on it, for the tile
+        bg(&tx, |tx| {
+            let _ = tx.send(Msg::HsLive(hotspot::live()));
+        });
+    }
     let mut after: Option<String> = None;
     let paint = |st: &State, rows: &[Vec<(Item, x::Rect)>], d: Option<&Detail>, focus: (usize, usize), h: u16| match d {
         Some(d) => draw_detail(&xc, win, gc, &kit, st, d, h),
@@ -494,7 +539,12 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                if let Some(d) = detail.as_mut() {
+                if let Some(d) = detail.as_mut().filter(|d| d.drag) {
+                    d.drag = e.state.contains(KeyButMask::BUTTON1);
+                    if d.drag {
+                        redraw = set_hs_limit(&mut st, hotspot::limit_at((x - LIMIT_X) / LIMIT_W), &tx);
+                    }
+                } else if let Some(d) = detail.as_mut() {
                     redraw = detail_hover(d, &st, &p, x, y, rect.h as f64);
                 } else {
                     let held = e.state.contains(KeyButMask::BUTTON1);
@@ -514,6 +564,11 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                 }
             }
             Msg::X(_) => {}
+            Msg::HsLimit(n) => {
+                if st.hsp.dirty && n == st.hsp.change {
+                    commit_hs_limit(&mut st, &tx);
+                }
+            }
             Msg::NeedSudo(pg) => {
                 st.hs_busy = false;
                 st.gpu_busy = false;
@@ -539,6 +594,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             col = col.min(rows[row].len() - 1);
             redraw = true;
         }
+        st.hsp.watch.store(detail.as_ref().is_some_and(|d| d.page == Page::Hotspot), Ordering::Relaxed);
         // a page opened on its own grows with its list; the main page has its own height
         let want = match &detail {
             Some(d) => (rect.h as f64).max((TOP + detail_rows(d, &st, &p).len() as f64 * ROW_H + 8.0 + FOOT + if d.input.is_some() { INPUT_H } else { 0.0 }).min(h)),
@@ -559,6 +615,10 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     xc.conn.ungrab_pointer(0u32)?;
     xc.conn.destroy_window(win)?;
     xc.conn.flush()?;
+    if st.hsp.dirty {
+        // closed right after moving the slider
+        let _ = hotspot::set_limit(st.hsp.limit);
+    }
     if let Some(cmd) = after {
         std::thread::sleep(Duration::from_millis(120));
         sys::spawn(&cmd);
@@ -594,6 +654,7 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             st.hs = Some(h);
             st.hs_busy = false;
         }
+        Msg::HsLive(l) => st.hsp.live = l,
         Msg::Gpu(g) => {
             st.gpu = g;
             st.gpu_busy = false;
@@ -625,7 +686,7 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             }
             return;
         }
-        Msg::X(_) | Msg::NeedSudo(_) => return,
+        Msg::X(_) | Msg::NeedSudo(_) | Msg::HsLimit(_) => return,
     }
     // keep the cursor on the same network / device when the list changes under it
     if let (Some(d), Some(k)) = (d, keep) {
@@ -724,7 +785,7 @@ fn set_wifi(st: &mut State, on: bool) {
         st.nets.clear();
         // the radio going off takes the hotspot with it
         if st.hs_on {
-            std::thread::spawn(|| hotspot::stop());
+            std::thread::spawn(|| hotspot::stop(None));
         }
         st.hs_on = false;
     }
@@ -758,24 +819,69 @@ fn toggle_hotspot(st: &mut State, tx: &Sender<Msg>, password: Option<String>) {
     if st.hs_busy {
         return;
     }
+    if st.hsp.dirty {
+        // it starts with the limit you see
+        st.hsp.dirty = false;
+        let _ = hotspot::set_limit(st.hsp.limit);
+    }
     st.hs_busy = true;
     let on = st.hs_on;
+    st.hsp.turn_off = on;
     bg(tx, move |tx| {
-        let r = if on {
-            hotspot::stop().map(|_| "Hotspot off".to_string())
-        } else {
-            match hotspot::start(password.as_deref()) {
-                Ok(()) => Ok("Hotspot on".to_string()),
-                Err(StartErr::NeedPassword) => {
-                    let _ = tx.send(Msg::NeedSudo(Page::Hotspot));
-                    return;
-                }
-                Err(StartErr::Msg(m)) => Err(m),
+        let r = if on { hotspot::stop(password.as_deref()) } else { hotspot::start(password.as_deref()) };
+        let r = match r {
+            Ok(()) => Ok(if on { "Hotspot off" } else { "Hotspot on" }.to_string()),
+            Err(StartErr::NeedPassword) => {
+                let _ = tx.send(Msg::NeedSudo(Page::Hotspot));
+                return;
             }
+            Err(StartErr::Msg(m)) => Err(m),
         };
         let _ = tx.send(Msg::Hs(hotspot::read()));
+        let _ = tx.send(Msg::HsLive(hotspot::live()));
         let _ = tx.send(Msg::Done(r));
     });
+}
+
+/// Change something about the running hotspot in the background; `ok` is what to say after.
+fn hs_do(st: &mut State, tx: &Sender<Msg>, ok: String, f: impl FnOnce() -> Result<(), StartErr> + Send + 'static) {
+    st.hsp.turn_off = false;
+    bg(tx, move |tx| {
+        let r = match f() {
+            Ok(()) => Ok(ok),
+            // Dusk was updated while it was on: the new helper has to be installed first
+            Err(StartErr::NeedPassword) => {
+                let _ = tx.send(Msg::NeedSudo(Page::Hotspot));
+                return;
+            }
+            Err(StartErr::Msg(m)) => Err(m),
+        };
+        let _ = tx.send(Msg::HsLive(hotspot::live()));
+        let _ = tx.send(Msg::Done(r));
+    });
+}
+
+/// Show a new data limit, and use it once it has stayed there for a moment.
+fn set_hs_limit(st: &mut State, mb: u64, tx: &Sender<Msg>) -> bool {
+    if st.hsp.limit == mb {
+        return false;
+    }
+    st.hsp.limit = mb;
+    st.hsp.dirty = true;
+    st.hsp.change += 1;
+    let n = st.hsp.change;
+    bg(tx, move |tx| {
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = tx.send(Msg::HsLimit(n));
+    });
+    true
+}
+
+fn commit_hs_limit(st: &mut State, tx: &Sender<Msg>) {
+    st.hsp.dirty = false;
+    let mb = st.hsp.limit;
+    let ok = if mb == 0 { "No data limit".to_string() } else { format!("Stops at {}", hotspot::limit_label(mb)) };
+    hs_do(st, tx, ok, move || hotspot::set_limit(mb));
 }
 
 /// Turn the NVIDIA card on or off in the background. `password` is for sudo, when it asked.
@@ -1007,7 +1113,8 @@ impl Page {
                 let sub = match (st.hs_busy, st.hs_on, &st.wifi.ssid) {
                     (true, true, _) => "Stopping…".to_string(),
                     (true, false, _) => "Starting…".into(),
-                    (_, true, Some(s)) => format!("Sharing {s}"),
+                    (_, true, _) if st.hsp.live.reached => "Data limit reached".into(),
+                    (_, true, Some(s)) => format!("Sharing {s}{}", if st.hsp.live.locked { " · locked" } else { "" }),
                     (_, true, None) => "On".into(),
                     _ => "Off".into(),
                 };
@@ -1046,6 +1153,7 @@ enum Input {
     NetPassword(sources::Item),
     HsName,
     HsPassword,
+    HsLimit,
     /// The user's own password for sudo, the first time (installs the page's root helper).
     Sudo,
 }
@@ -1068,6 +1176,8 @@ struct Detail {
     share: Option<Share>,
     /// First `d` of `dd` (forget).
     pending_d: bool,
+    /// Dragging the data limit.
+    drag: bool,
     /// Opened straight from the bar (`dusk-pick wifi`): Esc closes the panel instead of going
     /// back to the main page (h still goes back).
     direct: bool,
@@ -1097,6 +1207,10 @@ enum Act {
     HsName,
     HsPass,
     HsShare,
+    /// Pause this device, or let it go on.
+    HsDev(hotspot::Device),
+    HsLock,
+    HsLimit,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1141,6 +1255,9 @@ impl Row {
             Act::HsName => "name".into(),
             Act::HsPass => "pass".into(),
             Act::HsShare => "hsshare".into(),
+            Act::HsDev(d) => format!("hsdev:{}", d.mac),
+            Act::HsLock => "hslock".into(),
+            Act::HsLimit => "hslimit".into(),
             Act::Mode(m) => format!("mode:{m}"),
             Act::Fan(f) => format!("fan:{f}"),
             Act::Boost => "boost".into(),
@@ -1155,9 +1272,21 @@ fn open_page(page: Page, st: &mut State, tx: &Sender<Msg>, p: &Palette) -> Detai
     match page {
         Page::Wifi if st.wifi.enabled => scan_wifi(st, tx, p, false),
         Page::Bt if st.bt.as_ref().map(|b| b.0).unwrap_or(false) => scan_bt(st, tx, p),
-        Page::Hotspot => bg(tx, |tx| {
-            let _ = tx.send(Msg::Hs(hotspot::read()));
-        }),
+        Page::Hotspot => {
+            bg(tx, |tx| {
+                let _ = tx.send(Msg::Hs(hotspot::read()));
+            });
+            st.hsp.watch.store(true, Ordering::Relaxed);
+            if !std::mem::replace(&mut st.hsp.watching, true) {
+                let watch = st.hsp.watch.clone();
+                bg(tx, move |tx| loop {
+                    if watch.load(Ordering::Relaxed) && tx.send(Msg::HsLive(hotspot::live())).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(3));
+                });
+            }
+        }
         // live temperatures and fan speeds while the panel is open
         Page::Fans => bg(tx, |tx| loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1167,7 +1296,7 @@ fn open_page(page: Page, st: &mut State, tx: &Sender<Msg>, p: &Palette) -> Detai
         }),
         _ => {}
     }
-    Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, direct: false }
+    Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, drag: false, direct: false }
 }
 
 fn scan_wifi(st: &mut State, tx: &Sender<Msg>, p: &Palette, wait: bool) {
@@ -1235,13 +1364,40 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
                 }
                 None => v.push(Row::note("", p.overlay2, "Loading…")),
             }
+            let live = &st.hsp.live;
+            let on = st.hs_on && !st.hs_busy;
+            if on {
+                let what = if live.locked { "nobody new can join" } else { "new devices can join" };
+                v.push(Row { active: live.locked, ..Row::item(if live.locked { G_LOCK } else { G_UNLOCK }, p.peach, "Lock", what, Act::HsLock) });
+            }
+            v.push(Row::item(G_LIMIT, p.teal, "Data limit", hotspot::limit_label(st.hsp.limit), Act::HsLimit));
+            if let Some(used) = live.used.filter(|_| on) {
+                let used = dusk_core::storage::human(used);
+                v.push(match st.hsp.limit {
+                    _ if live.reached => Row::note(G_WARN, p.peach, format!("All {used} used, so nobody has internet")),
+                    0 => Row::note("", p.overlay2, format!("{used} used since you turned it on")),
+                    mb => Row::note("", p.overlay2, format!("{used} of {} used", hotspot::limit_label(mb))),
+                });
+            }
+            if on {
+                v.push(Row::header("Devices", if live.devices.is_empty() { String::new() } else { format!("{} connected", live.devices.len()) }, p));
+                for d in &live.devices {
+                    let n = d.name.to_lowercase();
+                    let icon = if ["laptop", "desktop", "book", "pc"].iter().any(|w| n.contains(w)) { G_LAPTOP } else { G_PHONE };
+                    let how = if d.paused { "paused".to_string() } else { dusk_core::storage::human(d.bytes) };
+                    v.push(Row::item(icon, if d.paused { p.overlay2 } else { p.blue }, d.name.clone(), how, Act::HsDev(d.clone())));
+                }
+                if live.devices.is_empty() {
+                    v.push(Row::note("", p.overlay2, if live.locked { "None, and it's locked: unlock it to join" } else { "None yet. Show the QR code to join." }));
+                }
+            }
             if !hotspot::have_hostapd() {
                 v.push(Row::note(G_WARN, p.red, "Needs hostapd: sudo pacman -S hostapd"));
             } else if !hotspot::have_dnsmasq() {
                 v.push(Row::note(G_WARN, p.red, "Needs dnsmasq: sudo pacman -S dnsmasq"));
             } else if st.wifi.ssid.is_none() && !st.wifi.wired {
                 v.push(Row::note(G_WARN, p.peach, "You're offline, so it shares no internet"));
-            } else {
+            } else if !on {
                 v.push(Row::note(G_INFO, p.overlay2, "Your own Wi-Fi stays connected"));
             }
         }
@@ -1439,7 +1595,18 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
     let rows = detail_rows(d, st, p);
     let vis = visible_rows(d, h);
     let dd = std::mem::take(&mut d.pending_d);
+    let on_limit = matches!(rows.get(d.sel).map(|r| &r.act), Some(Act::HsLimit));
     match k {
+        Key::Char(c @ ('h' | 'l' | 'H' | 'L')) if on_limit && !ctrl => {
+            d.status.clear();
+            let mb = hotspot::limit_step(st.hsp.limit, c.eq_ignore_ascii_case(&'l'), c.is_ascii_uppercase());
+            set_hs_limit(st, mb, tx);
+        }
+        Key::Left | Key::Right if on_limit => {
+            d.status.clear();
+            let mb = hotspot::limit_step(st.hsp.limit, k == Key::Right, false);
+            set_hs_limit(st, mb, tx);
+        }
         Key::Char('q') => return Flow::Close,
         Key::Escape if d.direct => return Flow::Close,
         Key::Char('[') if ctrl && d.direct => return Flow::Close,
@@ -1595,6 +1762,20 @@ fn press_row(d: &mut Detail, st: &mut State, act: Act, tx: &Sender<Msg>, p: &Pal
                 d.share = Some(Share { title: "Join the hotspot", ssid: hs.ssid.clone(), password: Some(hs.password.clone()) });
             }
         }
+        Act::HsDev(dev) => {
+            let on = !dev.paused;
+            d.busy = true;
+            (d.status, d.status_err) = (if on { "Pausing…" } else { "Resuming…" }.into(), false);
+            let ok = if on { format!("{} has no internet now", dev.name) } else { format!("{} has internet again", dev.name) };
+            hs_do(st, tx, ok, move || hotspot::pause(&dev.mac, on));
+        }
+        Act::HsLock => {
+            let on = !st.hsp.live.locked;
+            d.busy = true;
+            (d.status, d.status_err) = (if on { "Locking…" } else { "Unlocking…" }.into(), false);
+            hs_do(st, tx, if on { "Locked: nobody new can join" } else { "Unlocked: anyone can join" }.into(), move || hotspot::lock(on));
+        }
+        Act::HsLimit => d.input = Some((Input::HsLimit, if st.hsp.limit == 0 { String::new() } else { hotspot::limit_label(st.hsp.limit) })),
         Act::HsName => d.input = st.hs.as_ref().map(|h| (Input::HsName, h.ssid.clone())),
         Act::HsPass => d.input = st.hs.as_ref().map(|h| (Input::HsPassword, h.password.clone())),
         Act::Net(it) | Act::Dev(it) => {
@@ -1662,13 +1843,33 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
             } else if d.page == Page::Gpu {
                 toggle_gpu(st, tx, Some(buf));
                 (d.status, d.status_err) = ("Working… (about half a minute)".into(), false);
+            } else if st.hs_restart() {
+                (d.status, d.status_err) = ("Restarting the hotspot…".into(), false);
+                st.hs_busy = true;
+                bg(tx, move |tx| {
+                    let r = hotspot::restart(Some(&buf)).map(|_| "Restarted. Now try that again".to_string()).map_err(|e| e.msg("Couldn't set it up"));
+                    let _ = tx.send(Msg::Hs(hotspot::read()));
+                    let _ = tx.send(Msg::HsLive(hotspot::live()));
+                    let _ = tx.send(Msg::Done(r));
+                });
             } else {
-                st.hs_on = false;
+                (d.status, d.status_err) = (if st.hs_on { "Stopping the hotspot…" } else { "Starting the hotspot…" }.into(), false);
                 toggle_hotspot(st, tx, Some(buf));
-                (d.status, d.status_err) = ("Starting the hotspot…".into(), false);
             }
             d.busy = true;
         }
+        Input::HsLimit => match hotspot::parse_limit(&buf) {
+            Some(mb) => {
+                st.hsp.limit = mb;
+                d.busy = true;
+                (d.status, d.status_err) = ("Saving…".into(), false);
+                commit_hs_limit(st, tx);
+            }
+            None => {
+                (d.status, d.status_err) = ("Type it like 5 GB or 500 MB".into(), true);
+                d.input = Some((input, buf));
+            }
+        },
         Input::HsName | Input::HsPassword => {
             let name = matches!(input, Input::HsName);
             let check = if name { (1..=32).contains(&buf.trim().len()) } else { (8..=63).contains(&buf.len()) };
@@ -1688,8 +1889,7 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
                 // a running hotspot picks the change up on restart (the helper needs no password by now)
                 let r = r.and_then(|_| {
                     if restart {
-                        hotspot::stop()?;
-                        hotspot::start(None).map_err(|e| match e {
+                        hotspot::restart(None).map_err(|e| match e {
                             StartErr::NeedPassword => "Saved; turn the hotspot on again".to_string(),
                             StartErr::Msg(m) => m,
                         })?;
@@ -1757,6 +1957,23 @@ fn detail_click(d: &mut Detail, st: &mut State, x: f64, y: f64, button: u8, tx: 
     }
     let rows = detail_rows(d, st, p);
     let vis = visible_rows(d, h);
+    let at = detail_row_at(d, rows.len(), x, y, h).filter(|_| d.input.is_none());
+    if at.is_some_and(|i| matches!(rows[i].act, Act::HsLimit)) {
+        let to = match button {
+            1 if (LIMIT_X - 8.0..=LIMIT_X + LIMIT_W + 8.0).contains(&x) => {
+                d.drag = true;
+                Some(hotspot::limit_at((x - LIMIT_X) / LIMIT_W))
+            }
+            4 | 5 => Some(hotspot::limit_step(st.hsp.limit, button == 4, false)),
+            _ => None,
+        };
+        if let Some(mb) = to {
+            d.sel = at.unwrap_or(d.sel);
+            d.status.clear();
+            set_hs_limit(st, mb, tx);
+            return Flow::Stay;
+        }
+    }
     match button {
         3 => return Flow::Back,
         4 => d.scroll = d.scroll.saturating_sub(1),
@@ -1910,6 +2127,11 @@ fn tile_of(st: &State, it: Item) -> (bool, &'static str, &'static str, String) {
         },
         Item::Hotspot => {
             let sub = match (st.hs_busy, st.hs_on) {
+                (false, true) if st.hsp.live.reached => "Limit reached",
+                (false, true) if !st.hsp.live.devices.is_empty() => {
+                    let n = st.hsp.live.devices.len();
+                    return (true, G_HOTSPOT, "Hotspot", format!("{n} device{}", if n == 1 { "" } else { "s" }));
+                }
                 (true, true) => "Stopping…",
                 (true, false) => "Starting…",
                 (false, true) => "On",
@@ -2073,9 +2295,12 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
                 k.i.draw_centered(&cr, ui::G_CHECK, right - 7.0, cy, p.green);
                 right -= 22.0;
             }
+            if matches!(row.act, Act::HsLimit) {
+                k.level(&cr, LIMIT_X, cy, LIMIT_W, hotspot::limit_pos(st.hsp.limit), p.accent, true);
+            }
             if !row.detail.is_empty() {
                 let dw = k.s.measure(&cr, &row.detail).0.min(right - 48.0 - 60.0);
-                k.s.draw_clipped(&cr, &row.detail, right - dw, cy, dw + 1.0, if row.active && link { p.green } else { k.quiet_on(s) });
+                k.s.draw_clipped(&cr, &row.detail, right - dw, cy, dw + 1.0, if row.active && link { p.green } else if matches!(&row.act, Act::HsDev(d) if d.paused) { p.peach } else { k.quiet_on(s) });
                 right -= dw + 10.0;
             }
             k.one(&cr, 48.0, cy, right - 48.0, &row.label, s);
@@ -2090,6 +2315,8 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
             Input::NetPassword(it) => (format!("Password for {}", it.label), true),
             Input::HsName => ("The hotspot's name".to_string(), false),
             Input::HsPassword => ("The hotspot's password, 8 to 63 characters".to_string(), false),
+            Input::HsLimit => ("Like 5 GB or 500 MB; empty for no limit".to_string(), false),
+            Input::Sudo if d.page == Page::Hotspot && st.hs_restart() => ("Dusk is newer: it restarts. Your password".to_string(), true),
             Input::Sudo => ("Your password, asked for only this once".to_string(), true),
         };
         k.s.draw_clipped(&cr, &label, EDGE, y0 + 10.0, W - EDGE * 2.0, p.subtext0);
@@ -2129,13 +2356,18 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
             Some((Act::Dev(_), on)) => keys.extend([("⏎", if on { "disconnect" } else { "connect" }), ("r", "scan")]),
             Some((Act::Share | Act::HsShare, _)) => keys.push(("⏎", "show")),
             Some((Act::HsName | Act::HsPass, _)) => keys.extend([("⏎", "edit"), ("t", if st.hs_on { "turn off" } else { "turn on" })]),
+            Some((Act::HsDev(d), _)) => keys.push(("⏎", if d.paused { "resume" } else { "pause" })),
+            Some((Act::HsLock, on)) => keys.push(("⏎", if on { "unlock" } else { "lock" })),
+            Some((Act::HsLimit, _)) => keys.extend([("h/l", "change"), ("⏎", "type it")]),
             Some((Act::InstallDriver, _)) => keys.push(("⏎", "install")),
             Some((Act::EcoAuto | Act::Boost, on)) => keys.push(("⏎", if on { "turn off" } else { "turn on" })),
             Some(_) => keys.push(("⏎", "choose")),
             None if on.is_some() => keys.push(("⏎", if on == Some(true) { "turn off" } else { "turn on" })),
             None => {}
         }
-        keys.extend([("h", "back"), ("?", "keys")]);
+        // (h changes the data limit)
+        let back = if matches!(lit.map(|r| &r.act), Some(Act::HsLimit)) { "Esc" } else { "h" };
+        keys.extend([(back, "back"), ("?", "keys")]);
     }
     let (left, c) = if d.status.is_empty() {
         (lit.map(|r| r.label.as_str()).unwrap_or_default(), p.subtext0)
@@ -2184,6 +2416,7 @@ mod tests {
             hs_on: false,
             hs_busy: false,
             hs: None,
+            hsp: HsPage::default(),
             gpu: gpu::State::None,
             gpu_busy: false,
             send_on: false,
@@ -2196,7 +2429,7 @@ mod tests {
     }
 
     fn detail(page: Page) -> Detail {
-        Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, direct: false }
+        Detail { page, sel: 0, scroll: 0, status: String::new(), status_err: false, busy: false, input: None, share: None, pending_d: false, drag: false, direct: false }
     }
 
     fn net(name: &str) -> sources::Item {
@@ -2305,8 +2538,54 @@ mod tests {
         save(render_detail(&k, &s, &detail(Page::Wifi), 388).unwrap(), "6-off.png");
         s.hs = Some(hotspot::Hotspot { ssid: "archy".into(), password: "example-only".into(), on: false, ..hotspot::read() });
         save(render_detail(&k, &s, &detail(Page::Hotspot), 388).unwrap(), "7-hotspot.png");
+        s.hs_on = true;
+        s.wifi.ssid = Some("Home".into());
+        let dev = |name: &str, bytes, paused| hotspot::Device { mac: name.into(), name: name.into(), bytes, paused };
+        s.hsp.live = hotspot::Live { devices: vec![dev("Pixel-8", 340_000_000, false), dev("Redmi-Note-12", 1_200_000_000, true), dev("Sams-MacBook", 56_000_000, false)], locked: true, used: Some(1_620_000_000), reached: false };
+        s.hsp.limit = 5000;
+        let mut d = detail(Page::Hotspot);
+        for (sel, n) in [(4, "10-hs-limit.png"), (8, "11-hs-device.png"), (3, "12-hs-lock.png")] {
+            d.sel = sel;
+            save(render_detail(&k, &s, &d, 500).unwrap(), n);
+        }
+        d.input = Some((Input::HsLimit, "5 GB".into()));
+        save(render_detail(&k, &s, &d, 572).unwrap(), "13-hs-type.png");
+        s.hsp.live = hotspot::Live { used: Some(5_000_000_000), reached: true, ..Default::default() };
+        save(render_detail(&k, &s, &detail(Page::Hotspot), 420).unwrap(), "14-hs-reached.png");
+        s.hs_on = false;
+        s.hsp.limit = 0;
+        save(render_detail(&k, &s, &detail(Page::Hotspot), 388).unwrap(), "15-hs-off.png");
         save(render_detail(&k, &s, &detail(Page::Gpu), 388).unwrap(), "8-gpu.png");
         save(render_detail(&k, &s, &detail(Page::Fans), 388).unwrap(), "9-fans.png");
+    }
+
+    #[test]
+    fn hotspot_devices_and_limit() {
+        let p = Palette::theme("", 0.0);
+        let mut s = st(false, false);
+        let (tx, _rx) = channel();
+        let mut d = detail(Page::Hotspot);
+        s.hs = Some(hotspot::Hotspot::default());
+        let has = |s: &State, f: fn(&Act) -> bool| detail_rows(&detail(Page::Hotspot), s, &p).iter().position(|r| f(&r.act));
+        assert!(has(&s, |a| matches!(a, Act::HsLock)).is_none(), "nothing to lock while it's off");
+        // h and l move the limit, they don't leave the page
+        d.sel = has(&s, |a| matches!(a, Act::HsLimit)).unwrap();
+        assert!(matches!(detail_key(&mut d, &mut s, Key::Char('h'), false, &tx, &p, 500.0), Flow::Stay));
+        assert_eq!((s.hsp.limit, s.hsp.dirty), (100_000, true));
+        detail_key(&mut d, &mut s, Key::Char('l'), false, &tx, &p, 500.0);
+        assert_eq!(s.hsp.limit, 0);
+        // what can't be read stays in the field
+        d.input = Some((Input::HsLimit, "lots".into()));
+        detail_key(&mut d, &mut s, Key::Enter, false, &tx, &p, 500.0);
+        assert!(d.input.is_some() && d.status_err);
+        d.input = None;
+        // the cursor stays on its device when another joins
+        s.hs_on = true;
+        let dev = |n: &str| hotspot::Device { mac: n.into(), name: n.into(), ..Default::default() };
+        s.hsp.live.devices = vec![dev("b")];
+        d.sel = has(&s, |a| matches!(a, Act::HsDev(_))).unwrap();
+        apply(Msg::HsLive(hotspot::Live { devices: vec![dev("a"), dev("b")], ..Default::default() }), &mut s, Some(&mut d), &p);
+        assert!(matches!(&detail_rows(&d, &s, &p)[d.sel].act, Act::HsDev(d) if d.mac == "b"));
     }
 
     #[test]

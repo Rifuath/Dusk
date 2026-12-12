@@ -103,6 +103,15 @@ Wi-Fi, Bluetooth and Hotspot have a **details page** inside the panel (the › o
   passes it to `sudo`, and installs a small helper (`/usr/local/lib/dusk/hotspot`) with a
   sudoers rule for just it, so it never asks again. It needs `hostapd` and `dnsmasq`
   (installed by Dusk; on older installs run `sudo pacman -S hostapd dnsmasq`).
+  While it's on, the page also shows who's connected and how much each has used:
+  - **Pause a device:** `Enter` on it stops its internet and it stays connected; `Enter` again
+    lets it go on.
+  - **Lock:** nobody new can join, even with the password. The devices connected at that moment
+    stay, and can leave and come back. Turning the hotspot off unlocks it.
+  - **Data limit:** for all devices together, up and down, unlimited unless you set one. Drag the
+    slider (or `h` / `l`, and `H` / `L` in small steps), or press `Enter` and type it ("5 GB",
+    "500 MB", empty for none). At the limit the internet stops for everyone until you raise it.
+    It counts from when you turn the hotspot on, and the limit is kept for next time.
 
 It's driven with vim keys: `h` `j` `k` `l` move (arrows work too), and on a slider `h` / `l`
 change it by 5 and `H` / `L` by 1. `Enter` or `Space` toggles or presses, `o` opens a tile's

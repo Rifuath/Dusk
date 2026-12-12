@@ -59,6 +59,9 @@ saver_auto = true    # power saver by itself below saver_at % on battery
 saver_at = 20
 dim_before_lock = true
 
+[hotspot]
+data_limit_mb = 0    # all devices together, each time it's on (1000 = 1 GB; 0 = no limit)
+
 [touchpad]
 tap_to_click = true
 tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)
