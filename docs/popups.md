@@ -134,12 +134,13 @@ only know the X11 "XEmbed" tray don't show. Move or remove the icon with the bar
 A package icon with a number appears on the bar when updates are waiting (nothing when
 you're up to date). It turns peach when Arch has posted news since your last upgrade; that's
 where Arch says an update needs you to do something by hand, so read it first. Click it, or
-press `mod+u`:
+press `mod+u`: the **Packages** popup opens on its **Updates** view (`3` or Tab in it):
 
 - the list: **Arch news** first, then **official** packages and **AUR** packages, each with
   old → new version (`j k`, ⏎ opens the news post or the package's page)
 - **Update** (`u`) opens a terminal running `yay -Syu`, so you see and answer every question,
-  and says when a new kernel means you should restart; `r` checks again
+  and says when a new kernel means you should restart; `r` checks again. While an install is
+  running it asks you to wait: pacman does one thing at a time
 - **Never automatic.** The check uses `checkupdates` (pacman-contrib), which works on its own
   copy of the package database, so it can't leave you with a partial upgrade. It runs a
   minute and a half after login, every 3 hours, and right after anything is installed:
@@ -153,7 +154,8 @@ what yay shows you before saying yes, and Dusk never installs from the AUR by it
 
 `mod+i` opens **Packages**: search, install and uninstall, from the official repos and the
 AUR, without a terminal. Installs run in the background (`dusk-pkg`): closing the popup, or
-an Esc too many, doesn't stop them.
+an Esc too many, doesn't stop them. Its views: Search, Installed, Updates (above) and
+Activity (Tab, or `1` to `4`).
 
 - **Search** as you type: official packages first, then the AUR with what tells you whether
   to trust it: votes, popularity, and **out of date** / **orphan** in peach. `⏎` shows the
@@ -168,12 +170,15 @@ an Esc too many, doesn't stop them.
   once pacman is installing it finishes, so nothing is left half-done.
 - **The bar** shows the running job ("obs-studio · downloading 42%"), peach when it needs
   you; a notification says when it's done (or why not, with **Show log**).
-- **Questions** pacman or yay ask on the way (which provider, import a key, a conflict) come
-  up as a Dusk popup wherever you are; nothing is answered for you except the "go ahead?" you
-  already said yes to (an AUR install asks it twice: dependencies, then the package). Anything
-  else it waits on, even a question Dusk doesn't know, comes up too: when the job prints
-  nothing and uses no CPU for a few seconds, you get what it last said and a box to type the
-  answer in (Enter alone takes its default; Esc stops the job).
+- **Questions** pacman or yay ask on the way come up as a Dusk popup wherever you are, and
+  **nothing is answered for you**: which provider, import a key, a conflict, whether to remove
+  the build tools afterwards, and pacman's "go ahead?", with what it's about to do ("Install
+  10 packages? enchant, woff2 and 8 more. 38.64 MiB to download."). An AUR package with
+  dependencies asks that twice: for them, then for the package. No (or Esc) stops the job.
+  A question Dusk doesn't know comes up too: when the job prints nothing and uses no CPU for a
+  few seconds, you get what it last said and a box to type the answer in (Enter alone takes its
+  default; Esc stops the job). yay's menus for editing or comparing build scripts, rebuilding
+  from scratch and leaving updates out are off: they need a terminal, or break a system.
 - **Your password** comes from the admin prompt (pkexec). A rule `dusk install` adds keeps it
   for the job that asked for a few minutes, so an AUR install asks once.
 - Installs are `-Syu` with the package: on Arch, installing onto an out-of-date system is

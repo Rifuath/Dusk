@@ -165,10 +165,9 @@ fn run(args: Args) -> Res<()> {
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
         // the apps running in the background, with their menus
         "tray" | "background" => tray::run(xc, &cfg, &args),
-        // search, install, uninstall; what's installing in the background
-        "packages" | "pkg" | "install" => packages::run(xc, &cfg, &args),
-        // waiting updates and the Arch news
-        "updates" | "update" => updates::run(xc, &cfg, &args),
+        // search, install, uninstall; what's installing in the background; "updates" opens it
+        // on the waiting updates and the Arch news
+        "packages" | "pkg" | "install" | "updates" | "update" => packages::run(xc, &cfg, &args),
         // CPU, memory, GPU, network: graphs and the apps using them (the bar's CPU pill)
         "monitor" | "system" | "top" | "sys" => monitor::run(xc, &cfg, &args),
         // what takes the space, what can go, the biggest files (the bar's disk icon)

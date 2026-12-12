@@ -9,7 +9,7 @@
 //! Installs are always `-Syu PKG` (packages and the system updated together: installing onto
 //! an out-of-date Arch is how things break). The password comes from the Dusk admin prompt
 //! (pkexec → dusk-auth); questions pacman or yay ask come up as Dusk popups (dusk-pick
-//! question); the "go ahead?" you already answered in the popup is answered for you. Anything
+//! question), the "go ahead?" too: nothing is answered for you. Anything
 //! else it sits waiting on (quiet, and no CPU in its session for a few seconds) asks you too.
 
 use dusk_pkg::parse::{self, Ask};
@@ -95,7 +95,7 @@ fn command(j: &Job) -> Vec<String> {
     let mut c: Vec<String> = match (j.kind.as_str(), j.aur) {
         ("remove", _) => vec!["pkexec", "pacman", "-Rns", "--color", "never"],
         (_, true) => vec![
-            "yay", "-Syu", "--needed", "--sudo", "pkexec", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None", "--answerupgrade", "None", "--removemake", "--cleanafter",
+            "yay", "-Syu", "--needed", "--sudo", "pkexec", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None", "--answerupgrade", "None", "--askremovemake", "--cleanafter",
         ],
         _ => vec!["pkexec", "pacman", "-Syu", "--needed", "--color", "never"],
     }
@@ -215,7 +215,8 @@ fn run(job: &mut Job) {
                         asked_for.clear();
                         apply(job, &line);
                         recent.push(line);
-                        if recent.len() > 30 {
+                        // (a big update's package list is long: keep all of it for the question)
+                        if recent.len() > 120 {
                             recent.remove(0);
                         }
                         partial.clear();
@@ -235,7 +236,7 @@ fn run(job: &mut Job) {
             if let Some(a) = parse::ask(&prompt, &recent) {
                 // (the terminal echoes the question and its answer into the log itself)
                 asked_for = prompt.clone();
-                let answer = answer(job, a);
+                let answer = answer(job, a, &prompt, &recent);
                 write_pty(&master, &answer);
             }
         }
@@ -268,7 +269,7 @@ fn run(job: &mut Job) {
                     Some(c) if !q.starts_with(":: ") => format!("{} {q}", c.trim()),
                     _ => q,
                 };
-                let answer = answer(job, Ask::Text { question });
+                let answer = answer(job, Ask::Text { question }, &prompt, &recent);
                 write_pty(&master, &answer);
             }
         }
@@ -302,7 +303,7 @@ fn run(job: &mut Job) {
     job.question = None;
     let log_text = std::fs::read_to_string(log_path(job.id)).unwrap_or_default();
     if job.state == "cancelled" {
-        job.note = "Stopped. Nothing was changed.".into();
+        job.note = stopped(&log_text).into();
         return;
     }
     match status.map(|s| s.code()) {
@@ -317,6 +318,15 @@ fn run(job: &mut Job) {
             let e = parse::error_of(&log_text).unwrap_or_else(|| "It stopped with an error (see the log)".into());
             fail(job, &e)
         }
+    }
+}
+
+/// What stopping left behind: an AUR package's dependencies may be in already.
+fn stopped(log: &str) -> &'static str {
+    if log.contains(":: Processing package changes") {
+        "Stopped. What was already installed stays (see the log)."
+    } else {
+        "Stopped. Nothing was changed."
     }
 }
 
@@ -348,13 +358,17 @@ fn fail(job: &mut Job, why: &str) {
     job.ended = now_ms();
 }
 
-/// Answer a question: "go ahead" yourself (it was confirmed in the popup); anything else asks
-/// you in a popup. What gets typed back (with Enter).
-fn answer(job: &mut Job, a: Ask) -> String {
+/// Ask you, in a popup: every question, pacman's "go ahead?" too. What gets typed back (with
+/// Enter).
+fn answer(job: &mut Job, a: Ask, prompt: &str, before: &[String]) -> String {
     let title = job.title();
     let (q, extra): (String, Vec<String>) = match &a {
-        Ask::Proceed => return "y\n".into(),
-        Ask::YesNo { question, .. } => (question.clone(), vec!["--ok".into(), "Yes".into(), "--no".into(), "No".into()]),
+        Ask::Proceed => {
+            let (q, yes) = parse::proceed(prompt, before);
+            (q, vec!["--ok".into(), yes.into(), "--no".into(), "Stop".into()])
+        }
+        // the button its own default is on has the keyboard
+        Ask::YesNo { question, default_yes } => (question.clone(), vec!["--ok".into(), "Yes".into(), "--no".into(), "No".into(), "--default".into(), if *default_yes { "2" } else { "1" }.into()]),
         Ask::Choice { question, options, default } => (question.clone(), vec!["--choices".into(), options.join("\u{1f}"), "--default".into(), default.to_string()]),
         Ask::Text { question } => (question.clone(), vec!["--input".into()]),
     };
@@ -366,6 +380,12 @@ fn answer(job: &mut Job, a: Ask) -> String {
     let closed = out.as_ref().map_or(true, |o| o.stdout.is_empty());
     let got = out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default();
     match a {
+        Ask::Proceed if got == "y" => "y\n".into(),
+        // no (or closed): that's a stop, not a failure
+        Ask::Proceed => {
+            job.state = "cancelled".into();
+            "n\n".into()
+        }
         // closed without an answer: the careful one
         Ask::YesNo { .. } if got.is_empty() => "n\n".into(),
         Ask::YesNo { .. } => if got == "y" { "y\n" } else { "n\n" }.into(),
@@ -405,7 +425,7 @@ fn ticks_in(stat: &str, sid: i32) -> Option<u64> {
 fn tell(job: &Job) {
     let (icon, title, body) = match job.state.as_str() {
         "done" => ("emblem-default", job.title(), "Done.".to_string()),
-        "cancelled" => ("dialog-information", format!("Stopped: {}", job.pkgs.join(", ")), "Nothing was changed.".to_string()),
+        "cancelled" => ("dialog-information", format!("Stopped: {}", job.pkgs.join(", ")), job.note.trim_start_matches("Stopped. ").to_string()),
         _ => ("dialog-error", format!("Couldn't {} {}", job.kind, job.pkgs.join(", ")), job.error.clone().unwrap_or_default()),
     };
     let term = dusk_core::Config::load().terminal;
@@ -429,6 +449,10 @@ mod tests {
         assert_eq!(c.last().unwrap(), "htop");
         let a = command(&Job::new("install", vec!["yay-bin".into()], true));
         assert!(a.contains(&"pkexec".to_string()) && a[0] == "yay");
+        // it asks, it doesn't decide
+        assert!(a.contains(&"--askremovemake".to_string()) && !a.iter().any(|x| x == "--noconfirm" || x == "--removemake"));
+        assert!(stopped(":: Processing package changes...").contains("stays"));
+        assert!(stopped("resolving dependencies...").contains("Nothing"));
         assert_eq!(command(&Job::new("remove", vec!["btop".into()], false))[2], "-Rns");
         assert!(queue_job("install", vec!["--root=/".into()], false).is_err());
     }

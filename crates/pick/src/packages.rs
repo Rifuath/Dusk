@@ -1,7 +1,8 @@
-//! Packages: search the official repos and the AUR, install, uninstall, and follow what's
-//! installing in the background (`dusk-pkg` does the work; closing this popup doesn't stop it).
+//! Packages: search the official repos and the AUR, install, uninstall, see what updates are
+//! waiting (updates.rs), and follow what's installing in the background (`dusk-pkg` does the
+//! work; closing this popup doesn't stop it).
 //!
-//!   Tab / 1 2 3   Search · Installed · Activity
+//!   Tab / 1 2 3 4   Search · Installed · Updates (`mod+u` opens here) · Activity
 //!   Search:     type to search (/ or i to type again, Esc to stop typing), j k move, ⏎ details
 //!   Installed:  / filter, j k move, ⏎ details, x x uninstall
 //!   Details:    ⏎ install (AUR: read the PKGBUILD, ⏎ again), x x uninstall, j k scroll, h back
@@ -11,7 +12,7 @@
 //!
 //! `--text WORDS` opens it searching for them (the launcher does, for an app you don't have).
 
-use crate::{place, Args};
+use crate::{place, updates, Args};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
@@ -25,11 +26,11 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-const W: f64 = 540.0;
-const H: f64 = 600.0;
+pub const W: f64 = 540.0;
+pub const H: f64 = 600.0;
 const PAD: f64 = EDGE;
 const TABS_Y: f64 = TOP;
-const FIELD_Y: f64 = 120.0;
+pub const FIELD_Y: f64 = 120.0;
 const LIST_Y: f64 = 168.0;
 
 const G_PKG: &str = "\u{f03d7}";
@@ -38,7 +39,7 @@ const G_CROSS: &str = "\u{f0156}";
 const G_STOP: &str = "\u{f04db}";
 
 const LIST_KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Ctrl+D", "a page down"), ("Ctrl+U", "a page up"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Ctrl+D", "a page down"), ("Ctrl+U", "a page up"), ("Tab", "next view"), ("1-4", "that view")]),
     ("Package", &[("⏎", "look, then install"), ("x", "uninstall"), ("/", "search")]),
     ("Anywhere", ui::ANYWHERE),
 ];
@@ -48,7 +49,7 @@ const INFO_KEYS: &[ui::Keys] = &[
     ("Anywhere", ui::ANYWHERE),
 ];
 const JOB_KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-4", "that view")]),
     ("Activity", &[("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)")]),
     ("Anywhere", ui::ANYWHERE),
 ];
@@ -95,13 +96,24 @@ struct Info {
 enum Tab {
     Search,
     Installed,
+    Updates,
     Activity,
+}
+
+const VIEWS: [Tab; 4] = [Tab::Search, Tab::Installed, Tab::Updates, Tab::Activity];
+
+impl Tab {
+    /// Has a field to type in.
+    fn field(self) -> bool {
+        matches!(self, Tab::Search | Tab::Installed)
+    }
 }
 
 enum Msg {
     X(Event),
     Results(u64, Vec<Hit>),
     Info(String, Info),
+    Checked(dusk_core::updates::Report),
     Tick,
 }
 
@@ -127,8 +139,49 @@ struct St {
     job: Option<Job>,
     queue: Vec<Job>,
     history: Vec<Job>,
-    updates: usize,
+    upd: updates::View,
     hist_sel: usize,
+}
+
+impl St {
+    fn new(installed: Vec<Hit>, names: HashSet<String>, upd: updates::View) -> St {
+        St {
+            tab: Tab::Search,
+            query: String::new(),
+            typing: true,
+            gen: 0,
+            searching: false,
+            hits: vec![],
+            installed,
+            names,
+            sel: 0,
+            top: 0,
+            hover: None,
+            details: None,
+            info: None,
+            scroll: 0,
+            armed: None,
+            note: None,
+            job: None,
+            queue: vec![],
+            history: vec![],
+            upd,
+            hist_sel: 0,
+        }
+    }
+
+    fn view(&mut self, t: Tab) {
+        self.tab = t;
+        self.sel = 0;
+        self.top = 0;
+        self.hover = None;
+    }
+
+    /// Tab: the next view.
+    fn next_view(&mut self) {
+        let i = VIEWS.iter().position(|t| *t == self.tab).unwrap_or(0);
+        self.view(VIEWS[(i + 1) % VIEWS.len()]);
+    }
 }
 
 fn sh(prog: &str, args: &[&str]) -> String {
@@ -293,7 +346,7 @@ fn list(st: &St) -> Vec<&Hit> {
     match st.tab {
         Tab::Search => st.hits.iter().collect(),
         Tab::Installed => st.installed.iter().filter(|h| st.query.trim().is_empty() || h.name.to_lowercase().contains(&st.query.trim().to_lowercase())).collect(),
-        Tab::Activity => vec![],
+        Tab::Updates | Tab::Activity => vec![],
     }
 }
 
@@ -325,32 +378,14 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let k = Kit::new(cfg);
     let mono = Font::new(&format!("{} {}", cfg.font_parts().0, (cfg.font_parts().1 * 0.9).round()));
     let (installed, names) = installed_list();
-    let mut st = St {
-        tab: Tab::Search,
-        query: String::new(),
-        typing: true,
-        gen: 0,
-        searching: false,
-        hits: vec![],
-        installed,
-        names,
-        sel: 0,
-        top: 0,
-        hover: None,
-        details: None,
-        info: None,
-        scroll: 0,
-        armed: None,
-        note: None,
-        job: None,
-        queue: vec![],
-        history: vec![],
-        updates: dusk_core::updates::load().map(|r| r.pkgs.len()).unwrap_or(0),
-        hist_sel: 0,
-    };
+    let mut st = St::new(installed, names, updates::View::load());
     refresh_jobs(&mut st);
-    // something's installing: start on what it's doing
-    if st.job.is_some() || !st.queue.is_empty() || args.mode.as_deref() == Some("activity") {
+    // asked for the updates (mod+u, the bar's icon); else, something's installing: start on
+    // what it's doing
+    if matches!(args.kind.as_str(), "updates" | "update") {
+        st.tab = Tab::Updates;
+        st.typing = false;
+    } else if st.job.is_some() || !st.queue.is_empty() || args.mode.as_deref() == Some("activity") {
         st.tab = Tab::Activity;
         st.typing = false;
     }
@@ -387,10 +422,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         st.typing = true;
         start_search(&mut st, &tx);
     }
+    // looked at for the first time: check, if what we know is old
+    let mut looked = false;
+    let mut go_update = false;
     draw(&st)?;
     // a job's question popup needs the keyboard and pointer: let go while it's up
     let mut yielded = false;
     loop {
+        if st.tab == Tab::Updates && !looked {
+            looked = true;
+            if st.upd.stale() {
+                check(&mut st, &tx);
+                draw(&st)?;
+            }
+        }
         // a job's question, or the password prompt: they need the keyboard and pointer
         let asking = st.job.as_ref().is_some_and(|j| j.question.is_some()) || dusk_core::sys::prompt_waiting();
         if asking && !yielded {
@@ -423,6 +468,10 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     for h in &mut st.hits {
                         h.installed = st.names.contains(&h.name);
                     }
+                    // and installs bring updates along
+                    if !st.upd.checking {
+                        st.upd = updates::View::load();
+                    }
                 }
                 if (st.job.clone(), st.queue.len(), st.history.len()) == before && !st.searching {
                     continue;
@@ -436,6 +485,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     st.top = 0;
                 }
             }
+            Msg::Checked(r) => st.upd = updates::View::new(r),
             Msg::Info(name, info) => {
                 if st.details.as_ref().is_some_and(|d| d.name == name) {
                     st.info = Some(info);
@@ -444,17 +494,23 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
                 let (c, ctrl) = keymap.lookup(e.detail, e.state);
-                if c == Key::Char('?') && (st.details.is_some() || st.tab == Tab::Activity || !st.typing) {
+                if c == Key::Char('?') && (st.details.is_some() || !st.tab.field() || !st.typing) {
                     let (name, keys) = match (&st.details, st.tab) {
                         (Some(_), _) => ("Package", INFO_KEYS),
                         (_, Tab::Activity) => ("Activity", JOB_KEYS),
+                        (_, Tab::Updates) => ("Updates", updates::KEYS),
                         _ => ("Packages", LIST_KEYS),
                     };
                     k.open_help(&xc, win, name, keys)?;
                     continue;
                 }
-                if key(&mut st, c, ctrl, &tx) {
-                    break;
+                match key(&mut st, c, ctrl, &tx) {
+                    Then::Stay => {}
+                    Then::Close => break,
+                    Then::Update => {
+                        go_update = true;
+                        break;
+                    }
                 }
             }
             Msg::X(Event::ButtonPress(e)) => {
@@ -462,11 +518,25 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 if x < 0.0 || y < 0.0 || x > W || y > H {
                     break; // click outside closes (jobs keep going)
                 }
-                click(&mut st, x, y, e.detail, &tx);
+                match click(&mut st, x, y, e.detail, &tx) {
+                    Then::Stay => {}
+                    Then::Close => break,
+                    Then::Update => {
+                        go_update = true;
+                        break;
+                    }
+                }
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let y = e.event_y as f64;
-                let h = (st.details.is_none() && st.tab != Tab::Activity && (LIST_Y..H - FOOT - 8.0).contains(&y)).then(|| st.top + ((y - LIST_Y) / ROW) as usize);
+                if st.tab == Tab::Updates && st.details.is_none() {
+                    if !st.upd.motion(e.event_x as f64, y) {
+                        continue;
+                    }
+                    draw(&st)?;
+                    continue;
+                }
+                let h = (st.details.is_none() && st.tab.field() && (LIST_Y..H - FOOT - 8.0).contains(&y)).then(|| st.top + ((y - LIST_Y) / ROW) as usize);
                 if h == st.hover {
                     continue;
                 }
@@ -478,7 +548,49 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     let _ = xc.conn.destroy_window(win);
     let _ = xc.conn.flush();
+    // once the popup has let go of the keyboard
+    if go_update {
+        if let Err(e) = updates::update(cfg) {
+            let _ = Command::new("notify-send").args(["-a", "Packages", "Couldn't start the update", &e]).spawn();
+        }
+    }
     Ok(())
+}
+
+/// What the popup does after a key or a click.
+enum Then {
+    Stay,
+    Close,
+    Update,
+}
+
+/// Look for updates in the background.
+fn check(st: &mut St, tx: &Sender<Msg>) {
+    st.upd.checking = true;
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let r = dusk_core::updates::check();
+        dusk_core::updates::save(&r);
+        let _ = tx.send(Msg::Checked(r));
+    });
+}
+
+/// What the Updates view asked for.
+fn updates_act(st: &mut St, a: updates::Act, tx: &Sender<Msg>) -> Then {
+    match a {
+        updates::Act::None => Then::Stay,
+        updates::Act::Close => Then::Close,
+        updates::Act::Check => {
+            check(st, tx);
+            Then::Stay
+        }
+        // pacman does one thing at a time: the terminal would only say the database is locked
+        updates::Act::Update if st.job.is_some() || !st.queue.is_empty() => {
+            st.note = Some(("Update when the running job is done".into(), true));
+            Then::Stay
+        }
+        updates::Act::Update => Then::Update,
+    }
 }
 
 fn start_search(st: &mut St, tx: &Sender<Msg>) {
@@ -555,20 +667,19 @@ fn submit(st: &mut St, j: Job) {
     }
 }
 
-/// Keys; true closes the popup.
-fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
+fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
     st.note = None;
     if !matches!(k, Key::Char('x') | Key::Enter | Key::Char(' ')) {
         // Esc only keeps what was about to go
         if st.armed.take().is_some() && k == Key::Escape {
-            return false;
+            return Then::Stay;
         }
     }
     // ---- details
     if st.details.is_some() {
         match k {
             Key::Escape | Key::Left | Key::Char('h' | 'q') | Key::Backspace => st.details = None,
-            Key::Char('c' | '[') if ctrl => return true,
+            Key::Char('c' | '[') if ctrl => return Then::Close,
             Key::Down | Key::Char('j') => st.scroll += 1,
             Key::Up | Key::Char('k') => st.scroll = st.scroll.saturating_sub(1),
             Key::Char('d') if ctrl => st.scroll += 10,
@@ -582,10 +693,10 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
             }
             _ => {}
         }
-        return false;
+        return Then::Stay;
     }
     // ---- typing in the search / filter field
-    if st.typing && st.tab != Tab::Activity {
+    if st.typing && st.tab.field() {
         match k {
             Key::Escape => st.typing = false,
             Key::Char('c' | '[') if ctrl => st.typing = false,
@@ -599,7 +710,7 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
             }
             Key::Tab => {
                 st.typing = false;
-                st.tab = if st.tab == Tab::Search { Tab::Installed } else { Tab::Activity };
+                st.next_view();
             }
             Key::Backspace => {
                 st.query.pop();
@@ -623,35 +734,25 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
             }
             _ => {}
         }
-        return false;
+        return Then::Stay;
     }
     // ---- everywhere
     match k {
-        Key::Escape | Key::Char('q') => return true,
-        Key::Char('c' | '[') if ctrl => return true,
+        Key::Escape | Key::Char('q') => return Then::Close,
+        Key::Char('c' | '[') if ctrl => return Then::Close,
         Key::Tab => {
-            st.tab = match st.tab {
-                Tab::Search => Tab::Installed,
-                Tab::Installed => Tab::Activity,
-                Tab::Activity => Tab::Search,
-            };
-            st.sel = 0;
-            st.top = 0;
-            return false;
+            st.next_view();
+            return Then::Stay;
         }
-        Key::Char('1') => {
-            st.tab = Tab::Search;
-            return false;
-        }
-        Key::Char('2') => {
-            st.tab = Tab::Installed;
-            return false;
-        }
-        Key::Char('3') => {
-            st.tab = Tab::Activity;
-            return false;
+        Key::Char(c @ '1'..='4') => {
+            st.view(VIEWS[c as usize - '1' as usize]);
+            return Then::Stay;
         }
         _ => {}
+    }
+    if st.tab == Tab::Updates {
+        let a = st.upd.key(k, ctrl);
+        return updates_act(st, a, tx);
     }
     // ---- activity
     if st.tab == Tab::Activity {
@@ -690,7 +791,7 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
             }
             _ => {}
         }
-        return false;
+        return Then::Stay;
     }
     // ---- a list (search results / installed)
     let n = list(st).len();
@@ -720,24 +821,22 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
         _ => {}
     }
     follow(st);
-    false
+    Then::Stay
 }
 
-fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
+fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) -> Then {
     st.note = None;
     // tabs
     if (TABS_Y..TABS_Y + TABS).contains(&y) && st.details.is_none() {
-        if let Some(i) = Kit::tab_at(PAD, TABS_Y, W - PAD * 2.0, 3, x, y) {
-            st.tab = [Tab::Search, Tab::Installed, Tab::Activity][i];
-            st.sel = 0;
-            st.top = 0;
+        if let Some(i) = Kit::tab_at(PAD, TABS_Y, W - PAD * 2.0, VIEWS.len(), x, y) {
+            st.view(VIEWS[i]);
         }
-        return;
+        return Then::Stay;
     }
     if st.details.is_some() {
         if button == 3 {
             st.details = None;
-            return;
+            return Then::Stay;
         }
         let b = action_button();
         if y >= b.1 && y < b.1 + b.3 && x >= b.0 && x < b.0 + b.2 {
@@ -749,7 +848,11 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
             5 => st.scroll += 3,
             _ => {}
         }
-        return;
+        return Then::Stay;
+    }
+    if st.tab == Tab::Updates {
+        let a = st.upd.click(x, y, button);
+        return updates_act(st, a, tx);
     }
     if st.tab == Tab::Activity {
         // a click on an earlier job lights it, another shows its log
@@ -763,11 +866,11 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
                 st.hist_sel = i;
             }
         }
-        return;
+        return Then::Stay;
     }
     if (FIELD_Y..FIELD_Y + FIELD).contains(&y) {
         st.typing = true;
-        return;
+        return Then::Stay;
     }
     match button {
         4 => st.top = st.top.saturating_sub(2),
@@ -782,6 +885,7 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
         }
         _ => {}
     }
+    Then::Stay
 }
 
 fn action_button() -> (f64, f64, f64, f64) {
@@ -812,19 +916,26 @@ fn paint(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St) -> Res<()> {
     if let Some(h) = &st.details {
         return paint_details(cr, k, mono, st, h);
     }
-    let sub = match (&st.job, st.updates) {
+    let sub = match (&st.job, st.upd.count()) {
+        _ if st.tab == Tab::Updates => st.upd.sub(),
         (Some(j), _) => format!("{} · you can close this", j.title()),
         (None, 0) => "Official packages and the AUR".into(),
         (None, n) => format!("{n} updates waiting: installs bring them along"),
     };
-    k.head(cr, W, G_PKG, p.accent, "Packages", &sub, "");
+    k.head(cr, W, G_PKG, p.accent, "Packages", &sub, &if st.tab == Tab::Updates && st.upd.count() > 0 { format!("{} waiting", st.upd.count()) } else { String::new() });
 
     // ---- tabs
     let busy = st.job.is_some() as usize + st.queue.len();
-    let items = [("Search", String::new()), ("Installed", st.installed.len().to_string()), ("Activity", if busy > 0 { busy.to_string() } else { String::new() })];
-    k.tabs(cr, PAD, TABS_Y, W - PAD * 2.0, &items, [Tab::Search, Tab::Installed, Tab::Activity].iter().position(|t| *t == st.tab).unwrap_or(0), None);
+    let some = |n: usize| if n > 0 { n.to_string() } else { String::new() };
+    let items = [("Search", String::new()), ("Installed", st.installed.len().to_string()), ("Updates", some(st.upd.count())), ("Activity", some(busy))];
+    k.tabs(cr, PAD, TABS_Y, W - PAD * 2.0, &items, VIEWS.iter().position(|t| *t == st.tab).unwrap_or(0), None);
     if st.tab == Tab::Activity {
         return paint_activity(cr, k, st);
+    }
+    if st.tab == Tab::Updates {
+        let (left, c, keys) = updates::paint(cr, k, &st.upd)?;
+        foot(cr, k, st, &left, c, keys);
+        return Ok(());
     }
 
     // ---- the field
@@ -948,8 +1059,8 @@ fn paint_details(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St, h: &Hit) ->
         }
     }
     // ---- what installing brings along
-    if !h.installed && st.updates > 0 {
-        k.s.draw_clipped(cr, &format!("Also installs the {} waiting updates: Arch installs these together.", st.updates), PAD, bottom + 14.0, W - PAD * 2.0, k.quiet);
+    if !h.installed && st.upd.count() > 0 {
+        k.s.draw_clipped(cr, &format!("Also installs the {} waiting updates: Arch installs these together.", st.upd.count()), PAD, bottom + 14.0, W - PAD * 2.0, k.quiet);
     }
     // ---- the button
     let protected = h.installed && st.info.as_ref().and_then(|i| i.removes.as_ref()).is_some_and(|r| r.iter().any(|n| PROTECTED.contains(&n.as_str())));
@@ -1134,5 +1245,48 @@ mod tests {
         let f = fields("Name            : htop\nDepends On      : libcap  ncurses\n                  libnl\n");
         assert_eq!(f[1].1, "libcap  ncurses libnl");
         assert!(PROTECTED.contains(&"i3-wm"));
+    }
+
+    #[test]
+    fn views_go_round() {
+        let mut st = St::new(vec![], HashSet::new(), updates::View::new(Default::default()));
+        let (tx, _rx) = channel();
+        // typing: Tab leaves the field, digits are text
+        key(&mut st, Key::Char('3'), false, &tx);
+        assert!(st.tab == Tab::Search && st.query == "3");
+        for t in [Tab::Installed, Tab::Updates, Tab::Activity, Tab::Search] {
+            key(&mut st, Key::Tab, false, &tx);
+            assert!(st.tab == t);
+        }
+        key(&mut st, Key::Char('3'), false, &tx);
+        assert!(st.tab == Tab::Updates);
+        // a job has pacman: updating waits
+        st.upd = updates::View::new(dusk_core::updates::Report { pkgs: vec![dusk_core::updates::Pkg { name: "linux".into(), old: "1".into(), new: "2".into(), aur: false }], checked: 1, ..Default::default() });
+        assert!(matches!(key(&mut st, Key::Char('u'), false, &tx), Then::Update));
+        st.job = Some(Job::new("install", vec!["htop".into()], false));
+        assert!(matches!(key(&mut st, Key::Char('u'), false, &tx), Then::Stay));
+        assert!(st.note.is_some());
+    }
+
+    /// The Updates view, full and empty: DUSK_PKG_PNG=dir cargo test -p dusk-pick packages::tests::pictures
+    #[test]
+    fn pictures() {
+        use dusk_core::updates::{News, Pkg, Report};
+        let Ok(dir) = std::env::var("DUSK_PKG_PNG") else { return };
+        let cfg = Config::load();
+        let (k, mono) = (Kit::new(&cfg), Font::new(&cfg.font));
+        let pk = |n: &str, old: &str, new: &str, aur| Pkg { name: n.into(), old: old.into(), new: new.into(), aur };
+        let mut pkgs: Vec<Pkg> = ["cairo", "firefox", "harfbuzz", "linux", "linux-headers", "mesa", "networkmanager", "pipewire", "systemd", "wireplumber"].iter().map(|n| pk(n, "1.18.4-1", "1.18.6-1", false)).collect();
+        pkgs.push(pk("prism-download-manager-bin", "1.3.2-1", "1.4.0-1", true));
+        pkgs.push(pk("webkit2gtk-4.1-with-a-long-name", "2.54.4.r120.gabcdef-1", "2.54.6.r12.gfedcba9-1", true));
+        let news = vec![News { title: "A package needs something done by hand before updating".into(), link: String::new(), date: "2026-12-11".into(), when: 1 }];
+        let now = dusk_pkg::now_ms() / 1000;
+        for (name, r) in [("full", Report { pkgs, news, checked: now - 720, error: None }), ("empty", Report { checked: now, ..Default::default() })] {
+            let mut st = St::new(vec![], HashSet::new(), updates::View::new(r));
+            st.view(Tab::Updates);
+            let surf = x::new_surface(W as u16, H as u16);
+            paint(&cairo::Context::new(&surf).unwrap(), &k, &mono, &st).unwrap();
+            surf.write_to_png(&mut std::fs::File::create(format!("{dir}/{name}.png")).unwrap()).unwrap();
+        }
     }
 }

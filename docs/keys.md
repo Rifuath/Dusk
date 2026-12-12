@@ -25,7 +25,7 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+n` | notification history |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
 | `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
-| `mod+u` | updates waiting (and the Arch news to read first) |
+| `mod+u` | updates waiting (and the Arch news to read first): the Packages popup's Updates view |
 | `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
 | `mod+m` | system monitor: CPU, memory, GPU, network and the apps using them (`b` in it: btop; also: click CPU or memory on the bar) |
 | `mod+Shift+d` | storage: clean up, what takes the space, the biggest files (also: click the disk on the bar) |

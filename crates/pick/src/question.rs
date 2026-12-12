@@ -78,7 +78,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 
     let mut sel: usize = match &kind {
         Kind::Choice(o) => args.default.unwrap_or(1).clamp(1, o.len().max(1)) - 1,
-        _ => 1, // Yes/No: on Yes
+        Kind::YesNo => args.default.unwrap_or(2).clamp(1, 2) - 1, // on Yes, unless No is its default
+        Kind::Text => 1,
     };
     let mut typed = String::new();
     let btn = |i: usize| (W - EDGE - BTN_W * (2 - i) as f64 - 8.0 * (1 - i) as f64, h - FOOT - 20.0 - BTN, BTN_W, BTN);

@@ -1,27 +1,20 @@
-//! Updates: what's waiting (official packages and AUR), and the Arch news since your last
-//! upgrade, read first. Update opens a terminal running the upgrade, so you see and answer
-//! every question; nothing is ever updated behind your back.
+//! The Updates view of the Packages popup (`mod+u`, the bar's icon): what's waiting (official
+//! packages and AUR), and the Arch news since your last upgrade, read first. Update opens a
+//! terminal running the upgrade, so you see and answer every question; nothing is ever updated
+//! behind your back.
 //!
 //!   j k / ↑ ↓   move (past the last row: the Update button)   g G   first / the button
-//!   Tab         the list ⇄ the button      Ctrl+D / Ctrl+U   page
+//!   Ctrl+D / Ctrl+U   page
 //!   ⏎ l         open the news post or the package's page; on the button, update
-//!   u           update now (a terminal: yay -Syu)      r   check again      q Esc   close
+//!   u           update now (a terminal: yay -Syu)      r   check again
 
-use crate::{place, Args};
+use crate::packages::{FIELD_Y, H, W};
 use dusk_core::updates::{self, Report};
-use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
-use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, TOP};
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET};
+use dusk_core::x::{fill_rounded, Key, Res};
 use dusk_core::Config;
-use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::Arc;
-use std::time::Duration;
 
-const W: f64 = 440.0;
-const H: f64 = 500.0;
-const LIST_Y: f64 = TOP - 4.0;
+const LIST_Y: f64 = FIELD_Y - 4.0;
 const ROW: f64 = ui::ROW1;
 const CAP: f64 = 30.0;
 
@@ -29,8 +22,8 @@ const G_PKG: &str = "\u{f03d7}";
 const G_NEWS: &str = "\u{f0395}";
 const G_AUR: &str = "\u{f08c7}";
 
-const KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Tab", "list or button"), ("Ctrl+D", "page down"), ("Ctrl+U", "page up")]),
+pub const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Ctrl+D", "page down"), ("Ctrl+U", "page up"), ("Tab", "next view"), ("1-4", "that view")]),
     ("Updates", &[("⏎", "read or open"), ("u", "update now"), ("r", "check again")]),
     ("Anywhere", ui::ANYWHERE),
 ];
@@ -91,7 +84,7 @@ fn ago(t: u64) -> String {
 }
 
 /// Run the upgrade in a terminal.
-fn update(cfg: &Config) -> Result<(), String> {
+pub fn update(cfg: &Config) -> Result<(), String> {
     let script = dusk_core::sys::cache_dir().join("upgrade.sh");
     std::fs::create_dir_all(dusk_core::sys::cache_dir()).map_err(|e| e.to_string())?;
     std::fs::write(&script, updates::upgrade_script()).map_err(|e| e.to_string())?;
@@ -103,15 +96,175 @@ fn open(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-struct St {
+/// What a key or a click asks of the popup.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    None,
+    /// Something opened elsewhere: get out of its way.
+    Close,
+    Update,
+    Check,
+}
+
+/// The view's state.
+pub struct View {
     r: Report,
+    ls: Vec<Line>,
     sel: usize,
     top: usize,
     hover: Option<usize>,
-    checking: bool,
+    pub checking: bool,
     hot_btn: bool,
     /// The keyboard is on the button (Update / Check again) instead of the list.
     on_btn: bool,
+}
+
+impl View {
+    pub fn new(r: Report) -> View {
+        let ls = lines(&r);
+        // nothing to list: the keyboard starts on the button
+        let on_btn = !ls.iter().any(selectable);
+        View { sel: ls.iter().position(selectable).unwrap_or(0), ls, r, top: 0, hover: None, checking: false, hot_btn: false, on_btn }
+    }
+
+    pub fn load() -> View {
+        View::new(updates::load().unwrap_or_default())
+    }
+
+    /// How many are waiting.
+    pub fn count(&self) -> usize {
+        self.r.pkgs.len()
+    }
+
+    /// Nothing known yet, or it's old: look again (the list shows what we had meanwhile).
+    pub fn stale(&self) -> bool {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        self.r.checked == 0 || now.saturating_sub(self.r.checked) > 3 * 3600
+    }
+
+    /// The quiet line under the title.
+    pub fn sub(&self) -> String {
+        match (self.checking, self.r.checked) {
+            (true, _) => "Checking…".into(),
+            (_, 0) => "Not checked yet".into(),
+            (_, t) => format!("Checked {}", ago(t)),
+        }
+    }
+
+    /// The button: update, or look again when there's nothing to.
+    fn press(&self) -> Act {
+        match (self.r.pkgs.is_empty(), self.checking) {
+            (false, _) => Act::Update,
+            (true, false) => Act::Check,
+            _ => Act::None,
+        }
+    }
+
+    /// Open a line's page.
+    fn go(&self, i: usize) -> Act {
+        match self.ls.get(i) {
+            Some(Line::News(n)) => open(&self.r.news[*n].link),
+            Some(Line::Pkg(n)) => {
+                let pk = &self.r.pkgs[*n];
+                open(&if pk.aur { format!("https://aur.archlinux.org/packages/{}", pk.name) } else { format!("https://archlinux.org/packages/?q={}", pk.name) });
+            }
+            _ => return Act::None,
+        }
+        Act::Close
+    }
+
+    /// Light the line nearest to `to` that isn't a caption, looking `down` first.
+    fn light(&mut self, to: usize, down: bool) {
+        let to = to.min(self.ls.len().saturating_sub(1));
+        let after = (to..self.ls.len()).find(|&i| selectable(&self.ls[i]));
+        let before = (0..=to).rev().find(|&i| self.ls.get(i).is_some_and(selectable));
+        if let Some(n) = if down { after.or(before) } else { before.or(after) } {
+            self.sel = n;
+        }
+    }
+
+    pub fn key(&mut self, k: Key, ctrl: bool) -> Act {
+        let any = self.ls.iter().any(selectable);
+        match k {
+            Key::Char('d') if ctrl => self.light(self.sel + 8, true),
+            Key::Char('u') if ctrl => self.light(self.sel.saturating_sub(8), false),
+            // the list, then the button below it
+            Key::Down | Key::Char('j') if !self.on_btn => match (self.sel + 1..self.ls.len()).find(|&i| selectable(&self.ls[i])) {
+                Some(n) => self.sel = n,
+                None => self.on_btn = true,
+            },
+            Key::Up | Key::Char('k') if self.on_btn => self.on_btn = !any,
+            Key::Up | Key::Char('k') => {
+                if let Some(n) = (0..self.sel).rev().find(|&i| selectable(&self.ls[i])) {
+                    self.sel = n;
+                }
+            }
+            Key::Char('g') | Key::Home => {
+                self.light(0, true);
+                self.on_btn = !any;
+            }
+            Key::Char('G') | Key::End => {
+                self.light(usize::MAX, false);
+                self.on_btn = true;
+            }
+            Key::Enter | Key::Char(' ') if self.on_btn => return self.press(),
+            Key::Enter | Key::Char('l' | ' ' | 'o') if !self.on_btn => return self.go(self.sel),
+            Key::Char('u' | 'U') if !self.r.pkgs.is_empty() => return Act::Update,
+            Key::Char('r') if !self.checking => return Act::Check,
+            _ => {}
+        }
+        if !self.on_btn {
+            self.follow();
+        }
+        Act::None
+    }
+
+    pub fn click(&mut self, x: f64, y: f64, b: u8) -> Act {
+        match b {
+            4 => self.top = self.top.saturating_sub(2),
+            5 if shown(&self.ls, self.top).last().is_some_and(|(i, _)| i + 1 < self.ls.len()) => self.top += 2,
+            1 if on_button(x, y) => return self.press(),
+            1 => {
+                if let Some(i) = self.at(y) {
+                    self.sel = i;
+                    self.on_btn = false;
+                    return self.go(i);
+                }
+            }
+            _ => {}
+        }
+        Act::None
+    }
+
+    /// The pointer moved; true when something lights up or goes out.
+    pub fn motion(&mut self, x: f64, y: f64) -> bool {
+        let now = (self.at(y), on_button(x, y));
+        let was = (self.hover, self.hot_btn);
+        (self.hover, self.hot_btn) = now;
+        now != was
+    }
+
+    fn at(&self, y: f64) -> Option<usize> {
+        shown(&self.ls, self.top).into_iter().find(|(i, ry)| y >= *ry && y < ry + height(&self.ls[*i]) && selectable(&self.ls[*i])).map(|(i, _)| i)
+    }
+
+    fn follow(&mut self) {
+        if self.sel < self.top {
+            self.top = self.sel;
+        }
+        // show the caption above the first row of a section
+        if self.sel == self.top && self.top > 0 && matches!(self.ls.get(self.top - 1), Some(Line::Caption(..))) {
+            self.top -= 1;
+        }
+        while !shown(&self.ls, self.top).iter().any(|(i, _)| *i == self.sel) && self.top < self.sel {
+            self.top += 1;
+        }
+    }
+}
+
+fn on_button(x: f64, y: f64) -> bool {
+    let b = button();
+    x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3
 }
 
 /// The rows that fit, from `top`.
@@ -129,235 +282,12 @@ fn shown(ls: &[Line], top: usize) -> Vec<(usize, f64)> {
     out
 }
 
-fn follow(st: &mut St, ls: &[Line]) {
-    if st.sel < st.top {
-        st.top = st.sel;
-        // show the caption above the first row of a section
-        if st.top > 0 && matches!(ls.get(st.top - 1), Some(Line::Caption(..))) {
-            st.top -= 1;
-        }
-    }
-    while !shown(ls, st.top).iter().any(|(i, _)| *i == st.sel) && st.top < st.sel {
-        st.top += 1;
-    }
-}
-
 fn button() -> (f64, f64, f64, f64) {
     (EDGE, H - FOOT - 20.0 - BTN, W - EDGE * 2.0, BTN)
 }
 
-pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let k = Kit::new(cfg);
-    let rect = place(&xc, args, W as u16, H as u16);
-    let xc = Arc::new(xc);
-    let (win, gc) = xc.popup(rect, "dusk updates")?;
-    let keymap = Keymap::load(&xc)?;
-    enum Msg {
-        X(Event),
-        Checked(Report),
-    }
-    let (tx, rx) = channel::<Msg>();
-    {
-        let (xc, tx) = (xc.clone(), tx.clone());
-        std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
-                if tx.send(Msg::X(e)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    let check = |tx: &std::sync::mpsc::Sender<Msg>| {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let r = updates::check();
-            updates::save(&r);
-            let _ = tx.send(Msg::Checked(r));
-        });
-    };
-    let mut st = St { r: updates::load().unwrap_or_default(), sel: 0, top: 0, hover: None, checking: false, hot_btn: false, on_btn: false };
-    // nothing known yet, or it's old: look now (the list shows what we had meanwhile)
-    let age = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(st.r.checked);
-    if st.r.checked == 0 || age > 3 * 3600 {
-        st.checking = true;
-        check(&tx);
-    }
-    let mut ls = lines(&st.r);
-    st.sel = ls.iter().position(selectable).unwrap_or(0);
-    // nothing to list: the keyboard starts on the button
-    st.on_btn = !ls.iter().any(selectable);
-
-    let draw = |st: &St, ls: &[Line]| -> Res<()> {
-        let surf = x::new_surface(W as u16, H as u16);
-        {
-            let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &k, st, ls)?;
-        }
-        xc.put_surface(win, gc, &surf, 0, 0)?;
-        xc.conn.flush()?;
-        Ok(())
-    };
-    draw(&st, &ls)?;
-    let mut go_update = false;
-    loop {
-        let msg = match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(m) => m,
-            Err(RecvTimeoutError::Timeout) => {
-                if st.checking {
-                    draw(&st, &ls)?;
-                }
-                continue;
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        let last = ls.len().saturating_sub(1);
-        let msg = match msg {
-            Msg::X(e) => match k.event(&xc, &keymap, e) {
-                Some(e) => Msg::X(e),
-                None => continue,
-            },
-            m => m,
-        };
-        match msg {
-            Msg::Checked(r) => {
-                st.r = r;
-                st.checking = false;
-                ls = lines(&st.r);
-                st.sel = ls.iter().position(selectable).unwrap_or(0);
-                st.top = 0;
-                st.on_btn = !ls.iter().any(selectable);
-            }
-            Msg::X(Event::Expose(_)) => {}
-            Msg::X(Event::KeyPress(e)) => match keymap.lookup(e.detail, e.state) {
-                (Key::Escape | Key::Char('q'), _) => break,
-                (Key::Char('c' | '['), true) => break,
-                (Key::Char('?'), _) => k.open_help(&xc, win, "Updates", KEYS)?,
-                // the list, then the button below it
-                (Key::Down | Key::Char('j'), _) if !st.on_btn => match (st.sel + 1..ls.len()).find(|&i| selectable(&ls[i])) {
-                    Some(n) => st.sel = n,
-                    None => st.on_btn = true,
-                },
-                (Key::Down | Key::Char('j'), _) => {}
-                (Key::Tab, _) => st.on_btn = !st.on_btn || !ls.iter().any(selectable),
-                (Key::Up | Key::Char('k'), _) if st.on_btn => st.on_btn = !ls.iter().any(selectable),
-                (Key::Up | Key::Char('k'), _) => {
-                    if let Some(n) = (0..st.sel).rev().find(|&i| selectable(&ls[i])) {
-                        st.sel = n;
-                    }
-                }
-                // on the button: press it
-                (Key::Enter | Key::Char(' '), _) if st.on_btn => {
-                    if !st.r.pkgs.is_empty() {
-                        go_update = true;
-                        break;
-                    }
-                    if !st.checking {
-                        st.checking = true;
-                        check(&tx);
-                    }
-                }
-                (Key::Char('d'), true) => st.sel = (st.sel + 8).min(last),
-                (Key::Char('u'), true) => st.sel = st.sel.saturating_sub(8),
-                (Key::Char('g') | Key::Home, _) => {
-                    st.sel = ls.iter().position(selectable).unwrap_or(0);
-                    st.on_btn = !ls.iter().any(selectable);
-                }
-                (Key::Char('G') | Key::End, _) => {
-                    st.sel = (0..ls.len()).rev().find(|&i| selectable(&ls[i])).unwrap_or(last);
-                    st.on_btn = true;
-                }
-                (Key::Enter | Key::Char('l' | ' ' | 'o'), _) => match ls.get(st.sel) {
-                    Some(Line::News(i)) => {
-                        open(&st.r.news[*i].link);
-                        break;
-                    }
-                    Some(Line::Pkg(i)) => {
-                        let pk = &st.r.pkgs[*i];
-                        open(&if pk.aur { format!("https://aur.archlinux.org/packages/{}", pk.name) } else { format!("https://archlinux.org/packages/?q={}", pk.name) });
-                        break;
-                    }
-                    _ => {}
-                },
-                (Key::Char('u' | 'U'), false) if !st.r.pkgs.is_empty() => {
-                    go_update = true;
-                    break;
-                }
-                (Key::Char('r'), _) if !st.checking => {
-                    st.checking = true;
-                    check(&tx);
-                }
-                _ => {}
-            },
-            Msg::X(Event::ButtonPress(e)) => {
-                let (x, y) = (e.event_x as f64, e.event_y as f64);
-                if x < 0.0 || y < 0.0 || x > W || y > H {
-                    break; // click outside closes
-                }
-                let b = button();
-                if e.detail == 1 && x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3 {
-                    if !st.r.pkgs.is_empty() {
-                        go_update = true;
-                        break;
-                    }
-                    if !st.checking {
-                        st.checking = true;
-                        check(&tx);
-                    }
-                }
-                match e.detail {
-                    4 => st.top = st.top.saturating_sub(2),
-                    5 => {
-                        if shown(&ls, st.top).last().is_some_and(|(i, _)| *i < last) {
-                            st.top += 2;
-                        }
-                    }
-                    1 => {
-                        if let Some((i, _)) = shown(&ls, st.top).into_iter().find(|(i, ry)| y >= *ry && y < ry + height(&ls[*i])) {
-                            if selectable(&ls[i]) {
-                                st.sel = i;
-                                match &ls[i] {
-                                    Line::News(n) => {
-                                        open(&st.r.news[*n].link);
-                                        break;
-                                    }
-                                    Line::Pkg(n) => {
-                                        let pk = &st.r.pkgs[*n];
-                                        open(&if pk.aur { format!("https://aur.archlinux.org/packages/{}", pk.name) } else { format!("https://archlinux.org/packages/?q={}", pk.name) });
-                                        break;
-                                    }
-                                    Line::Caption(..) => {}
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Msg::X(Event::MotionNotify(e)) => {
-                let (x, y) = (e.event_x as f64, e.event_y as f64);
-                let b = button();
-                st.hot_btn = x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3;
-                st.hover = shown(&ls, st.top).into_iter().find(|(i, ry)| y >= *ry && y < ry + height(&ls[*i]) && selectable(&ls[*i])).map(|(i, _)| i);
-            }
-            _ => continue,
-        }
-        if !st.on_btn {
-            follow(&mut st, &ls);
-        }
-        draw(&st, &ls)?;
-    }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
-    if go_update {
-        if let Err(e) = update(cfg) {
-            let _ = std::process::Command::new("notify-send").args(["-a", "Updates", "Couldn't start the update", &e]).spawn();
-        }
-    }
-    Ok(())
-}
-
 /// The button's words: what pressing it does.
-fn button_label(st: &St) -> String {
+fn button_label(st: &View) -> String {
     match st.r.pkgs.len() {
         0 if st.checking => "Checking…".into(),
         0 => "Check again".into(),
@@ -365,17 +295,12 @@ fn button_label(st: &St) -> String {
     }
 }
 
-fn paint(cr: &cairo::Context, k: &Kit, st: &St, ls: &[Line]) -> Res<()> {
+/// The list, the button, and what the key line says: (what Enter does, its colour, the keys).
+#[allow(clippy::type_complexity)]
+pub fn paint(cr: &cairo::Context, k: &Kit, st: &View) -> Res<(String, dusk_core::Rgb, &'static [(&'static str, &'static str)])> {
     let p = &k.p;
-    k.frame(cr, W, H);
+    let ls = &st.ls;
     let n = st.r.pkgs.len();
-    let dots = ".".repeat(1 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) / 500 % 3) as usize);
-    let sub = match (st.checking, st.r.checked) {
-        (true, _) => format!("Checking{dots}"),
-        (_, 0) => "Not checked yet".to_string(),
-        (_, t) => format!("Checked {}", ago(t)),
-    };
-    k.head(cr, W, G_PKG, p.accent, "Updates", &sub, &if n > 0 { format!("{n} waiting") } else { String::new() });
 
     // ---- the list (or how things stand)
     if ls.is_empty() {
@@ -389,7 +314,7 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, ls: &[Line]) -> Res<()> {
     }
     // old and new versions line up in two columns
     let rows = shown(ls, st.top);
-    let new_w = rows.iter().filter_map(|(i, _)| if let Line::Pkg(n) = &ls[*i] { Some(k.s.measure(cr, &st.r.pkgs[*n].new).0) } else { None }).fold(0.0, f64::max).min(120.0);
+    let new_w = rows.iter().filter_map(|(i, _)| if let Line::Pkg(n) = &ls[*i] { Some(k.s.measure(cr, &st.r.pkgs[*n].new).0) } else { None }).fold(0.0, f64::max).min(150.0);
     for (i, y) in &rows {
         let (i, y) = (*i, *y);
         let cy = y + ROW / 2.0;
@@ -417,8 +342,8 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, ls: &[Line]) -> Res<()> {
                 k.s.draw_clipped(cr, &pk.new, W - EDGE - nw, cy, new_w, p.text);
                 let ax = W - EDGE - new_w - 20.0;
                 k.s.draw(cr, "→", ax, cy, k.quiet_on(s));
-                let ow = k.s.measure(cr, &pk.old).0.min(120.0);
-                k.s.draw_clipped(cr, &pk.old, ax - 6.0 - ow, cy, 120.0, k.quiet_on(s));
+                let ow = k.s.measure(cr, &pk.old).0.min(150.0);
+                k.s.draw_clipped(cr, &pk.old, ax - 6.0 - ow, cy, 150.0, k.quiet_on(s));
                 k.one(cr, 48.0, cy, ax - 6.0 - ow - 12.0 - 48.0, &pk.name, s);
             }
         }
@@ -434,15 +359,13 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, ls: &[Line]) -> Res<()> {
 
     k.btn(cr, button(), &button_label(st), if n > 0 { BtnKind::Main } else if st.checking { BtnKind::Off } else { BtnKind::Plain }, st.hot_btn, st.on_btn);
 
-    let (left, c, keys): (String, _, &[(&str, &str)]) = match (n > 0, st.on_btn, ls.get(st.sel)) {
+    Ok(match (n > 0, st.on_btn, ls.get(st.sel)) {
         (true, true, _) => ("Opens a terminal".into(), p.accent, &[("⏎", "update"), ("k", "the list"), ("?", "all keys")]),
-        (false, true, _) if st.r.error.is_some() => ("Couldn't check".into(), p.red, &[("r", "try again"), ("q", "close")]),
-        (false, true, _) => (String::new(), p.accent, &[("r", "check again"), ("q", "close")]),
+        (false, true, _) if st.r.error.is_some() => ("Couldn't check".into(), p.red, &[("r", "try again"), ("?", "all keys")]),
+        (false, true, _) => (String::new(), p.accent, &[("r", "check again"), ("?", "all keys")]),
         (_, _, Some(Line::News(_))) => ("Opens the news".into(), p.peach, &[("⏎", "read"), ("u", "update"), ("?", "all keys")]),
         _ => ("Opens its page".into(), p.accent, &[("⏎", "open"), ("u", "update"), ("?", "all keys")]),
-    };
-    k.foot(cr, W, H, &left, c, keys);
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -461,5 +384,27 @@ mod tests {
         assert!(matches!(ls[3], Line::Pkg(0)));
         assert!(matches!(ls[5], Line::Pkg(1)));
         assert_eq!(ago(0).contains("days"), true);
+    }
+
+    #[test]
+    fn keys_reach_the_button_and_skip_captions() {
+        let pk = |n: &str, aur| Pkg { name: n.into(), old: "1".into(), new: "2".into(), aur };
+        let mut v = View::new(Report { pkgs: vec![pk("linux", false), pk("yay-bin", true)], checked: 1, ..Default::default() });
+        assert_eq!((v.sel, v.on_btn), (1, false));
+        v.key(Key::Char('j'), false);
+        assert_eq!(v.sel, 3, "past the AUR caption");
+        v.key(Key::Char('j'), false);
+        assert!(v.on_btn);
+        assert_eq!(v.key(Key::Enter, false), Act::Update);
+        v.key(Key::Char('k'), false);
+        assert!(!v.on_btn);
+        v.key(Key::Char('u'), true);
+        assert_eq!(v.sel, 1, "Ctrl+U pages up, it doesn't update");
+        assert_eq!(v.key(Key::Char('u'), false), Act::Update);
+        // nothing waiting: the button looks again
+        let mut v = View::new(Report::default());
+        assert!(v.on_btn && v.stale());
+        assert_eq!(v.key(Key::Enter, false), Act::Check);
+        assert_eq!(v.key(Key::Char('u'), false), Act::None);
     }
 }
