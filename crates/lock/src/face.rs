@@ -147,7 +147,13 @@ pub fn user_arrows(mw: f64, mh: f64) -> ((f64, f64), (f64, f64)) {
 
 /// The picture's radius and centre y.
 fn avatar_at(mh: f64) -> (f64, f64) {
-    ((mh * 0.052).clamp(40.0, 64.0).round(), (mh * 0.47).round())
+    ((mh * 0.052).clamp(40.0, 64.0).round(), (mh * 0.47).round() - name_gap(mh))
+}
+
+/// The room between your name and the password field: the picture and the name sit this much
+/// higher, the field stays where it is.
+fn name_gap(mh: f64) -> f64 {
+    (mh * 0.04).round()
 }
 
 /// Your passwd "real name" (the GECOS field) when set, else the login name.
@@ -354,7 +360,7 @@ pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cai
         let ny = ay + r + 22.0;
         lifted(&cr, &ui.name, &ui.display_name, cx, ny, ui.fg);
 
-        let fy = ny + 34.0;
+        let fy = ny + 34.0 + name_gap(mh);
         let dx = ui.shake.map(|t| shake_offset(t.elapsed())).unwrap_or(0.0);
         let typing = !ui.pass.is_empty() || ui.status == Status::Checking;
         // the field, always there: a dark glass pill. Empty, it says "Enter Password" (or what
