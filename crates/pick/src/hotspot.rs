@@ -210,6 +210,22 @@ pub struct Hotspot {
     pub ssid: String,
     pub password: String,
     pub on: bool,
+    /// The Wi-Fi network is on a channel where this card may not run a hotspot.
+    pub blocked: Option<Blocked>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocked {
+    pub channel: u32,
+    /// A 5 GHz channel the router could use instead.
+    pub instead: Option<u32>,
+}
+
+impl Blocked {
+    fn message(&self) -> String {
+        let or = self.instead.map(|c| format!(", or set the router's 5 GHz to channel {c}")).unwrap_or_default();
+        format!("Your Wi-Fi is on channel {}, which doesn't allow a hotspot here. Join a 2.4 GHz network{or}", self.channel)
+    }
 }
 
 pub use dusk_core::root::Err as StartErr;
@@ -266,7 +282,7 @@ pub fn read() -> Hotspot {
     }
     let s = output("nmcli", &["-s", "-g", "802-11-wireless.ssid,802-11-wireless-security.psk", "connection", "show", CON]);
     let mut l = s.lines();
-    Hotspot { ssid: unescape_g(l.next().unwrap_or("")), password: unescape_g(l.next().unwrap_or("")), on: is_on() }
+    Hotspot { ssid: unescape_g(l.next().unwrap_or("")), password: unescape_g(l.next().unwrap_or("")), on: is_on(), blocked: wifi_dev().and_then(|c| blocked(&c)) }
 }
 
 /// `nmcli -g` escapes ':' and '\' in values.
@@ -331,6 +347,30 @@ fn channel_of(info: &str) -> Option<(u32, u32)> {
     Some((ch, freq))
 }
 
+/// Channels in `iw phy X info` ("* 5180.0 MHz [36] (22.0 dBm) (no IR)"): (number, MHz, whether
+/// an access point may start there). Which ones may depends on the country the card sees.
+fn channels(info: &str) -> Vec<(u32, u32, bool)> {
+    let one = |l: &str| {
+        let (mhz, rest) = l.trim().strip_prefix("* ")?.split_once(" MHz [")?;
+        let (ch, flags) = rest.split_once(']')?;
+        let ok = !["no IR", "radar", "disabled"].iter().any(|w| flags.contains(w));
+        Some((ch.parse().ok()?, mhz.parse::<f64>().ok()? as u32, ok))
+    };
+    info.lines().filter_map(one).collect()
+}
+
+/// Can't a hotspot run on the channel `card` is connected on? (One radio, one channel.)
+fn blocked(card: &str) -> Option<Blocked> {
+    let (channel, freq) = channel_of(&output("iw", &["dev", card, "info"]))?;
+    let phy = std::fs::read_to_string(format!("/sys/class/net/{card}/phy80211/name")).ok()?;
+    blocked_on(&channels(&output("iw", &["phy", phy.trim(), "info"])), channel, freq)
+}
+
+fn blocked_on(all: &[(u32, u32, bool)], channel: u32, freq: u32) -> Option<Blocked> {
+    all.iter().find(|c| c.1 == freq && !c.2)?;
+    Some(Blocked { channel, instead: all.iter().find(|c| (5000..5900).contains(&c.1) && c.2).map(|c| c.0) })
+}
+
 /// A MAC for the access point: the card's, marked locally administered (two interfaces on
 /// one card can't share an address).
 fn ap_mac(card: &str) -> Option<String> {
@@ -387,6 +427,9 @@ fn start_from(password: Option<&str>, used: u64) -> Result<(), StartErr> {
     let hs = read();
     if hs.ssid.is_empty() || hs.password.len() < 8 {
         return Err(StartErr::Msg("Set the hotspot's name and password first".into()));
+    }
+    if let Some(b) = blocked(&card) {
+        return Err(StartErr::Msg(b.message()));
     }
     if let Some(pw) = password {
         HELPER.install(pw)?;
@@ -445,6 +488,18 @@ mod tests {
         let info = "Interface wlo1\n\tssid Redmi\n\ttype managed\n\tchannel 13 (2472 MHz), width: 20 MHz, center1: 2472 MHz\n";
         assert_eq!(channel_of(info), Some((13, 2472)));
         assert_eq!(channel_of("Interface wlo1\n\ttype managed\n"), None);
+    }
+
+    #[test]
+    fn channels_that_allow_a_hotspot() {
+        let info = "\t\t\t* 2412.0 MHz [1] (22.0 dBm)\n\t\t\t* 5180.0 MHz [36] (22.0 dBm) (no IR)\n\t\t\t* 5260.0 MHz [52] (22.0 dBm) (no IR, radar detection)\n\t\t\t* 5340.0 MHz [68] (disabled)\n\t\t\t* 5745.0 MHz [149] (22.0 dBm)\n\t\t * AP\n";
+        let all = channels(info);
+        assert_eq!(all.iter().map(|c| (c.0, c.2)).collect::<Vec<_>>(), [(1, true), (36, false), (52, false), (68, false), (149, true)]);
+        assert_eq!(blocked_on(&all, 36, 5180), Some(Blocked { channel: 36, instead: Some(149) }));
+        assert_eq!(blocked_on(&all, 1, 2412), None);
+        assert_eq!(blocked_on(&all, 149, 5745), None);
+        // a channel iw doesn't list: let hostapd decide
+        assert_eq!(blocked_on(&all, 13, 2472), None);
     }
 
     #[test]

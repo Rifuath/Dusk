@@ -103,6 +103,8 @@ Wi-Fi, Bluetooth and Hotspot have a **details page** inside the panel (the › o
   passes it to `sudo`, and installs a small helper (`/usr/local/lib/dusk/hotspot`) with a
   sudoers rule for just it, so it never asks again. It needs `hostapd` and `dnsmasq`
   (installed by Dusk; on older installs run `sudo pacman -S hostapd dnsmasq`).
+  Some 5 GHz channels don't allow a hotspot (which ones depends on the country); the page says
+  so, and a 2.4 GHz network or another channel on the router (often 149) works.
   While it's on, the page also shows who's connected and how much each has used:
   - **Pause a device:** `Enter` on it stops its internet and it stays connected; `Enter` again
     lets it go on.

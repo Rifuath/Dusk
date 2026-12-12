@@ -1395,6 +1395,12 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
                 v.push(Row::note(G_WARN, p.red, "Needs hostapd: sudo pacman -S hostapd"));
             } else if !hotspot::have_dnsmasq() {
                 v.push(Row::note(G_WARN, p.red, "Needs dnsmasq: sudo pacman -S dnsmasq"));
+            } else if let Some(b) = st.hs.as_ref().and_then(|h| h.blocked.as_ref()).filter(|_| !on) {
+                v.push(Row::note(G_WARN, p.peach, format!("No hotspot on your Wi-Fi's channel ({})", b.channel)));
+                v.push(Row::note("", p.overlay2, if b.instead.is_some() { "Join a 2.4 GHz network, or set the" } else { "Join a 2.4 GHz network instead." }));
+                if let Some(c) = b.instead {
+                    v.push(Row::note("", p.overlay2, format!("router's 5 GHz Wi-Fi to channel {c}.")));
+                }
             } else if st.wifi.ssid.is_none() && !st.wifi.wired {
                 v.push(Row::note(G_WARN, p.peach, "You're offline, so it shares no internet"));
             } else if !on {
@@ -2555,6 +2561,8 @@ mod tests {
         s.hs_on = false;
         s.hsp.limit = 0;
         save(render_detail(&k, &s, &detail(Page::Hotspot), 388).unwrap(), "15-hs-off.png");
+        s.hs.as_mut().unwrap().blocked = Some(hotspot::Blocked { channel: 36, instead: Some(149) });
+        save(render_detail(&k, &s, &detail(Page::Hotspot), 388).unwrap(), "16-hs-blocked.png");
         save(render_detail(&k, &s, &detail(Page::Gpu), 388).unwrap(), "8-gpu.png");
         save(render_detail(&k, &s, &detail(Page::Fans), 388).unwrap(), "9-fans.png");
     }
