@@ -1499,8 +1499,7 @@ impl Bar {
             }
             Look::Logo if calm => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
-                let gw = self.logo.measure(cr, &self.cfg.bar.logo).0;
-                self.logo.draw(cr, &self.cfg.bar.logo, x + (w - gw) / 2.0, cy, p.accent);
+                self.logo.draw_centered(cr, &self.cfg.bar.logo, x + w / 2.0, pad + ph / 2.0, p.accent);
             }
             // colourful pill: an icon cell tinted with the module's colour, then the value;
             // both brighten under the pointer
@@ -1531,8 +1530,7 @@ impl Bar {
             }
             Look::Logo => {
                 fill_rounded(cr, x, pad, w, ph, r, p.mauve.mix(p.base, if hot { 0.62 } else { 0.76 }));
-                let gw = self.logo.measure(cr, &self.cfg.bar.logo).0;
-                self.logo.draw(cr, &self.cfg.bar.logo, x + (w - gw) / 2.0, cy, p.mauve);
+                self.logo.draw_centered(cr, &self.cfg.bar.logo, x + w / 2.0, pad + ph / 2.0, p.mauve);
             }
             Look::Workspaces => {
                 fill_rounded(cr, x, pad, w, ph, r, p.surface0);
@@ -1864,5 +1862,23 @@ mod tests {
         // placed by hand (here: the tray on the left): not added again
         cfg.bar.left.push("tray".into());
         assert!(!with_newer_modules(&cfg, &cfg.bar.right).contains(&"tray".to_string()));
+    }
+
+    #[test]
+    fn logo_sits_in_the_middle() {
+        let cfg = Config::default();
+        let (w, h) = (39, 25);
+        let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        {
+            let cr = cairo::Context::new(&surf).unwrap();
+            let f = Font::new(&cfg.font).sized(1.5);
+            f.draw_centered(&cr, &cfg.bar.logo, w as f64 / 2.0, h as f64 / 2.0, cfg.palette().accent);
+        }
+        let stride = surf.stride() as usize;
+        let d = surf.data().unwrap();
+        let cols: Vec<i32> = (0..w).filter(|&x| (0..h).any(|y| d[y as usize * stride + x as usize * 4 + 3] > 40)).collect();
+        let (left, right) = (cols[0], w - 1 - cols[cols.len() - 1]);
+        println!("room: {left} left, {right} right");
+        assert!((left - right).abs() <= 2, "{left} left, {right} right");
     }
 }
