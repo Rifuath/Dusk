@@ -13,19 +13,24 @@ use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, Kit, EDGE, FOOT, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{sys, Config, Palette};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-// The panel: a header (what it does, where pictures go), five tiles, a line of hints.
+// The panel: a header (what it does, where pictures go), five tiles, the key line.
 const W: f64 = 480.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const TILE_Y: f64 = PAD + HEAD + 14.0;
+const TILE_Y: f64 = TOP;
 const TILE_H: f64 = 96.0;
 const TGAP: f64 = 8.0;
-const H: f64 = TILE_Y + TILE_H + 38.0;
+const H: f64 = TILE_Y + TILE_H + 16.0 + FOOT;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/l", "left, right"), ("Tab", "next")]),
+    ("Screenshot", &[("⏎", "take it"), ("1", "whole screen"), ("2", "an area"), ("3", "in 5 seconds"), ("4", "in 10 seconds"), ("5", "pick a colour")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -38,14 +43,14 @@ pub enum Mode {
 /// (mode, icon, tile label, what it does)
 const MODES: [(Mode, &str, &str, &str); 5] = [
     (Mode::Screen, "\u{f0379}", "Screen", "The whole screen, now"),
-    (Mode::Area, "\u{f019e}", "Area", "Drag a box (a click takes that monitor)"),
+    (Mode::Area, "\u{f019e}", "Area", "Drag a box, or click a monitor"),
     (Mode::Delay(5), "\u{f051b}", "In 5 s", "The whole screen in 5 seconds"),
     (Mode::Delay(10), "\u{f0150}", "In 10 s", "The whole screen in 10 seconds"),
-    (Mode::Color, "\u{f020a}", "Colour", "Pick a colour: its hex code is copied"),
+    (Mode::Color, "\u{f020a}", "Colour", "Copies a colour’s hex code"),
 ];
 
 fn tile_w() -> f64 {
-    (W - PAD * 2.0 - TGAP * 4.0) / 5.0
+    (W - EDGE * 2.0 - TGAP * 4.0) / 5.0
 }
 
 fn parse_mode(s: &str) -> Option<Mode> {
@@ -95,74 +100,28 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 // ---------------------------------------------------------------- the panel
 
 fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.85);
-    let big = font.sized(1.9);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let (w, h) = (W as u16, H as u16);
     let rect = place(xc, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk screenshot")?;
     let keymap = Keymap::load(xc)?;
     let dir = tilde(&shots_dir());
     let colours = [p.sky, p.lavender, p.peach, p.yellow, p.pink];
-    let btn = |i: usize| -> (f64, f64) { (PAD + i as f64 * (tile_w() + TGAP), TILE_Y) };
+    let btn = |i: usize| -> (f64, f64) { (EDGE + i as f64 * (tile_w() + TGAP), TILE_Y) };
 
     let draw = |hover: Option<usize>, sel: usize| -> Res<()> {
         let surf = x::new_surface(w, h);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, H, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-            cr.stroke()?;
             let lit = hover.unwrap_or(sel);
-
-            // header: the camera in an accent circle, the title, where pictures go; Esc on the right
-            let (ax, ay, ar) = (PAD + 20.0, PAD + HEAD / 2.0, 20.0);
-            x::set(&cr, p.accent);
-            cr.arc(ax, ay, ar, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            font.sized(1.3).draw_centered(&cr, "\u{f0e51}", ax, ay, p.crust);
-            bold.draw(&cr, "Screenshot", ax + ar + 12.0, ay - 9.0, p.text);
-            small.draw_clipped(&cr, &format!("Saved to {dir} and copied"), ax + ar + 12.0, ay + 10.0, W - ax - ar - 110.0, p.overlay1);
-            let (kw, _) = small.measure(&cr, "Esc");
-            let (cw, _) = small.measure(&cr, "close");
-            let kx = W - PAD - cw - 6.0 - kw - 10.0;
-            fill_rounded(&cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-            small.draw(&cr, "Esc", kx + 5.0, ay, p.subtext1);
-            small.draw(&cr, "close", kx + kw + 16.0, ay, p.overlay1);
-
-            // the tiles: icon in a soft circle of its colour, a label, its number key
-            let tw = tile_w();
+            k.frame(&cr, W, H);
+            k.head(&cr, W, "\u{f0e51}", p.accent, "Screenshot", &format!("Saved to {dir} and copied"), "");
             for (i, (_, icon, label, _)) in MODES.iter().enumerate() {
                 let (tx, ty) = btn(i);
-                let c = colours[i];
-                let on = i == lit;
-                let bg = if on { p.surface0 } else { p.mantle };
-                fill_rounded(&cr, tx, ty, tw, TILE_H, 14.0, bg);
-                if on {
-                    x::set(&cr, c.mix(p.base, 0.35));
-                    cr.set_line_width(1.5);
-                    x::rounded(&cr, tx + 0.75, ty + 0.75, tw - 1.5, TILE_H - 1.5, 14.0);
-                    cr.stroke()?;
-                }
-                let (icx, icy) = (tx + tw / 2.0, ty + 38.0);
-                x::set(&cr, c.mix(bg, if on { 0.78 } else { 0.85 }));
-                cr.arc(icx, icy, 22.0, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                big.draw_centered(&cr, icon, icx, icy, if on { c } else { c.mix(p.overlay2, 0.35) });
-                let lf = if on { &bold } else { &font };
-                let (lw, _) = lf.measure(&cr, label);
-                lf.draw(&cr, label, tx + (tw - lw) / 2.0, ty + 76.0, if on { p.text } else { p.subtext0 });
-                small.draw(&cr, &(i + 1).to_string(), tx + tw - 14.0, ty + 12.0, p.overlay0);
+                k.tile(&cr, (tx, ty, tile_w(), TILE_H), icon, label, &(i + 1).to_string(), colours[i], i == lit, false);
             }
-
-            // what the lit tile does
-            let line = MODES[lit].3;
-            let (lw, _) = small.measure(&cr, line);
-            small.draw(&cr, line, (W - lw) / 2.0, H - PAD - 4.0, colours[lit].mix(p.overlay1, 0.4));
+            k.foot(&cr, W, H, MODES[lit].3, colours[lit], &[("⏎", if MODES[lit].0 == Mode::Color { "pick" } else { "take" }), ("1-5", "pick"), ("?", "all keys")]);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -180,10 +139,12 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let mut chosen = None;
     loop {
         let before = (hover, sel);
-        match xc.conn.wait_for_event()? {
+        let Some(ev) = k.event(xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        match ev {
             Event::Expose(_) => draw(hover, sel)?,
             Event::KeyPress(e) => match keymap.lookup(e.detail, e.state).0 {
                 Key::Escape | Key::Char('q') => break,
+                Key::Char('?') => k.open_help(xc, win, "Screenshot", KEYS)?,
                 Key::Left | Key::Char('h') => {
                     sel = (sel + MODES.len() - 1) % MODES.len();
                     hover = None;

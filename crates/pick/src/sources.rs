@@ -40,7 +40,6 @@ impl Item {
 }
 
 pub mod ic {
-    pub const CHECK: &str = "\u{f012c}";
     pub const LOCK: &str = "\u{f033e}";
     pub const APP: &str = "\u{f08c6}";
     pub const TERM: &str = "\u{f018d}";
@@ -56,8 +55,6 @@ pub struct Spec {
     pub title: &'static str,
     /// Row height in px.
     pub row: f64,
-    /// Launcher style: no title bar, big search box, icon + name rows, no status line.
-    pub compact: bool,
     pub filterable: bool,
     pub rows: usize,
     pub width: u16,
@@ -66,10 +63,10 @@ pub struct Spec {
 
 pub fn spec(k: Kind) -> Spec {
     match k {
-        Kind::Apps => Spec { title: "Apps", row: 48.0, compact: true, filterable: true, rows: 8, width: 520, placeholder: "type to filter, or a command" },
-        Kind::Wifi => Spec { title: "Wi-Fi", row: 26.0, compact: false, filterable: true, rows: 8, width: 320, placeholder: "Filter networks…" },
-        Kind::Bluetooth => Spec { title: "Bluetooth", row: 26.0, compact: false, filterable: false, rows: 7, width: 300, placeholder: "" },
-        Kind::Audio => Spec { title: "Audio", row: 26.0, compact: false, filterable: false, rows: 8, width: 330, placeholder: "" },
+        Kind::Apps => Spec { title: "Apps", row: 48.0, filterable: true, rows: 8, width: 520, placeholder: "type to filter, or a command" },
+        Kind::Wifi => Spec { title: "Wi-Fi", row: 36.0, filterable: true, rows: 8, width: 356, placeholder: "Filter networks…" },
+        Kind::Bluetooth => Spec { title: "Bluetooth", row: 36.0, filterable: false, rows: 7, width: 356, placeholder: "" },
+        Kind::Audio => Spec { title: "Sound", row: 36.0, filterable: false, rows: 8, width: 356, placeholder: "" },
     }
 }
 
@@ -226,6 +223,8 @@ pub fn volume_step(up: bool) {
 
 pub fn wifi(p: &Palette) -> Vec<Item> {
     let raw = output("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no"]);
+    // the networks you've joined before
+    let saved: Vec<String> = output("nmcli", &["-t", "-f", "TYPE,NAME", "connection", "show"]).lines().map(nmcli_fields).filter(|f| f.first().is_some_and(|t| t.contains("wireless"))).filter_map(|f| f.get(1).cloned()).collect();
     let mut best: HashMap<String, (bool, u8, String)> = HashMap::new();
     for l in raw.lines() {
         let f = nmcli_fields(l);
@@ -252,7 +251,8 @@ pub fn wifi(p: &Palette) -> Vec<Item> {
             Item {
                 icon: ic::WIFI[lvl],
                 icon_color: if active { p.green } else { p.sapphire },
-                detail: format!("{}{sig}%", if secured { "\u{f033e} " } else { "" }),
+                // the icon is the signal; words say how you get in
+                detail: if active { "connected" } else if saved.contains(&ssid) { "saved" } else if secured { "password" } else { "open" }.into(),
                 id: ssid.clone(),
                 label: ssid,
                 active,
@@ -303,7 +303,7 @@ pub fn bluetooth(p: &Palette) -> Vec<Item> {
                 label: name,
                 detail: if active {
                     match sys::bt_battery(&mac) {
-                        Some(b) => format!("connected · {b}%"),
+                        Some(b) => format!("connected · {b} %"),
                         None => "connected".into(),
                     }
                 } else if is_paired {

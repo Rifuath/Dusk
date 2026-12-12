@@ -26,6 +26,7 @@ use dusk_core::{Config, Palette, Rgb};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
+use dusk_core::ui::{BtnKind, FieldState, Keys, Kit, RowState, ANYWHERE, G_ALERT, G_CHECK, G_SEARCH};
 use ui::{Act, Fonts, Input, Persist, Ui, R};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -33,9 +34,9 @@ use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
 
 /// Narrowest the sidebar gets; it grows to fit the longest page name in the chosen font.
-const SIDEBAR_MIN: f64 = 188.0;
-const FOOTER: f64 = 56.0;
-const ROW: f64 = 52.0;
+const SIDEBAR_MIN: f64 = 220.0;
+const FOOTER: f64 = 60.0;
+const ROW: f64 = 44.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -193,6 +194,10 @@ pub(super) struct App {
     accent_before: Option<String>,
     /// q / Esc was pressed once with unsaved changes; the next one closes anyway.
     quit_armed: bool,
+    /// What Undo took back (the settings as they were): undoing again brings it back.
+    undone: Option<String>,
+    /// `?` was pressed.
+    want_help: bool,
 }
 
 /// Only one Dusk Settings at a time. The open one owns this X selection; the X server drops
@@ -292,13 +297,15 @@ fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
         search: None,
         accent_before: None,
         quit_armed: false,
+        undone: None,
+        want_help: false,
     }
 }
 
 pub fn run() -> Res<()> {
     let cfg = Config::load();
     let xc = Arc::new(Xc::connect()?);
-    let (mut w, mut h) = (860u16, 560u16);
+    let (mut w, mut h) = (860u16, 600u16);
     let base = cfg.palette().base;
     let mon = xc.primary_monitor();
     let win = xc.conn.generate_id()?;
@@ -362,6 +369,8 @@ pub fn run() -> Res<()> {
     let mut inp = Input::default();
     let mut st = Persist::default();
 
+    // the "all keys" popup is run by a Kit that lives as long as the window
+    let mut help = Kit::new(&app.cfg);
     let mut redraw = true;
     'outer: loop {
         if redraw {
@@ -391,6 +400,13 @@ pub fn run() -> Res<()> {
             batch.push(m);
         }
         for msg in batch {
+            let msg = match msg {
+                Msg::X(e) => match help.event(&xc, &keymap, e) {
+                    Some(e) => Msg::X(e),
+                    None => continue,
+                },
+                m => m,
+            };
             match msg {
                 Msg::X(Event::Expose(e)) => redraw |= e.count == 0,
                 Msg::X(Event::ConfigureNotify(e)) => {
@@ -441,6 +457,10 @@ pub fn run() -> Res<()> {
                     let shift = e.state.contains(KeyButMask::SHIFT);
                     if on_key(&mut app, &mut st, &mut inp, (k, ctrl, shift), w, &tx) {
                         break 'outer;
+                    }
+                    if std::mem::take(&mut app.want_help) {
+                        help = Kit::new(&app.cfg);
+                        help.open_help(&xc, win, "Settings", KEYS)?;
                     }
                     redraw = true;
                 }
@@ -543,6 +563,13 @@ pub fn run() -> Res<()> {
     Ok(())
 }
 
+const KEYS: &[Keys] = &[
+    ("Move", &[("j", "next setting"), ("k", "the one before"), ("g", "the first"), ("G", "the last"), ("Tab", "next page"), ("⇧Tab", "page before"), ("1-9", "that page")]),
+    ("Change", &[("l", "more, or on"), ("h", "less, or off"), ("⏎", "switch, press or type"), ("Ctrl+S", "apply"), ("u", "undo the changes")]),
+    ("Find", &[("/", "search every setting")]),
+    ("Anywhere", ANYWHERE),
+];
+
 /// A key press (key, ctrl, shift). Returns true to close the window.
 fn on_key(app: &mut App, st: &mut Persist, inp: &mut Input, (k, ctrl, shift): (x::Key, bool, bool), w: u16, tx: &Sender<Msg>) -> bool {
     use x::Key;
@@ -612,7 +639,7 @@ fn on_key(app: &mut App, st: &mut Persist, inp: &mut Input, (k, ctrl, shift): (x
                 st.kbd = None;
             } else if dirty && !app.quit_armed {
                 app.quit_armed = true;
-                app.status = ("Unsaved changes — press q again to close without applying, Ctrl+S applies".into(), true);
+                app.status = ("Not applied yet. q again closes without them, Ctrl+S applies".into(), true);
             } else {
                 return true;
             }
@@ -636,6 +663,8 @@ fn on_key(app: &mut App, st: &mut Persist, inp: &mut Input, (k, ctrl, shift): (x
             set_page(app, st, if n == 0 { 9 } else { n - 1 });
         }
         Key::Char('/') if app.browser.is_none() => open_search(app, w, tx),
+        Key::Char('?') => app.want_help = true,
+        Key::Char('u') if app.browser.is_none() => undo(app),
         _ => inp.keys.push((k, ctrl)),
     }
     false
@@ -668,7 +697,7 @@ fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
     const H: f64 = 2400.0;
     let pal = app.cfg.palette();
     let (family, _) = app.cfg.font_parts();
-    let fonts = Fonts::new(&family);
+    let fonts = Fonts::new(&pal, &family);
     let Ok(surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, w as i32, H as i32) else { return vec![] };
     let Ok(cr) = cairo::Context::new(&surf) else { return vec![] };
     let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
@@ -682,7 +711,7 @@ fn build_index(app: &mut App, w: u16, tx: &Sender<Msg>) -> Vec<find::Entry> {
         app.fonts_scroll = 0;
         let mut ui = Ui::new(&cr, &pal, &fonts, &mut inp, &mut st);
         ui.index = Some(vec![]);
-        let area = R::new(app.side + 28.0, 22.0, w as f64 - app.side - 56.0, H - FOOTER - 22.0);
+        let area = R::new(app.side + 24.0, 22.0, w as f64 - app.side - 48.0, H - FOOTER - 22.0);
         render_page(&mut ui, app, area, tx);
         for r in ui.index.take().unwrap_or_default() {
             out.push(find::Entry { page: i, page_label: label.to_string(), label: r.label, desc: r.desc, id: r.id, is_page: false });
@@ -710,87 +739,74 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.flush_row();
 }
 
+/// Dims what's behind a panel over the window.
+fn dim(ui: &Ui) {
+    let (r, g, b) = ui.p.crust.f();
+    ui.cr.set_source_rgba(r, g, b, 0.66);
+    let _ = ui.cr.paint();
+}
+
+/// A panel over the window, in the popups' look. Draws from its own corner until `restore`.
+fn panel(ui: &Ui, r: R) {
+    let _ = ui.cr.save();
+    ui.cr.translate(r.x, r.y);
+    x::rounded(ui.cr, 0.0, 0.0, r.w, r.h, 12.0);
+    ui.cr.clip();
+    ui.f.k.frame(ui.cr, r.w, r.h);
+}
+
 /// The search box and its results, over everything.
 fn search_overlay(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
-    let p = ui.p;
-    let (r, g, b) = p.crust.f();
-    ui.cr.set_source_rgba(r, g, b, 0.62);
-    let _ = ui.cr.paint();
+    let (p, k) = (ui.p, &ui.f.k);
+    dim(ui);
     let Some(s) = app.search.as_mut() else { return };
     let hits = find::search(&s.entries, &s.query);
     s.sel = s.sel.min(hits.len().saturating_sub(1));
-    const RH: f64 = 46.0;
+    const RH: f64 = 48.0;
+    const LIST: f64 = 68.0;
     let pw = (fw - 80.0).min(560.0);
-    let max_rows = (((fh - 140.0 - 64.0) / RH).floor() as usize).clamp(1, 9);
-    let shown = hits.len().clamp(1, max_rows);
-    let panel = R::new((fw - pw) / 2.0, 56.0, pw, 64.0 + shown as f64 * RH + 34.0);
-    ui.rect(R::new(panel.x - 1.0, panel.y - 1.0, panel.w + 2.0, panel.h + 2.0), 15.0, p.surface1);
-    ui.rect(panel, 14.0, p.base);
-    // the box
-    let ib = R::new(panel.x + 12.0, panel.y + 12.0, panel.w - 24.0, 40.0);
-    ui.rect(ib, 10.0, p.mantle);
-    ui.stroke(ib, 10.0, p.accent, 1.5);
-    ui.text(&ui.f.icon, "\u{f0349}", ib.x + 12.0, ib.y + 20.0, p.accent);
-    let tx0 = ib.x + 40.0;
-    let tw = if s.query.is_empty() {
-        ui.text(&ui.f.body, "Search settings…", tx0, ib.y + 20.0, p.overlay0);
-        0.0
-    } else {
-        ui.text(&ui.f.body, &s.query, tx0, ib.y + 20.0, p.text);
-        ui.measure(&ui.f.body, &s.query)
-    };
-    ui.rect(R::new(tx0 + tw + 1.0, ib.y + 10.0, 2.0, 20.0), 1.0, p.accent);
-    let n = format!("{}", hits.len());
-    ui.text_right(&ui.f.small, &n, ib.x + ib.w - 12.0, ib.y + 20.0, p.overlay1);
-    // results
+    let max_rows = (((fh - 80.0 - LIST - 48.0) / RH).floor() as usize).clamp(1, 9);
+    let shown = hits.len().clamp(if hits.is_empty() { 3 } else { 1 }, max_rows);
+    let at = R::new(((fw - pw) / 2.0).round(), 40.0, pw, LIST + shown as f64 * RH + 8.0 + 40.0);
+    panel(ui, at);
+    k.field(ui.cr, 20.0, 20.0, pw - 40.0, G_SEARCH, &s.query, "Search every setting", FieldState::Typing);
+    if !s.query.is_empty() {
+        k.right(ui.cr, &format!("{} found", hits.len()), pw - 38.0, 38.0, k.quiet);
+    }
     let first = s.sel.saturating_sub(max_rows - 1);
-    let mut y = ib.y + ib.h + 8.0;
     if hits.is_empty() {
-        ui.text(&ui.f.body, "No setting matches", panel.x + 24.0, y + RH / 2.0, p.overlay1);
+        k.empty(ui.cr, pw, LIST + shown as f64 * RH / 2.0 - 4.0, G_SEARCH, "No setting matches", "Try one word, like gaps or sleep");
     }
     let mut chosen = None;
     for (row, &i) in hits.iter().enumerate().skip(first).take(max_rows) {
         let e = &s.entries[i];
-        let rr = R::new(panel.x + 8.0, y, panel.w - 16.0, RH - 4.0);
-        let (hov, clicked) = ui.hit(ui::id(&format!("sr/{i}")), rr);
-        let sel = row == s.sel;
-        if sel {
-            let (ar, ag, ab) = p.accent.f();
-            ui.cr.set_source_rgba(ar, ag, ab, 0.14);
-            x::rounded(ui.cr, rr.x, rr.y, rr.w, rr.h, 9.0);
-            let _ = ui.cr.fill();
-            ui.rect(R::new(rr.x, rr.y + 10.0, 3.0, rr.h - 20.0), 1.5, p.accent);
-        } else if hov {
-            ui.rect(rr, 9.0, p.surface0);
-        }
-        let icon = PAGES[e.page].1;
-        ui.text(&ui.f.icon, if e.is_page { icon } else { "\u{f0493}" }, rr.x + 14.0, rr.y + rr.h / 2.0, if sel { p.accent } else { p.overlay1 });
-        // page chip on the right
-        let chip = if e.is_page { "page".to_string() } else { e.page_label.clone() };
-        let cw = ui.measure(&ui.f.small, &chip) + 16.0;
-        let cr_ = R::new(rr.x + rr.w - cw - 10.0, rr.y + rr.h / 2.0 - 10.0, cw, 20.0);
-        ui.rect(cr_, 10.0, if sel { p.accent.mix(p.base, 0.55) } else { p.surface0 });
-        ui.text(&ui.f.small, &chip, cr_.x + 8.0, cr_.y + 10.0, if sel { p.text } else { p.subtext0 });
-        let lw = cr_.x - rr.x - 52.0;
+        let y = LIST + (row - first) as f64 * RH;
+        let (hov, clicked) = ui.hit(ui::id(&format!("sr/{i}")), R::new(at.x + 8.0, at.y + y, pw - 16.0, RH));
+        let st = RowState::of(row == s.sel, hov);
+        k.row(ui.cr, 8.0, y, pw - 16.0, RH, st);
+        k.i.draw_centered(ui.cr, PAGES[e.page].1, 30.0, y + RH / 2.0, if st.lit() { p.accent } else { k.quiet });
+        // which page it's on, at the right
+        let pl = if e.is_page { "page" } else { e.page_label.as_str() };
+        let w = k.right(ui.cr, pl, pw - 20.0, y + RH / 2.0, k.quiet_on(st));
+        let max = pw - 20.0 - w - 12.0 - 52.0;
         if e.desc.is_empty() {
-            ui.f.bold.draw_clipped(ui.cr, &e.label, rr.x + 42.0, rr.y + rr.h / 2.0, lw, p.text);
+            k.one(ui.cr, 52.0, y + RH / 2.0, max, &e.label, st);
         } else {
-            ui.f.bold.draw_clipped(ui.cr, &e.label, rr.x + 42.0, rr.y + 14.0, lw, p.text);
-            ui.f.small.draw_clipped(ui.cr, &e.desc, rr.x + 42.0, rr.y + 30.0, lw, p.overlay1);
+            k.two(ui.cr, 52.0, y + RH / 2.0, max, &e.label, &e.desc, st);
         }
         if clicked {
             chosen = Some(e.clone());
         }
-        y += RH;
     }
-    let hint = "type to search · ↑ ↓ choose · Enter go · Esc close";
-    let hw = ui.measure(&ui.f.small, hint);
-    ui.text(&ui.f.small, hint, panel.x + (panel.w - hw) / 2.0, panel.y + panel.h - 17.0, p.overlay0);
+    k.scroll(ui.cr, pw, LIST, shown as f64 * RH, first, max_rows, hits.len());
+    let on = hits.get(s.sel).map(|&i| format!("Opens {}", s.entries[i].page_label)).unwrap_or_default();
+    k.foot(ui.cr, pw, at.h, &on, p.subtext0, &[("↑ ↓", "choose"), ("⏎", "go"), ("Esc", "back")]);
+    let _ = ui.cr.restore();
     if let Some(e) = chosen {
         go(app, ui.st, &e);
         ui.inp.click = None;
     } else if let Some(c) = ui.inp.click {
-        if !panel.contains(c) {
+        if !at.contains(c) {
             app.search = None;
             ui.inp.click = None;
         }
@@ -818,7 +834,7 @@ fn paint(surf: &cairo::ImageSurface, w: u16, h: u16, app: &mut App, inp: &mut In
     }
     let pal = app.cfg.palette();
     let (family, _) = app.cfg.font_parts();
-    let fonts = Fonts::new(&family);
+    let fonts = Fonts::new(&pal, &family);
     let had_click = inp.click.is_some();
     let again;
     {
@@ -863,6 +879,7 @@ fn paint(surf: &cairo::ImageSurface, w: u16, h: u16, app: &mut App, inp: &mut In
     let changed = app.cfg.to_toml() != before;
     if changed {
         app.status = (String::new(), false);
+        app.undone = None;
     }
     Ok(changed || (had_click && inp.click.is_none()) || again)
 }
@@ -886,7 +903,7 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
     ui.cr.clip();
     ui.cr.translate(0.0, -scroll);
     ui.bottom.set(0.0);
-    let area = R::new(app.side + 28.0, 22.0, fw - app.side - 56.0, fh - FOOTER - 22.0);
+    let area = R::new(app.side + 24.0, 22.0, fw - app.side - 48.0, fh - FOOTER - 22.0);
     render_page(ui, app, area, tx);
     let _ = ui.cr.restore();
     // put back what the page didn't use
@@ -895,7 +912,7 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
         ui.inp.click = click;
     }
 
-    let content = ui.bottom.get() + 18.0;
+    let content = ui.bottom.get() + 20.0;
     let max = (content - view.h).max(0.0);
     let mut s = scroll;
     if ui.inp.wheel != 0 && view.contains(mouse) {
@@ -918,13 +935,7 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
     }
     // a thin scrollbar when there's more
     if max > 0.0 {
-        let track = view.h - 16.0;
-        let bh = (track * view.h / content).max(24.0);
-        let by = 8.0 + (track - bh) * (scroll / max);
-        let (r, g, b) = ui.p.overlay0.f();
-        ui.cr.set_source_rgba(r, g, b, 0.5);
-        x::rounded(ui.cr, fw - 7.0, by, 3.0, bh, 1.5);
-        let _ = ui.cr.fill();
+        ui.f.k.scroll_px(ui.cr, fw - 4.0, 8.0, view.h - 16.0, scroll * (view.h - 16.0) / view.h, content * (view.h - 16.0) / view.h);
     }
 }
 
@@ -932,87 +943,143 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
 
 /// Returns true when the search box was clicked.
 fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
-    let p = ui.p;
-    ui.rect(R::new(0.0, 0.0, app.side, fh), 0.0, p.mantle);
-    ui.rect(R::new(app.side - 1.0, 0.0, 1.0, fh), 0.0, p.surface0);
-    ui.cr.arc(28.0, 30.0, 6.0, 0.0, std::f64::consts::TAU);
+    let (p, k) = (ui.p, &ui.f.k);
+    ui.rect(R::new(0.0, 0.0, app.side, fh), 0.0, k.card);
+    ui.cr.new_path();
+    ui.cr.arc(26.0, 31.0, 6.0, 0.0, std::f64::consts::TAU);
     x::set(ui.cr, p.accent);
     let _ = ui.cr.fill();
-    ui.text(&ui.f.title, "dusk", 42.0, 29.0, p.text);
-    ui.text(&ui.f.small, "settings", 92.0, 31.0, p.overlay1);
-    // search box
-    let sr = R::new(12.0, 52.0, app.side - 24.0, 30.0);
-    let (shov, sclick) = ui.hit(ui::id("nav/search"), sr);
-    ui.rect(sr, 8.0, if shov { p.surface1 } else { p.surface0 });
-    ui.text(&ui.f.body, "\u{f0349}", sr.x + 10.0, sr.y + 15.0, p.overlay1);
-    ui.text(&ui.f.small, "Search", sr.x + 32.0, sr.y + 15.0, p.overlay1);
-    let kr = R::new(sr.x + sr.w - 26.0, sr.y + 6.0, 18.0, 18.0);
-    ui.rect(kr, 5.0, p.base);
-    let kw = ui.measure(&ui.f.small, "/");
-    ui.text(&ui.f.small, "/", kr.x + (kr.w - kw) / 2.0, kr.y + 9.0, p.subtext0);
-    let mut y = 96.0;
+    k.t.draw(ui.cr, "Settings", 42.0, 31.0, p.text);
+    k.right(ui.cr, &format!("v{}", env!("CARGO_PKG_VERSION")), app.side - 16.0, 31.0, k.quiet);
+    let sr = R::new(12.0, 54.0, app.side - 24.0, 36.0);
+    let (_, sclick) = ui.hit(ui::id("nav/search"), sr);
+    k.field(ui.cr, sr.x, sr.y, sr.w, G_SEARCH, "", "Search", FieldState::Rest);
+    // twelve pages, closer together in a low window
+    let rh = ((fh - 102.0 - 12.0) / PAGES.len() as f64).floor().clamp(28.0, 36.0);
     for (i, (pg, icon, label)) in PAGES.into_iter().enumerate() {
-        let r = R::new(10.0, y, app.side - 20.0, 32.0);
+        let r = R::new(8.0, 102.0 + i as f64 * rh, app.side - 16.0, rh);
         let (hov, clicked) = ui.hit(ui::id(&format!("nav/{label}")), r);
         if clicked {
             app.page = pg;
             ui.st.focus = None;
             ui.st.kbd = None;
         }
-        let sel = app.page == pg;
-        if sel {
-            ui.rect(r, 8.0, p.surface0);
-            ui.rect(R::new(r.x, r.y + 8.0, 3.0, 16.0), 1.5, p.accent);
-        } else if hov {
-            ui.rect(r, 8.0, p.base);
+        let st = RowState::of(app.page == pg, hov);
+        if st != RowState::Rest {
+            // (the Kit's hover fill is this card's own colour)
+            ui.rect(r, 8.0, if st.lit() { p.surface0 } else { p.surface0.mix(k.card, 0.5) });
         }
-        ui.text(&ui.f.icon, icon, r.x + 14.0, r.y + 16.0, if sel { p.accent } else { p.overlay2 });
-        ui.f.body.draw_clipped(ui.cr, label, r.x + 42.0, r.y + 16.0, r.w - 66.0, if sel { p.text } else { p.subtext0 });
-        if (sel || hov) && i < 10 {
-            ui.text_right(&ui.f.small, &format!("{}", (i + 1) % 10), r.x + r.w - 10.0, r.y + 16.0, p.overlay0);
+        if st.lit() {
+            ui.rect(R::new(r.x, r.y + 9.0, 3.0, r.h - 18.0), 1.5, p.accent);
         }
-        y += 36.0;
+        let cy = r.y + rh / 2.0;
+        k.i.draw_centered(ui.cr, icon, r.x + 22.0, cy, if st.lit() { p.accent } else { p.subtext0 });
+        let room = if i < 10 { 62.0 } else { 50.0 };
+        (if st.lit() { &k.b } else { &k.f }).draw_clipped(ui.cr, label, r.x + 42.0, cy, r.w - room, if st.lit() { p.text } else { p.subtext0 });
+        if i < 10 {
+            k.right(ui.cr, &format!("{}", (i + 1) % 10), r.x + r.w - 10.0, cy, k.quiet_on(st));
+        }
     }
-    ui.text(&ui.f.small, &format!("v{}", env!("CARGO_PKG_VERSION")), 22.0, fh - 20.0, p.overlay0);
-    ui.text_right(&ui.f.small, "Tab · pages", app.side - 16.0, fh - 20.0, p.overlay0);
     sclick
 }
 
+/// The bar along the bottom: what's changed and not applied yet, Undo and Apply; when there's
+/// nothing to apply, the keys.
 fn footer(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
-    let p = ui.p;
+    let (p, k) = (ui.p, &ui.f.k);
     let y = fh - FOOTER;
-    ui.rect(R::new(app.side, y, fw - app.side, 1.0), 0.0, p.surface0);
-    let dirty = app.cfg.to_toml() != app.saved;
+    ui.rect(R::new(app.side, y, fw - app.side, FOOTER), 0.0, k.card);
+    let changes = changes(&app.saved, &app.cfg.to_toml());
+    let n = changes.len();
+    let x0 = app.side + 24.0;
     let cy = y + FOOTER / 2.0;
+    let apply_r = R::new(fw - 24.0 - 104.0, cy - 18.0, 104.0, 36.0);
+    let undo_r = R::new(apply_r.x - 112.0, cy - 18.0, 104.0, 36.0);
+    let undoable = n > 0 || app.undone.is_some();
+    let end = if undoable { undo_r.x } else { apply_r.x } - 16.0;
     let (msg, err) = &app.status;
     if !msg.is_empty() {
-        ui.text(&ui.f.body, msg, app.side + 28.0, cy, if *err { p.red } else { p.green });
-    } else if dirty {
-        ui.text(&ui.f.body, "Unsaved changes", app.side + 28.0, cy, p.peach);
+        let c = if *err { p.red } else { p.green };
+        k.f.draw_centered(ui.cr, if *err { G_ALERT } else { G_CHECK }, x0 + 6.0, cy, c);
+        k.f.draw_clipped(ui.cr, msg.trim_end_matches(" ✓"), x0 + 20.0, cy, end - x0 - 20.0, c);
+    } else if n > 0 {
+        let t = format!("{n} change{}: {}", if n == 1 { "" } else { "s" }, changes.join(", "));
+        k.f.draw_clipped(ui.cr, &t, x0, cy, end - x0, p.subtext1);
     } else {
-        // as many whole hints as fit, rather than one cut off mid-word
-        let room = fw - app.side - 28.0 - 96.0 - 44.0;
-        let mut hint = String::new();
-        for h in ["j k move", "h l change", "Enter toggle", "/ search", "Ctrl+S apply", "q close"] {
-            let next = if hint.is_empty() { h.to_string() } else { format!("{hint} · {h}") };
-            if ui.measure(&ui.f.small, &next) > room {
-                break;
-            }
-            hint = next;
-        }
-        ui.text(&ui.f.small, &hint, app.side + 28.0, cy, p.overlay0);
+        k.foot_row(ui.cr, x0, end + 20.0, cy + 20.0, "Everything is applied", p.subtext0, &[("j/k", "move"), ("h/l", "change"), ("?", "all keys")]);
     }
-    let apply_r = R::new(fw - 28.0 - 96.0, cy - 16.0, 96.0, 32.0);
-    let revert_r = R::new(apply_r.x - 96.0 - 10.0, cy - 16.0, 96.0, 32.0);
-    if dirty && ui.button("revert", revert_r, "Revert", false) {
-        if let Ok(c) = toml_parse(&app.saved) {
-            app.cfg = c;
-            app.wall_text = app.cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        }
+    if undoable && ui.button("revert", undo_r, if n > 0 { "Undo" } else { "Redo" }, false) {
+        undo(app);
     }
-    if ui.button("apply", apply_r, "Apply", true) {
+    let (label, kind) = if n > 0 { (format!("Apply {n}"), BtnKind::Main) } else { ("Apply".to_string(), BtnKind::Plain) };
+    if ui.button_as("apply", apply_r, &label, kind) {
         apply(app);
     }
+}
+
+/// Take the changes back; once more brings them back.
+fn undo(app: &mut App) {
+    let now = app.cfg.to_toml();
+    let (to, back) = if now != app.saved {
+        (app.saved.clone(), Some(now))
+    } else {
+        match app.undone.take() {
+            Some(t) => (t, None),
+            None => return,
+        }
+    };
+    if let Ok(c) = toml_parse(&to) {
+        app.cfg = c;
+        app.wall_text = app.cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        app.status = match back {
+            Some(_) => ("Changes undone. u brings them back".into(), false),
+            None => (String::new(), false),
+        };
+        app.undone = back;
+    }
+}
+
+/// What differs between two config files, in words ("gaps", "clock format").
+fn changes(a: &str, b: &str) -> Vec<String> {
+    // "key = value" with its section; a list over several lines is one value
+    fn values(t: &str) -> Vec<(String, String)> {
+        let (mut section, mut v) = (String::new(), Vec::<(String, String)>::new());
+        for l in t.lines().filter(|l| !l.trim().is_empty()) {
+            if l.starts_with('[') {
+                section = l.trim_matches(['[', ']']).to_string();
+            } else if let Some((key, val)) = l.split_once(" = ").filter(|_| !l.starts_with([' ', ']'])) {
+                v.push((format!("{section}.{key}"), val.to_string()));
+            } else if let Some(last) = v.last_mut() {
+                last.1.push_str(l);
+            }
+        }
+        v
+    }
+    let (a, b) = (values(a), values(b));
+    let get = |v: &[(String, String)], k: &str| v.iter().find(|x| x.0 == k).map(|x| x.1.clone());
+    let mut keys: Vec<&String> = b.iter().map(|x| &x.0).collect();
+    keys.extend(a.iter().map(|x| &x.0).filter(|k| get(&b, k).is_none()));
+    let mut out: Vec<String> = vec![];
+    for k in keys.into_iter().filter(|k| get(&a, k) != get(&b, k)) {
+        let (section, key) = k.rsplit_once('.').unwrap_or(("", k));
+        let name = match key {
+            "darken" => "background darkness".into(),
+            "font" => "font".into(),
+            "left" | "center" | "right" if section == "bar" => "bar modules".into(),
+            "path" if section == "wallpaper" => "wallpaper".into(),
+            "wallpaper" if section == "lock" => "lock picture".into(),
+            "opacity" if section == "bar" => "bar opacity".into(),
+            "opacity" if section == "term" => "terminal opacity".into(),
+            "opacity" if section == "notes" => "notes opacity".into(),
+            "name" if section == "localsend" => "LocalSend name".into(),
+            "folder" if section == "localsend" => "save folder".into(),
+            _ => key.replace('_', " "),
+        };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 fn toml_parse(s: &str) -> Result<Config, String> {
@@ -1059,6 +1126,7 @@ pub(super) fn apply(app: &mut App) {
                 dusk_core::sys::spawn("dusk-send daemon");
             }
             app.saved = app.cfg.to_toml();
+            app.undone = None;
             // the login screen's copies: kept up to date here once `dusk greeter` made the folder
             let greeter_note = if dusk_core::config::sync_greeter(&app.cfg) || !std::path::Path::new("/etc/dusk/config.toml").exists() { "" } else { " (login screen: System → Update login screen)" };
             app.status = (format!("Applied ✓{greeter_note}"), false);
@@ -1106,42 +1174,32 @@ fn expand(p: &str) -> PathBuf {
 
 // ---------------------------------------------------------------- layout helpers
 
-/// Page heading: the page's icon in an accent tile, the name and a line about it.
+/// Page heading: the name and a line about it.
 pub(super) fn title(ui: &mut Ui, area: R, t: &str, sub: &str) -> f64 {
-    let mut x0 = area.x;
-    if let Some((_, icon, _)) = PAGES.iter().find(|p| p.2 == t) {
-        let b = R::new(area.x, area.y + 4.0, 38.0, 38.0);
-        ui.rect(b, 11.0, ui.p.accent.mix(ui.p.base, 0.8));
-        let iw = ui.measure(&ui.f.icon, icon);
-        ui.text(&ui.f.icon, icon, b.x + (b.w - iw) / 2.0, b.y + 19.0, ui.p.accent);
-        x0 += 52.0;
+    ui.text(&ui.f.title, t, area.x, area.y + 12.0, ui.p.text);
+    if sub.is_empty() {
+        return area.y + 38.0;
     }
-    ui.text(&ui.f.title, t, x0, area.y + 14.0, ui.p.text);
-    ui.f.small.draw_clipped(ui.cr, sub, x0, area.y + 34.0, area.x + area.w - x0, ui.p.overlay1);
-    area.y + 60.0
+    ui.f.body.draw_clipped(ui.cr, sub, area.x, area.y + 36.0, area.w, ui.p.overlay2);
+    area.y + 56.0
 }
 
 pub(super) fn section(ui: &mut Ui, area: R, y: &mut f64, t: &str) {
     ui.flush_row();
-    let t = t.to_uppercase();
-    let w = ui.measure(&ui.f.small, &t);
-    ui.text(&ui.f.small, &t, area.x, *y + 10.0, ui.p.accent);
-    if w + 12.0 < area.w {
-        ui.rect(R::new(area.x + w + 12.0, *y + 10.0, area.w - w - 12.0, 1.0), 0.0, ui.p.surface0);
-    }
+    ui.f.k.sb.draw_clipped(ui.cr, t, area.x, *y + 10.0, area.w, ui.p.overlay2);
     *y += 24.0;
 }
 
-/// A setting's tile: label (+ description) on the left; returns the vertical centre for the
-/// control, which sits at `right(area)`.
+/// A setting: label (+ description) on the left; returns the vertical centre for the control,
+/// which sits at `right(area)`. Rows that touch make one card.
 pub(super) fn row(ui: &mut Ui, area: R, y: &mut f64, label: &str, desc: &str) -> f64 {
+    ui.flush_row();
     let cy = *y + ROW / 2.0;
-    let tile = R::new(area.x - 14.0, *y + 3.0, area.w + 28.0, ROW - 6.0);
-    ui.rect(tile, 9.0, ui.p.mantle);
-    ui.row_r = Some(tile);
+    let tile = R::new(area.x - 12.0, *y, area.w + 24.0, ROW);
+    let lit = ui.row_card(tile);
     ui.index_row(label, desc, tile);
     // drawn once the control is placed, so the text ends before it
-    ui.row_text(label, desc, area.x, cy, right(area), (tile.y, tile.y + tile.h));
+    ui.row_text(label, desc, area.x, cy, right(area), (tile.y, tile.y + tile.h), lit);
     *y += ROW;
     cy
 }
@@ -1153,9 +1211,10 @@ pub(super) fn right(area: R) -> f64 {
 // ---------------------------------------------------------------- pages
 
 fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Appearance", "Colours, gaps and borders — the preview follows along");
-    preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x, y, area.w, 100.0));
-    y += 108.0;
+    let mut y = title(ui, area, "Appearance", "Colours, gaps and borders. The preview follows along");
+    preview(ui, &app.cfg.palette(), &app.cfg, R::new(area.x - 12.0, y, area.w + 24.0, 100.0));
+    y += 112.0;
+    section(ui, area, &mut y, "Colour");
 
     let cy = row(ui, area, &mut y, "Theme", "");
     let before = app.cfg.theme.clone();
@@ -1168,21 +1227,23 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     }
 
     let auto = app.cfg.accent_from_wallpaper;
-    let cy = row(ui, area, &mut y, "Accent colour", if auto { "Taken from the wallpaper" } else { "Highlights" });
-    let sw_x = right(area) - ACCENTS.len() as f64 * 23.0;
+    let cy = row(ui, area, &mut y, "Accent colour", if auto { "Taken from the wallpaper" } else { "Used only for what matters now" });
+    let sw_x = right(area) - ACCENTS.len() as f64 * Ui::DOT;
     if ui.swatches("accent", sw_x, cy, &mut app.cfg.accent, &ACCENTS) {
         app.cfg.accent_from_wallpaper = false;
         app.accent_before = None;
     }
 
-    let cy = row(ui, area, &mut y, "Background darkness", "0% = the theme as designed");
+    let cy = row(ui, area, &mut y, "Background darkness", "0 % is the theme as designed");
     let mut d = app.cfg.darken;
     let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
     if ui.slider("darken", sr, &mut d, 0.0, 0.6, 0.05) {
         app.cfg.darken = (d * 100.0).round() / 100.0;
     }
-    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.darken * 100.0), right(area), cy, ui.p.text);
+    ui.text_right(&ui.f.bold, &format!("{:.0} %", app.cfg.darken * 100.0), right(area), cy, ui.p.text);
 
+    y += 12.0;
+    section(ui, area, &mut y, "Windows");
     let cy = row(ui, area, &mut y, "Gaps between windows", "");
     let mut g = app.cfg.i3.gaps as f64;
     if ui.stepper("gaps", right(area), cy, &mut g, 0.0, 30.0, 1.0, &|v| format!("{v} px")) {
@@ -1207,7 +1268,7 @@ fn page_appearance(ui: &mut Ui, app: &mut App, area: R) {
     let desc = if app.cfg.i3.compositor { "Darker, so the one you're typing in stands out. Never the bar or popups" } else { "Needs the compositor" };
     let cy = row(ui, area, &mut y, "Dim windows you're not in", desc);
     let mut d = app.cfg.i3.dim_inactive.min(40) as f64;
-    if ui.stepper("diminactive", right(area), cy, &mut d, 0.0, 40.0, 5.0, &|v| if v == 0.0 { "Off".into() } else { format!("{v}%") }) {
+    if ui.stepper("diminactive", right(area), cy, &mut d, 0.0, 40.0, 5.0, &|v| if v == 0.0 { "Off".into() } else { format!("{v} %") }) {
         app.cfg.i3.dim_inactive = d as u8;
     }
 }
@@ -1261,26 +1322,26 @@ fn preview(ui: &mut Ui, p: &Palette, cfg: &Config, r: R) {
 }
 
 fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Top bar", "Event-driven — nothing polls faster than every few seconds");
+    let mut y = title(ui, area, "Top bar", "What the bar looks like, and what is on it");
     let cy = row(ui, area, &mut y, "Position", "");
     ui.segmented("pos", right(area), cy, &mut app.cfg.bar.position, &[("top", "Top"), ("bottom", "Bottom")]);
-    let cy = row(ui, area, &mut y, "Style", "The same bar: calm keeps the icons one quiet colour · colourful gives each its own");
+    let cy = row(ui, area, &mut y, "Style", "Calm keeps the icons one quiet colour");
     ui.segmented("barstyle", right(area), cy, &mut app.cfg.bar.style, &[("calm", "Calm"), ("colourful", "Colourful")]);
     let cy = row(ui, area, &mut y, "Height", "");
     let mut hh = app.cfg.bar.height as f64;
     if ui.stepper("height", right(area), cy, &mut hh, 22.0, 48.0, 1.0, &|v| format!("{v} px")) {
         app.cfg.bar.height = hh as u16;
     }
-    let desc = if app.cfg.i3.compositor { "Below 100% the wallpaper shows through" } else { "Needs the compositor (Appearance page)" };
+    let desc = if app.cfg.i3.compositor { "Below 100 % the wallpaper shows through" } else { "Needs the compositor (Appearance page)" };
     let cy = row(ui, area, &mut y, "Background opacity", desc);
     let mut o = app.cfg.bar.opacity.clamp(0.3, 1.0);
     let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
     if ui.slider("baropacity", sr, &mut o, 0.3, 1.0, 0.05) {
         app.cfg.bar.opacity = (o * 100.0).round() / 100.0;
     }
-    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.bar.opacity.clamp(0.3, 1.0) * 100.0), right(area), cy, ui.p.text);
+    ui.text_right(&ui.f.bold, &format!("{:.0} %", app.cfg.bar.opacity.clamp(0.3, 1.0) * 100.0), right(area), cy, ui.p.text);
     clock_format(ui, app, area, &mut y);
-    y += 12.0;
+    y += 16.0;
     barmods::arrange(ui, app, area, y);
 }
 
@@ -1303,13 +1364,13 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let preset = CLOCK_FORMATS.iter().find(|(f, _)| *f == fmt);
     let custom = app.clock_custom || preset.is_none();
     let name = if custom { "Custom".to_string() } else { preset.map(|p| p.1.to_string()).unwrap_or_default() };
-    let desc = "How the clock on the bar reads (the date shows before it)";
+    let desc = "The date shows before it";
     let cy = row(ui, area, y, "Clock format", desc);
-    let br = R::new(right(area) - 300.0, cy - 15.0, 300.0, 30.0);
+    let br = R::new(right(area) - 300.0, cy - 16.0, 300.0, 32.0);
     let (hov, pressed) = ui.press("clockfmt", br);
     let p = ui.p;
-    ui.rect(br, 8.0, if hov || app.clock_open { p.surface1 } else { p.surface0 });
-    ui.f.body.draw_clipped(ui.cr, &format!("{}  ·  {}", chrono_now(&fmt), name), br.x + 12.0, cy, br.w - 40.0, p.text);
+    ui.rect(br, 8.0, if hov || app.clock_open { p.surface1 } else { p.base });
+    ui.f.body.draw_clipped(ui.cr, &format!("{} · {}", chrono_now(&fmt), name), br.x + 12.0, cy, br.w - 40.0, p.text);
     ui.text(&ui.f.body, if app.clock_open { "\u{f0143}" } else { "\u{f0140}" }, br.x + br.w - 24.0, cy, p.subtext0);
     if pressed {
         app.clock_open = !app.clock_open;
@@ -1319,8 +1380,8 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     }
     // the list, under the row
     let n = CLOCK_FORMATS.len() + 1;
-    let lr = R::new(area.x, *y + 2.0, area.w, n as f64 * 32.0 + 12.0);
-    ui.rect(lr, 10.0, p.mantle);
+    let lr = R::new(area.x - 12.0, *y + 8.0, area.w + 24.0, n as f64 * 32.0 + 12.0);
+    ui.rect(lr, 8.0, ui.f.k.card);
     let mut ry = lr.y + 6.0;
     let mut pick = None;
     for (i, (f, label)) in CLOCK_FORMATS.iter().enumerate() {
@@ -1328,11 +1389,11 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
         let on = !custom && *f == fmt;
         let (h, c) = ui.press(&format!("clockfmt/{i}"), r);
         if on || h {
-            ui.rect(r, 7.0, if on { p.surface1 } else { p.surface0 });
+            ui.rect(r, 6.0, if on { p.surface0 } else { p.surface0.mix(ui.f.k.card, 0.5) });
         }
         ui.text(&ui.f.body, if on { "\u{f012c}" } else { " " }, r.x + 10.0, r.y + 15.0, p.accent);
         ui.text(&ui.f.bold, &chrono_now(f), r.x + 34.0, r.y + 15.0, p.text);
-        ui.text_right(&ui.f.small, &format!("{label}   {f}"), r.x + r.w - 10.0, r.y + 15.0, p.overlay1);
+        ui.text_right(&ui.f.small, &format!("{label}   {f}"), r.x + r.w - 10.0, r.y + 15.0, p.overlay2);
         if c {
             pick = Some(f.to_string());
         }
@@ -1341,11 +1402,11 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let r = R::new(lr.x + 6.0, ry, lr.w - 12.0, 30.0);
     let (h, c) = ui.press("clockfmt/custom", r);
     if custom || h {
-        ui.rect(r, 7.0, if custom { p.surface1 } else { p.surface0 });
+        ui.rect(r, 6.0, if custom { p.surface0 } else { p.surface0.mix(ui.f.k.card, 0.5) });
     }
     ui.text(&ui.f.body, if custom { "\u{f012c}" } else { " " }, r.x + 10.0, r.y + 15.0, p.accent);
     ui.text(&ui.f.bold, "Custom…", r.x + 34.0, r.y + 15.0, p.text);
-    ui.text_right(&ui.f.small, "write your own", r.x + r.w - 10.0, r.y + 15.0, p.overlay1);
+    ui.text_right(&ui.f.small, "write your own", r.x + r.w - 10.0, r.y + 15.0, p.overlay2);
     if c {
         app.clock_custom = true;
         ui.st.focus = Some(ui::id("clock"));
@@ -1359,9 +1420,9 @@ fn clock_format(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     *y = lr.y + lr.h + 8.0;
     if custom {
         let cy = row(ui, area, y, "Custom format", &format!("now: {}", chrono_now(&app.cfg.bar.clock_format)));
-        ui.text_input("clock", R::new(right(area) - 240.0, cy - 15.0, 240.0, 30.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
+        ui.text_input("clock", R::new(right(area) - 240.0, cy - 16.0, 240.0, 32.0), &mut app.cfg.bar.clock_format, "%I:%M %p", false);
         for line in ["%H hour (00–23) · %I hour (01–12) · %-I without the 0 · %M minutes · %S seconds · %p AM/PM", "%a Sat · %A Saturday · %-d 5 · %b Dec · %B December · %Y 2026 · anything else is shown as is"] {
-            ui.text(&ui.f.small, line, area.x, *y + 8.0, p.overlay1);
+            ui.f.small.draw_clipped(ui.cr, line, area.x, *y + 12.0, area.w, p.overlay2);
             *y += 18.0;
         }
     }
@@ -1382,9 +1443,9 @@ fn chrono_local() -> chrono::DateTime<chrono::Local> {
 }
 
 fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
-    let mut y = title(ui, area, "Wallpaper", "Animated GIFs pause when covered, on battery, and when the screen is off");
+    let mut y = title(ui, area, "Wallpaper", "GIFs pause when covered, on battery and while the screen is off");
     // thumbnail
-    let tr = R::new(area.x, y, wallthumb::W as f64, wallthumb::H as f64);
+    let tr = R::new(area.x - 12.0, y, wallthumb::W as f64, wallthumb::H as f64);
     let path = expand(app.wall_text.trim());
     let loading = wall_preview(app).loading;
     ui.rect(tr, 8.0, ui.p.surface0);
@@ -1392,7 +1453,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.spinner(tr.x + tr.w / 2.0, tr.y + tr.h / 2.0 - 8.0, 9.0);
         let t = "loading preview…";
         let w = ui.measure(&ui.f.small, t);
-        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0 + 18.0, ui.p.overlay1);
+        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0 + 18.0, ui.p.overlay2);
     } else if let Some(s) = app.wall.as_ref().and_then(|t| t.surf.as_ref()) {
         ui.cr.save().ok();
         x::rounded(ui.cr, tr.x, tr.y, tr.w, tr.h, 8.0);
@@ -1404,33 +1465,32 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         let t = if app.wall_text.trim().is_empty() {
             "solid colour"
         } else if wallconv::is_video(&path) {
-            "video — convert it below"
+            "a video: convert it below"
         } else {
             "can't read this file"
         };
         let w = ui.measure(&ui.f.small, t);
-        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0, ui.p.overlay1);
+        ui.text(&ui.f.small, t, tr.x + (tr.w - w) / 2.0, tr.y + tr.h / 2.0, ui.p.overlay2);
     }
     let bx = tr.x + tr.w + 20.0;
-    ui.text(&ui.f.small, "FILE", bx, y + 8.0, ui.p.overlay1);
-    ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) - bx, 30.0), &mut app.wall_text, "~/Pictures/night.gif  (empty = solid colour)", false);
-    if ui.button("browse", R::new(bx, y + 60.0, 110.0, 30.0), "Browse…", false) {
+    ui.f.k.sb.draw(ui.cr, "File", bx, y + 6.0, ui.p.overlay2);
+    ui.text_input("wallpath", R::new(bx, y + 20.0, right(area) + 12.0 - bx, 32.0), &mut app.wall_text, "~/Pictures/night.gif, or empty for a colour", false);
+    if ui.button("browse", R::new(bx, y + 60.0, 110.0, 32.0), "Browse…", false) {
         app.browse_avatar = false;
         app.browse_lock = false;
         open_browser(app);
         ui.st.kbd = None;
     }
-    if ui.button("clearwall", R::new(bx + 120.0, y + 60.0, 110.0, 30.0), "Use colour", false) {
+    if ui.button("clearwall", R::new(bx + 118.0, y + 60.0, 110.0, 32.0), "Use colour", false) {
         app.wall_text.clear();
     }
     // the accent colour can follow the wallpaper
-    let acy = y + 118.0;
+    let acy = y + 120.0;
     let wall_c = wallpaper_accent(app);
-    let ar = R::new(bx - 12.0, acy - 16.0, right(area) - bx + 24.0, 32.0);
-    ui.rect(ar, 8.0, ui.p.mantle);
-    ui.row_r = Some(ar);
+    let ar = R::new(bx, acy - 18.0, right(area) + 12.0 - bx, 36.0);
+    ui.row_card(ar);
     ui.index_row("Accent from wallpaper", "Bar, borders and pickers take the wallpaper's colour", ar);
-    ui.f.body.draw_clipped(ui.cr, "Accent from wallpaper", bx, acy, right(area) - bx - 80.0, ui.p.text);
+    ui.f.body.draw_clipped(ui.cr, "Accent from wallpaper", bx + 12.0, acy, right(area) - bx - 84.0, ui.p.text);
     if loading {
         ui.spinner(right(area) - 54.0, acy, 6.0);
     } else {
@@ -1449,7 +1509,7 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             });
         } else if wall_preview(app).loading {
             ui.changed = false;
-            app.status = ("Still reading the wallpaper's colours — try again in a moment".into(), false);
+            app.status = ("Still reading the wallpaper's colours. Try again in a moment".into(), false);
         } else if let Some(c) = wall_c {
             app.accent_before = Some(app.cfg.accent.clone());
             app.cfg.accent_from_wallpaper = true;
@@ -1487,16 +1547,17 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             if ui.button("convwall", R::new(area.x, y, 170.0, 30.0), "Make light GIF", true) {
                 wallconv::start(app, path.clone(), tx.clone());
             }
-            ui.text(&ui.f.small, &format!("screen width, {} fps, first 20 s", app.cfg.wallpaper.max_fps), area.x + 182.0, y + 15.0, ui.p.overlay1);
+            ui.text(&ui.f.small, &format!("screen width, {} fps, first 20 s", app.cfg.wallpaper.max_fps), area.x + 182.0, y + 15.0, ui.p.overlay2);
         } else {
-            ui.text(&ui.f.small, "Needs ffmpeg:  sudo pacman -S ffmpeg", area.x, y + 15.0, ui.p.overlay1);
+            ui.text(&ui.f.small, "Needs ffmpeg:  sudo pacman -S ffmpeg", area.x, y + 15.0, ui.p.overlay2);
         }
         y += 44.0;
     }
 
+    section(ui, area, &mut y, "How it shows");
     let cy = row(ui, area, &mut y, "Fit", "");
     ui.segmented("mode", right(area), cy, &mut app.cfg.wallpaper.mode, &[("cover", "Fill"), ("contain", "Fit")]);
-    let cy = row(ui, area, &mut y, "Max frame rate", "Lower = less power; speed stays the same");
+    let cy = row(ui, area, &mut y, "Max frame rate", "Lower uses less power; the speed stays the same");
     let mut f = app.cfg.wallpaper.max_fps as f64;
     if ui.stepper("fps", right(area), cy, &mut f, 1.0, 30.0, 1.0, &|v| format!("{v} fps")) {
         app.cfg.wallpaper.max_fps = f as u32;
@@ -1508,10 +1569,10 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
 }
 
 fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Lock screen", "Locks on idle, before suspend, and with mod+Shift+x");
-    let cy = row(ui, area, &mut y, "Style", "dusk: your picture and an accent password field · i3lock: minimal, no ring");
+    let mut y = title(ui, area, "Lock screen", "Locks when idle, before sleep and with mod+Shift+x");
+    let cy = row(ui, area, &mut y, "Style", "dusk-lock shows you and the time; i3lock is bare");
     ui.segmented("lockstyle", right(area), cy, &mut app.cfg.lock.style, &[("dusk", "dusk-lock"), ("i3lock", "i3lock")]);
-    let cy = row(ui, area, &mut y, "Lock after idle", "0 = never lock automatically");
+    let cy = row(ui, area, &mut y, "Lock after idle", "0 is never");
     let mut m = app.cfg.lock.idle_minutes as f64;
     if ui.stepper("idle", right(area), cy, &mut m, 0.0, 120.0, 1.0, &|v| if v == 0.0 { "never".to_string() } else { format!("{v} min") }) {
         app.cfg.lock.idle_minutes = m as u32;
@@ -1528,19 +1589,21 @@ fn page_lock(ui: &mut Ui, app: &mut App, area: R) {
         ui.toggle("lockmedia", right(area), cy, &mut app.cfg.lock.show_media);
         profile_picture(ui, app, area, &mut y);
     }
-    let cy = row(ui, area, &mut y, "Login screen", "Graphical looks like this lock screen · System → Update login screen copies your settings, wallpaper and picture to it");
+    let cy = row(ui, area, &mut y, "Login screen", "Graphical looks like the lock screen");
     ui.segmented("login", right(area), cy, &mut app.cfg.lock.login, &[("graphical", "Graphical"), ("text", "Text")]);
     y += 16.0;
-    if ui.button("preview-lock", R::new(area.x, y, 170.0, 32.0), "Preview lock screen", false) {
+    if ui.button("preview-lock", R::new(area.x - 12.0, y, 170.0, 36.0), "Preview lock screen", false) {
         // Save first so the preview uses these settings; --preview unlocks with any password.
         let _ = app.cfg.save();
         dusk_core::sys::spawn("dusk-lock --preview");
     }
-    if app.cfg.lock.login == "graphical" && ui.button("preview-login", R::new(area.x + 182.0, y, 170.0, 32.0), "Preview login screen", false) {
+    if app.cfg.lock.login == "graphical" && ui.button("preview-login", R::new(area.x + 166.0, y, 170.0, 36.0), "Preview login screen", false) {
         // logs no one in; Esc closes it
         dusk_core::sys::spawn("dusk-greet --x --preview");
     }
-    ui.text(&ui.f.small, "Previews log no one in (Esc closes). Applies on Apply.", area.x + 366.0, y + 16.0, ui.p.overlay1);
+    ui.f.small.draw_clipped(ui.cr, "Previews log no one in. Any password closes the first, Esc the second.", area.x, y + 54.0, area.w, ui.p.overlay2);
+    ui.f.small.draw_clipped(ui.cr, "System › Update login screen copies these settings and pictures to it.", area.x, y + 72.0, area.w, ui.p.overlay2);
+    ui.rect(R::new(area.x, y + 84.0, 1.0, 0.0), 0.0, ui.p.base);
 }
 
 /// The lock and login screens' picture: the desktop's wallpaper (a still frame) unless you
@@ -1556,8 +1619,8 @@ fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     };
     let cy = row(ui, area, y, "Picture", &desc);
     let p = ui.p;
-    let reset = R::new(right(area) - 120.0, cy - 15.0, 120.0, 30.0);
-    let choose = R::new(if own.is_some() { reset.x - 104.0 } else { right(area) - 96.0 }, cy - 15.0, 96.0, 30.0);
+    let reset = R::new(right(area) - 120.0, cy - 16.0, 120.0, 32.0);
+    let choose = R::new(if own.is_some() { reset.x - 104.0 } else { right(area) - 96.0 }, cy - 16.0, 96.0, 32.0);
     // a small preview, left of the buttons
     let shown = app.cfg.lock_wallpaper();
     if app.lock_thumb.as_ref().map(|t| Some(&t.0)) != Some(shown.as_ref()) {
@@ -1569,7 +1632,7 @@ fn lock_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let tr = R::new(choose.x - 76.0, cy - 18.0, 64.0, 36.0);
     match app.lock_thumb.as_ref().and_then(|t| t.1.as_ref()) {
         Some(t) => draw_cover(ui.cr, t, tr, 6.0),
-        None => ui.rect(tr, 6.0, p.surface1),
+        None => ui.rect(tr, 6.0, p.crust),
     }
     if ui.button("lockpic-choose", choose, "Choose…", false) {
         app.browse_avatar = false;
@@ -1591,8 +1654,8 @@ fn profile_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
     let has = matches!(app.avatar, Some(Some(_)));
     let cy = row(ui, area, y, "Profile picture", if has { "On the lock screen (~/.face)" } else { "None yet: the lock screen shows a person icon" });
     let p = ui.p;
-    let rem = R::new(right(area) - 84.0, cy - 15.0, 84.0, 30.0);
-    let choose = R::new(if has { rem.x - 104.0 } else { right(area) - 96.0 }, cy - 15.0, 96.0, 30.0);
+    let rem = R::new(right(area) - 84.0, cy - 16.0, 84.0, 32.0);
+    let choose = R::new(if has { rem.x - 104.0 } else { right(area) - 96.0 }, cy - 16.0, 96.0, 32.0);
     // the picture, round, left of the buttons
     let (ax, r) = (choose.x - 26.0, 17.0);
     match app.avatar.as_ref().and_then(|a| a.as_ref()) {
@@ -1613,7 +1676,7 @@ fn profile_picture(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
             x::set(ui.cr, p.surface1);
             let _ = ui.cr.fill();
             let w = ui.measure(&ui.f.icon, "\u{f0004}");
-            ui.text(&ui.f.icon, "\u{f0004}", ax - w / 2.0, cy, p.overlay1);
+            ui.text(&ui.f.icon, "\u{f0004}", ax - w / 2.0, cy, p.overlay2);
         }
     }
     if ui.button("avatar-choose", choose, "Choose…", false) {
@@ -1668,15 +1731,15 @@ fn save_avatar_in(src: &std::path::Path, home: &std::path::Path) -> Result<(), S
 }
 
 fn page_power(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Night & power", "Night light, battery warnings, power saver — switch them now from quick settings (mod+o)");
+    let mut y = title(ui, area, "Night & power", "What happens by itself. Switch them now in quick settings (mod+o)");
     let cy = row(ui, area, &mut y, "Night light on a schedule", "Warmer colours in the evening");
     ui.toggle("nightsched", right(area), cy, &mut app.cfg.night.schedule);
     if app.cfg.night.schedule {
         let cy = row(ui, area, &mut y, "From / until", "24-hour, e.g. 20:00 and 07:00");
-        ui.text_input("nightto", R::new(right(area) - 80.0, cy - 15.0, 80.0, 30.0), &mut app.cfg.night.to, "07:00", false);
-        ui.text_input("nightfrom", R::new(right(area) - 172.0, cy - 15.0, 80.0, 30.0), &mut app.cfg.night.from, "20:00", false);
+        ui.text_input("nightto", R::new(right(area) - 80.0, cy - 16.0, 80.0, 32.0), &mut app.cfg.night.to, "07:00", false);
+        ui.text_input("nightfrom", R::new(right(area) - 172.0, cy - 16.0, 80.0, 32.0), &mut app.cfg.night.from, "20:00", false);
     }
-    let cy = row(ui, area, &mut y, "Warmth", "Lower = warmer (6500 K is normal)");
+    let cy = row(ui, area, &mut y, "Warmth", "Lower is warmer; 6500 K is normal");
     let mut t = app.cfg.night.temperature as f64;
     if ui.stepper("nighttemp", right(area), cy, &mut t, 2500.0, 6000.0, 250.0, &|v| format!("{v} K")) {
         app.cfg.night.temperature = t as u32;
@@ -1698,15 +1761,15 @@ fn page_power(ui: &mut Ui, app: &mut App, area: R) {
 }
 
 fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Keyboard & apps", "");
+    let mut y = title(ui, area, "Keyboard & apps", "The modifier key, languages, and every shortcut");
     let vm = if app.hw().is_vm() { "Auto = Alt here (VM)" } else { "Auto = Super" };
     let cy = row(ui, area, &mut y, "Modifier key", vm);
     ui.segmented("modkey", right(area), cy, &mut app.cfg.i3.modkey, &[("auto", "Auto"), ("super", "Super"), ("alt", "Alt")]);
     let cy = row(ui, area, &mut y, "Terminal", "Opened with mod+Enter");
-    ui.text_input("term", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.terminal, "kitty", false);
-    y += 8.0;
+    ui.text_input("term", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.terminal, "kitty", false);
+    y += 12.0;
     keyboard_languages(ui, app, area, &mut y);
-    y += 8.0;
+    y += 12.0;
     section(ui, area, &mut y, "Shortcuts");
     let keys = [
         ("mod+Enter", "terminal"),
@@ -1736,10 +1799,8 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
     ];
     let colw = area.w / 2.0;
     for (i, (k, d)) in keys.iter().enumerate() {
-        let (cx, cy) = (area.x + (i % 2) as f64 * colw, y + (i / 2) as f64 * 22.0 + 8.0);
-        let w = ui.measure(&ui.f.small, k) + 12.0;
-        ui.rect(R::new(cx, cy - 9.0, w, 18.0), 4.0, ui.p.surface0);
-        ui.text(&ui.f.small, k, cx + 6.0, cy, ui.p.text);
+        let (cx, cy) = (area.x + (i % 2) as f64 * colw, y + (i / 2) as f64 * 26.0 + 10.0);
+        let w = ui.f.k.key(ui.cr, cx, cy, k);
         ui.text(&ui.f.small, d, cx + w + 8.0, cy, ui.p.overlay2);
         ui.index_row(&format!("{k}: {d}"), "Shortcut", R::new(cx, cy - 9.0, colw, 18.0));
     }
@@ -1769,7 +1830,7 @@ fn keyboard_languages(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
         if n > 1 {
             let w = 84.0;
             bx -= w;
-            if ui.button(&format!("kbrm{i}"), R::new(bx, cy - 14.0, w, 28.0), "Remove", false) {
+            if ui.button(&format!("kbrm{i}"), R::new(bx, cy - 16.0, w, 32.0), "Remove", false) {
                 remove = Some(i);
             }
             bx -= 8.0;
@@ -1777,7 +1838,7 @@ fn keyboard_languages(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
         if i > 0 {
             let w = 104.0;
             bx -= w;
-            if ui.button(&format!("kbfirst{i}"), R::new(bx, cy - 14.0, w, 28.0), "Make first", false) {
+            if ui.button(&format!("kbfirst{i}"), R::new(bx, cy - 16.0, w, 32.0), "Make first", false) {
                 first = Some(i);
             }
         }
@@ -1790,8 +1851,8 @@ fn keyboard_languages(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
         app.cfg.keyboard.layouts.insert(0, c);
     }
     // add one: type a name or a code, pick from what matches
-    let cy = row(ui, area, y, "Add a language", "Type its name or code: Arabic, Dhivehi, de…");
-    ui.text_input("kbadd", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.kb_query, "Search layouts", false);
+    let cy = row(ui, area, y, "Add a language", "Its name or code: Arabic, de");
+    ui.text_input("kbadd", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.kb_query, "Search layouts", false);
     let q = app.kb_query.trim().to_lowercase();
     if !q.is_empty() {
         let hits: Vec<&(String, String)> = all
@@ -1801,11 +1862,11 @@ fn keyboard_languages(ui: &mut Ui, app: &mut App, area: R, y: &mut f64) {
             .collect();
         if hits.is_empty() {
             let cy = *y + 16.0;
-            ui.text_right(&ui.f.small, "No layout by that name", right(area), cy, ui.p.overlay1);
+            ui.text_right(&ui.f.small, "No layout by that name", right(area), cy, ui.p.overlay2);
             *y += 32.0;
         }
         for (i, (c, n)) in hits.into_iter().enumerate() {
-            let r = R::new(right(area) - 360.0, *y + 3.0, 360.0, 30.0);
+            let r = R::new(right(area) - 360.0, *y + 6.0, 360.0, 32.0);
             if ui.button(&format!("kbhit{i}"), r, &format!("+  {n}  ({c})"), false) {
                 app.cfg.keyboard.layouts.push(c.clone());
                 app.kb_query.clear();
@@ -1824,7 +1885,7 @@ fn speed_stepper(ui: &mut Ui, key: &str, cy: f64, area: R, v: &mut f64) {
 }
 
 fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Mouse & touchpad", "Applies on Apply and at login; plugged in later? press Apply again");
+    let mut y = title(ui, area, "Mouse & touchpad", "Plugged one in later? Press Apply again");
     section(ui, area, &mut y, "Touchpad");
     let cy = row(ui, area, &mut y, "Tap to click", "Tap the pad with one finger for a left click");
     ui.toggle("tap", right(area), cy, &mut app.cfg.touchpad.tap_to_click);
@@ -1838,7 +1899,7 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("tpnatural", right(area), cy, &mut app.cfg.touchpad.natural_scroll);
     let cy = row(ui, area, &mut y, "Pointer speed", "Touchpad");
     speed_stepper(ui, "tpspeed", cy, area, &mut app.cfg.touchpad.speed);
-    y += 8.0;
+    y += 12.0;
     section(ui, area, &mut y, "Mouse");
     let cy = row(ui, area, &mut y, "Natural scrolling", "The wheel scrolls the other way");
     ui.toggle("mnatural", right(area), cy, &mut app.cfg.mouse.natural_scroll);
@@ -1865,7 +1926,7 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         app.cfg.set_font(&fam, size);
     }
     let cy = row(ui, area, &mut y, "Font", "Needs a Nerd Font for icons");
-    if ui.text_input("ffam", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut fam, "JetBrainsMono Nerd Font", false) {
+    if ui.text_input("ffam", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut fam, "JetBrainsMono Nerd Font", false) {
         app.cfg.set_font(&fam, size);
     }
     // just-installed fonts first, then installed nerd fonts, as chips
@@ -1873,7 +1934,7 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut chips: Vec<String> = app.fonts_new.clone();
     if app.fonts_installed.is_none() {
         ui.spinner(area.x + 7.0, y + 18.0, 6.0);
-        ui.text(&ui.f.small, "finding installed Nerd Fonts…", area.x + 20.0, y + 18.0, ui.p.overlay1);
+        ui.text(&ui.f.small, "finding installed Nerd Fonts…", area.x + 20.0, y + 18.0, ui.p.overlay2);
     }
     for f in app.fonts_installed.iter().flatten() {
         if !chips.contains(f) {
@@ -1886,17 +1947,20 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         if x0 + w > right(area) {
             break;
         }
-        let r = R::new(x0, y + 6.0, w, 24.0);
+        let r = R::new(x0, y + 10.0, w, 26.0);
         let (hov, clicked) = ui.press(&format!("font/{f}"), r);
         let sel = f == fam;
-        ui.rect(r, 12.0, if sel { ui.p.accent } else if hov { ui.p.surface1 } else { ui.p.surface0 });
-        ui.text(&ui.f.small, &f, x0 + 10.0, r.y + 12.0, if sel { ui.p.crust } else { ui.p.subtext1 });
+        ui.rect(r, 13.0, if sel { ui.p.accent.mix(ui.p.base, 0.8) } else if hov { ui.p.surface0 } else { ui.f.k.card });
+        if sel {
+            ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 13.0, ui.p.accent, 1.5);
+        }
+        ui.text(&ui.f.small, &f, x0 + 10.0, r.y + 13.0, if sel { ui.p.text } else { ui.p.subtext0 });
         if clicked {
             app.cfg.set_font(&f, size);
         }
         x0 += w + 6.0;
     }
-    y += 44.0;
+    y += 50.0;
     y = font_drop_zone(ui, app, area, y, tx);
 
     // ---- fonts the user added (~/.local/share/fonts), with delete
@@ -1904,15 +1968,15 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     if app.fonts_added.is_none() {
         section(ui, area, &mut y, "Added fonts");
         ui.spinner(area.x + 7.0, y + 10.0, 6.0);
-        ui.text(&ui.f.small, "reading ~/.local/share/fonts…", area.x + 20.0, y + 10.0, ui.p.overlay1);
+        ui.text(&ui.f.small, "reading ~/.local/share/fonts…", area.x + 20.0, y + 10.0, ui.p.overlay2);
         return;
     }
     section(ui, area, &mut y, &format!("Added fonts ({})", list.len()));
     if list.is_empty() {
-        ui.text(&ui.f.small, "None yet — fonts you add here land in ~/.local/share/fonts", area.x, y + 10.0, ui.p.overlay1);
+        ui.text(&ui.f.small, "None yet. Fonts you add here go to ~/.local/share/fonts", area.x, y + 10.0, ui.p.overlay2);
         return;
     }
-    const LROW: f64 = 34.0;
+    const LROW: f64 = 36.0;
     let bottom = area.y + area.h;
     let fits = (((bottom - y) / LROW).floor() as usize).max(1);
     if ui.inp.wheel != 0 && R::new(area.x, y, area.w, bottom - y).contains(ui.inp.mouse) {
@@ -1935,21 +1999,20 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.virtual_focus(k);
     }
     for a in list.iter().skip(app.fonts_scroll).take(fits) {
-        let r = R::new(area.x, y, area.w, LROW - 4.0);
-        ui.rect(r, 8.0, ui.p.mantle);
-        ui.row_r = Some(r);
+        let r = R::new(area.x - 12.0, y, area.w + 24.0, LROW);
+        ui.row_card(r);
         ui.index_row(&a.name, "Added font", r);
         let fams = if a.families.is_empty() { format!("{} file(s)", a.files) } else { format!("{} · {} file(s)", a.families.join(", "), a.files) };
         ui.f.body.draw_clipped(ui.cr, &a.name, r.x + 12.0, r.y + r.h / 2.0, r.w * 0.38, ui.p.text);
-        ui.f.small.draw_clipped(ui.cr, &fams, r.x + 12.0 + r.w * 0.4, r.y + r.h / 2.0, r.w * 0.6 - 120.0, ui.p.overlay1);
-        let br = R::new(right(area) - 8.0 - 90.0, r.y + 2.0, 90.0, r.h - 4.0);
+        ui.f.small.draw_clipped(ui.cr, &fams, r.x + 12.0 + r.w * 0.4, r.y + r.h / 2.0, r.w * 0.6 - 120.0, ui.p.overlay2);
+        let br = R::new(right(area) - 90.0, r.y + 4.0, 90.0, r.h - 8.0);
         let in_use = a.families.contains(&fam);
         if in_use {
-            ui.text_right(&ui.f.small, "in use", right(area) - 16.0, r.y + r.h / 2.0, ui.p.green);
+            ui.text_right(&ui.f.small, "in use", right(area), r.y + r.h / 2.0, ui.p.green);
         } else {
             let key = a.path.display().to_string();
             let asking = app.font_confirm.as_deref() == Some(key.as_str());
-            if ui.button(&format!("fdel/{key}"), br, if asking { "Sure?" } else { "Delete" }, false) {
+            if ui.button_as(&format!("fdel/{key}"), br, if asking { "Again" } else { "Delete" }, if asking { BtnKind::Danger } else { BtnKind::Plain }) {
                 if asking {
                     // deleting rebuilds the font cache (fc-cache), which is slow: queue it
                     app.status = (format!("Deleting {}…", a.name), false);
@@ -1969,6 +2032,7 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
                         })
                     });
                 } else {
+                    app.status = (format!("Press Again to delete {} for good", a.name), true);
                     app.font_confirm = Some(key);
                 }
             }
@@ -1979,26 +2043,27 @@ fn page_fonts(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.virtual_focus(k);
     }
     if list.len() > fits {
-        ui.text_right(&ui.f.small, "scroll for more", right(area), y + 6.0, ui.p.overlay0);
+        ui.text_right(&ui.f.small, "scroll for more", right(area), y + 6.0, ui.p.overlay2);
     }
 }
 
 /// "Add fonts" box: drop target hint + type-a-path fallback. Returns the new y.
 fn font_drop_zone(ui: &mut Ui, app: &mut App, area: R, y: f64, tx: &Sender<Msg>) -> f64 {
-    let r = R::new(area.x, y, area.w, 74.0);
-    ui.rect(r, 10.0, ui.p.mantle);
+    let r = R::new(area.x - 12.0, y, area.w + 24.0, 84.0);
+    ui.rect(r, 8.0, ui.f.k.card);
     ui.cr.save().ok();
     ui.cr.set_dash(&[5.0, 4.0], 0.0);
-    ui.stroke(r, 10.0, ui.p.surface2, 1.2);
+    ui.stroke(r, 8.0, ui.p.overlay0, 1.2);
     ui.cr.restore().ok();
-    ui.text(&ui.f.icon, "\u{f0b3e}", r.x + 14.0, r.y + 22.0, ui.p.sky);
-    let msg = if app.fonts_job { "Installing fonts…" } else { "Drop .ttf / .otf fonts or a .zip / .tar of them anywhere here" };
+    ui.text(&ui.f.icon, "\u{f0552}", r.x + 14.0, r.y + 22.0, ui.p.sky);
+    let msg = if app.fonts_job { "Installing fonts…" } else { "Drop fonts (.ttf, .otf, .zip, .tar) anywhere on this window" };
     ui.f.body.draw_clipped(ui.cr, msg, r.x + 42.0, r.y + 22.0, r.w - 56.0, if app.fonts_job { ui.p.yellow } else { ui.p.text });
-    let br = R::new(right(area) - 12.0 - 90.0, r.y + 38.0, 90.0, 28.0);
-    let ir = R::new(r.x + 42.0, r.y + 38.0, br.x - r.x - 42.0 - 8.0, 28.0);
-    ui.text_input("fontpath", ir, &mut app.font_path, "…or type a path, e.g. ~/Downloads/FiraCode.zip", false);
+    let br = R::new(right(area) - 90.0, r.y + 42.0, 90.0, 32.0);
+    let ir = R::new(r.x + 12.0, r.y + 42.0, br.x - r.x - 12.0 - 8.0, 32.0);
+    ui.text_input("fontpath", ir, &mut app.font_path, "or type a path, like ~/Downloads/FiraCode.zip", false);
     let enter = ui.st.focus == Some(ui::id("fontpath")) && ui.inp.keys.iter().any(|(k, _)| *k == x::Key::Enter);
-    if (ui.button("fontinstall", br, "Install", true) || enter) && !app.fonts_job {
+    let kind = if app.font_path.trim().is_empty() { BtnKind::Plain } else { BtnKind::Main };
+    if (ui.button_as("fontinstall", br, "Install", kind) || enter) && !app.fonts_job {
         let p = app.font_path.trim();
         if p.is_empty() {
             app.status = ("Type the path of a font file or archive first".into(), true);
@@ -2016,22 +2081,19 @@ fn font_drop_zone(ui: &mut Ui, app: &mut App, area: R, y: f64, tx: &Sender<Msg>)
 
 /// Dim the window and show a drop hint while files are dragged over it.
 fn drop_overlay(ui: &mut Ui, fw: f64, fh: f64) {
-    let (r, g, b) = ui.p.crust.f();
-    ui.cr.set_source_rgba(r, g, b, 0.72);
-    ui.cr.rectangle(0.0, 0.0, fw, fh);
-    let _ = ui.cr.fill();
-    let bx = R::new(fw / 2.0 - 190.0, fh / 2.0 - 60.0, 380.0, 120.0);
-    ui.rect(bx, 14.0, ui.p.base);
+    dim(ui);
+    let bx = R::new(fw / 2.0 - 220.0, fh / 2.0 - 60.0, 440.0, 120.0);
+    ui.rect(bx, 12.0, ui.p.base);
     ui.cr.save().ok();
     ui.cr.set_dash(&[7.0, 5.0], 0.0);
-    ui.stroke(bx, 14.0, ui.p.accent, 2.0);
+    ui.stroke(bx, 12.0, ui.p.accent, 2.0);
     ui.cr.restore().ok();
     let t = "Drop fonts or a wallpaper";
     let tw = ui.measure(&ui.f.title, t);
     ui.text(&ui.f.title, t, bx.x + (bx.w - tw) / 2.0, bx.y + 48.0, ui.p.text);
-    let s = "fonts: .ttf .otf .zip .tar.*   ·   wallpaper: .gif .png .jpg .mp4";
+    let s = "Fonts: ttf, otf, zip, tar. Wallpaper: gif, png, jpg, mp4";
     let sw = ui.measure(&ui.f.small, s);
-    ui.text(&ui.f.small, s, bx.x + (bx.w - sw) / 2.0, bx.y + 80.0, ui.p.overlay1);
+    ui.text(&ui.f.small, s, bx.x + (bx.w - sw) / 2.0, bx.y + 80.0, ui.p.overlay2);
 }
 
 /// React to a drag-and-drop event; returns whether to repaint.
@@ -2064,17 +2126,17 @@ fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> 
 }
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Panels & alerts", "Clock panel (click the clock), notifications, LocalSend, Notes");
+    let mut y = title(ui, area, "Panels & alerts", "The clock panel, notifications, LocalSend and Notes");
     section(ui, area, &mut y, "Weather (clock panel)");
-    let cy = row(ui, area, &mut y, "Location", "City name; empty = guess from your connection");
-    ui.text_input("wloc", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
+    let cy = row(ui, area, &mut y, "Location", "A city; empty guesses from your connection");
+    ui.text_input("wloc", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
     let cy = row(ui, area, &mut y, "Units", "");
     ui.segmented("units", right(area), cy, &mut app.cfg.panels.units, &[("c", "°C"), ("f", "°F")]);
-    y += 8.0;
+    y += 12.0;
     section(ui, area, &mut y, "Notifications");
     let cy = row(ui, area, &mut y, "Show notifications", "dusk-notify popups under the bar");
     ui.toggle("notif", right(area), cy, &mut app.cfg.panels.notifications);
-    if ui.button("testnote", R::new(right(area) - 60.0 - 104.0, cy - 14.0, 104.0, 28.0), "Send a test", false) {
+    if ui.button("testnote", R::new(right(area) - 60.0 - 104.0, cy - 16.0, 104.0, 32.0), "Send a test", false) {
         dusk_core::sys::spawn("notify-send 'Hello from dusk' 'Notifications are working.'");
     }
     let cy = row(ui, area, &mut y, "Stay on screen", "Critical ones stay until clicked");
@@ -2100,42 +2162,42 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
     let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
     ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
-    let cy = row(ui, area, &mut y, "Click sound", "A short sound file (wav, ogg, flac); empty = the gear click");
-    ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.cfg.panels.click_sound, "built-in", false);
-    y += 8.0;
+    let cy = row(ui, area, &mut y, "Click sound", "A wav, ogg or flac file");
+    ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.click_sound, "built-in", false);
+    y += 12.0;
     section(ui, area, &mut y, "LocalSend (share with phones)");
     let cy = row(ui, area, &mut y, "Receive files", "Nearby phones and PCs see this one; you Accept each time");
     if ui.toggle("lsend", right(area), cy, &mut app.cfg.localsend.enabled) {
         // takes effect now (dusk-send remembers it in the config itself)
         dusk_core::sys::spawn(if app.cfg.localsend.enabled { "dusk-send on" } else { "dusk-send off" });
     }
-    if ui.button("lsendgo", R::new(right(area) - 60.0 - 104.0, cy - 14.0, 104.0, 28.0), "Send files…", false) {
+    if ui.button("lsendgo", R::new(right(area) - 60.0 - 104.0, cy - 16.0, 104.0, 32.0), "Send files…", false) {
         dusk_core::sys::spawn("dusk-pick send");
     }
     let cy = row(ui, area, &mut y, "Name", "What other devices see");
     let host = dusk_core::config::LocalSendConfig::default().alias();
-    ui.text_input("lsname", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.name, &host, false);
+    ui.text_input("lsname", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.localsend.name, &host, false);
     let cy = row(ui, area, &mut y, "Save to", "Sorted into Pictures, Videos, Music…");
-    ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 15.0, 220.0, 30.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
-    y += 8.0;
+    ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
+    y += 12.0;
     section(ui, area, &mut y, "Notes and Claude (Super+Y)");
     let cy = row(ui, area, &mut y, "Show as", "Super+Y shows it, and hides it again");
     ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("left", "Left side"), ("right", "Right side")]);
     if app.cfg.notes.place != "window" {
         let cy = row(ui, area, &mut y, "Width", "Of the screen");
         let mut wv = app.cfg.notes.width.clamp(25, 70) as f64;
-        if ui.stepper("noteswidth", right(area), cy, &mut wv, 25.0, 70.0, 5.0, &|v| format!("{v}%")) {
+        if ui.stepper("noteswidth", right(area), cy, &mut wv, 25.0, 70.0, 5.0, &|v| format!("{v} %")) {
             app.cfg.notes.width = wv as u8;
         }
     }
-    let desc = if app.cfg.i3.compositor { "Below 100% what's behind shows through; the text stays solid" } else { "Needs the compositor (Appearance page)" };
+    let desc = if app.cfg.i3.compositor { "Below 100 % what's behind shows through; the text stays solid" } else { "Needs the compositor (Appearance page)" };
     let cy = row(ui, area, &mut y, "Background opacity", desc);
     let mut o = app.cfg.notes.opacity.clamp(0.5, 1.0);
     let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
     if ui.slider("notesopacity", sr, &mut o, 0.5, 1.0, 0.05) {
         app.cfg.notes.opacity = (o * 100.0).round() / 100.0;
     }
-    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.notes.opacity.clamp(0.5, 1.0) * 100.0), right(area), cy, ui.p.text);
+    ui.text_right(&ui.f.bold, &format!("{:.0} %", app.cfg.notes.opacity.clamp(0.5, 1.0) * 100.0), right(area), cy, ui.p.text);
     let found = app.cfg.notes.claude_program();
     let cy = row(ui, area, &mut y, "Claude in Notes", "Sums up a class from its files, answers questions, finds dates");
     ui.toggle("claude", right(area), cy, &mut app.cfg.notes.claude);
@@ -2149,20 +2211,20 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
         // sign in (or check it works): its own window, in the terminal
         let w = 92.0;
         bx -= w;
-        if found.is_some() && ui.button("claudelogin", R::new(bx, cy - 14.0, w, 28.0), "Sign in", false) {
+        if found.is_some() && ui.button("claudelogin", R::new(bx, cy - 16.0, w, 32.0), "Sign in", false) {
             let prog = found.clone().unwrap_or_default();
             dusk_core::sys::spawn(&format!("{} -e {}", app.cfg.terminal, dusk_core::ctx::sh_quote(&prog.display().to_string())));
         }
         if found.is_none() {
             let w = 104.0;
-            if ui.button("claudeinst", R::new(right(area) - w, cy - 14.0, w, 28.0), "Install…", true) {
+            if ui.button("claudeinst", R::new(right(area) - w, cy - 16.0, w, 32.0), "Install…", true) {
                 // Anthropic's installer, in a terminal so you see it (no password: it goes to ~/.local/bin)
                 let script = "echo 'Installing Claude Code (claude.ai/install.sh)…'; curl -fsSL https://claude.ai/install.sh | bash && echo && echo 'Done. Now press Sign in in Dusk Settings.' ; echo; read -n1 -p 'Press a key to close' _";
                 dusk_core::sys::spawn(&format!("{} -e bash -c {}", app.cfg.terminal, dusk_core::ctx::sh_quote(script)));
             }
         }
-        let cy = row(ui, area, &mut y, "Program", "Where claude is; empty = find it");
-        ui.text_input("claudepath", R::new(right(area) - 260.0, cy - 15.0, 260.0, 30.0), &mut app.cfg.notes.claude_path, "claude", false);
+        let cy = row(ui, area, &mut y, "Program", "Where claude is; empty finds it");
+        ui.text_input("claudepath", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.notes.claude_path, "claude", false);
         let cy = row(ui, area, &mut y, "Model", "Haiku is quickest and uses the least of your plan");
         ui.segmented("claudemodel", right(area), cy, &mut app.cfg.notes.model, &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]);
     }
@@ -2177,26 +2239,29 @@ fn tilde(p: &std::path::Path) -> String {
 }
 
 fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
-    let mut y = title(ui, area, "System", "Things that need your password (sudo)");
+    let mut y = title(ui, area, "System", "This computer, and the things that need your password");
     let gpu = dusk_core::gpu::state();
     let hw = app.hw();
     let facts = [
         ("Machine", if hw.is_vm() { format!("virtual machine ({})", hw.virt) } else { "real hardware".into() }),
-        ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} — needs nvidia-580xx-dkms (AUR)") } else { n }).unwrap_or_else(|| if gpu.is_off() { "turned off".into() } else { "none".into() })),
-        ("Laptop battery", if hw.battery { "yes — TLP power saving".into() } else { "no".into() }),
+        ("NVIDIA", hw.nvidia.clone().map(|n| if hw.nvidia_legacy { format!("{n} (needs nvidia-580xx-dkms, AUR)") } else { n }).unwrap_or_else(|| if gpu.is_off() { "turned off".into() } else { "none".into() })),
+        ("Laptop battery", if hw.battery { "yes, with TLP power saving".into() } else { "no".into() }),
         ("Login manager", hw.display_manager.clone().unwrap_or_else(|| "none".into())),
         ("Missing tools", if hw.missing_tools.is_empty() { "none".into() } else { hw.missing_tools.join(", ") }),
     ];
-    for (k, v) in facts {
-        ui.text(&ui.f.small, k, area.x, y + 9.0, ui.p.overlay1);
-        ui.f.body.draw_clipped(ui.cr, &v, area.x + 120.0, y + 9.0, area.w - 120.0, ui.p.text);
-        y += 22.0;
+    let card = R::new(area.x - 12.0, y, area.w + 24.0, facts.len() as f64 * 24.0 + 12.0);
+    ui.rect(card, 8.0, ui.f.k.card);
+    for (i, (k, v)) in facts.iter().enumerate() {
+        let cy = y + 18.0 + i as f64 * 24.0;
+        ui.text(&ui.f.body, k, area.x, cy, ui.p.overlay2);
+        ui.f.body.draw_clipped(ui.cr, v, area.x + 120.0, cy, area.w - 120.0, ui.p.text);
     }
-    y += 10.0;
-    ui.text(&ui.f.small, "PASSWORD", area.x, y + 8.0, ui.p.overlay1);
-    ui.text_input("sudo", R::new(area.x, y + 18.0, 220.0, 30.0), &mut app.password, "your login password", true);
-    let bx = area.x + 232.0;
-    let by = y + 18.0;
+    y += card.h + 14.0;
+    section(ui, area, &mut y, "Password");
+    y -= 18.0;
+    ui.text_input("sudo", R::new(area.x - 12.0, y + 18.0, 220.0, 32.0), &mut app.password, "your login password", true);
+    let bx = area.x + 216.0;
+    let mut by = y + 18.0;
     let jobs: [(&str, &str, &[&str]); 3] = [
         ("Install / repair all", "job-all", &["install", "--yes"]),
         ("Update login screen", "job-greet", &["greeter", "--yes"]),
@@ -2205,7 +2270,10 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut x0 = bx;
     for (label, key, args) in jobs {
         let w = ui.measure(&ui.f.bold, label) + 24.0;
-        if ui.button(key, R::new(x0, by, w, 30.0), label, key == "job-all") && !app.job_running {
+        if x0 + w > right(area) + 12.0 {
+            (x0, by) = (area.x - 12.0, by + 40.0);
+        }
+        if ui.button(key, R::new(x0, by, w, 32.0), label, key == "job-all" && !app.password.is_empty()) && !app.job_running {
             if app.password.is_empty() {
                 app.status = ("Type your password first".into(), true);
             } else {
@@ -2214,13 +2282,13 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         }
         x0 += w + 8.0;
     }
-    y += 60.0;
+    y = by + 42.0;
     // the NVIDIA card of a hybrid laptop: off for good, or on (with the same password)
     if gpu != dusk_core::gpu::State::None && !app.hw().nvidia_legacy {
         let label = format!("NVIDIA card: {} · Intel always drives the screen", gpu.label());
         let (blabel, args): (&str, &[&str]) = if gpu.is_off() { ("Turn on", &["gpu", "on", "--yes"]) } else { ("Turn off", &["gpu", "off", "--yes"]) };
         let w = ui.measure(&ui.f.bold, blabel) + 24.0;
-        if ui.button("job-gpu", R::new(area.x, y, w, 30.0), blabel, false) && !app.job_running {
+        if ui.button("job-gpu", R::new(area.x - 12.0, y, w, 32.0), blabel, false) && !app.job_running {
             if app.password.is_empty() {
                 app.status = ("Type your password first".into(), true);
             } else {
@@ -2231,16 +2299,16 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         y += 42.0;
     }
     // log
-    let lr = R::new(area.x, y, area.w, (area.y + area.h) - y);
+    let lr = R::new(area.x - 12.0, y, area.w + 24.0, (area.y + area.h - 20.0 - y).max(60.0));
     ui.rect(lr, 8.0, ui.p.crust);
     let lines = ((lr.h - 12.0) / 16.0).max(1.0) as usize;
     let start = app.log.len().saturating_sub(lines);
     if app.log.is_empty() {
-        ui.text(&ui.f.small, if app.job_running { "starting…" } else { "Output appears here." }, lr.x + 10.0, lr.y + 14.0, ui.p.overlay0);
+        ui.text(&ui.f.small, if app.job_running { "starting…" } else { "Output appears here." }, lr.x + 12.0, lr.y + 18.0, ui.p.overlay2);
     }
     for (i, l) in app.log[start..].iter().enumerate() {
         let c = if l.contains("error") || l.contains("failed") { ui.p.red } else if l.starts_with("==>") { ui.p.accent } else { ui.p.subtext0 };
-        ui.f.small.draw_clipped(ui.cr, l, lr.x + 10.0, lr.y + 14.0 + i as f64 * 16.0, lr.w - 20.0, c);
+        ui.f.small.draw_clipped(ui.cr, l, lr.x + 12.0, lr.y + 18.0 + i as f64 * 16.0, lr.w - 24.0, c);
     }
 }
 
@@ -2386,19 +2454,20 @@ fn find_images() -> Vec<PathBuf> {
 
 fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     let p = ui.p;
-    // dim + panel
-    let cr = ui.cr;
-    let (r, g, b) = p.crust.f();
-    cr.set_source_rgba(r, g, b, 0.7);
-    let _ = cr.paint();
-    let pr = R::new(app.side + 30.0, 30.0, fw - app.side - 60.0, fh - 60.0);
-    ui.rect(pr, 12.0, p.surface0);
-    ui.rect(R::new(pr.x + 1.0, pr.y + 1.0, pr.w - 2.0, pr.h - 2.0), 11.0, p.base);
+    dim(ui);
+    let pr = R::new(app.side + 24.0, 24.0, fw - app.side - 48.0, fh - 48.0);
+    ui.rect(pr, 12.0, p.base);
+    ui.f.k.edge(ui.cr, pr.x, pr.y, pr.w, pr.h, 12.0, p.lavender.mix(p.base, 0.35), 1.5);
     let avatar = app.browse_avatar;
     let lock = app.browse_lock;
-    ui.text(&ui.f.bold, if avatar { "Choose a profile picture" } else if lock { "Choose the lock screen's picture" } else { "Choose a wallpaper" }, pr.x + 18.0, pr.y + 24.0, p.text);
-    ui.text(&ui.f.small, "~/Pictures, ~/Wallpapers, ~/Downloads, ~/Desktop", pr.x + 18.0, pr.y + 44.0, p.overlay1);
-    let close = R::new(pr.x + pr.w - 90.0, pr.y + 12.0, 74.0, 28.0);
+    let t = if avatar { "Choose a profile picture" } else if lock { "Choose the lock screen's picture" } else { "Choose a wallpaper" };
+    let _ = ui.cr.save();
+    ui.cr.translate(pr.x, pr.y);
+    ui.f.k.circle(ui.cr, (40.0, 38.0, 20.0), "\u{f02e9}", p.accent, p.accent.mix(p.base, 0.8));
+    ui.f.k.t.draw(ui.cr, t, 72.0, 29.0, p.text);
+    ui.f.k.s.draw(ui.cr, "From Pictures, Wallpapers, Downloads and Desktop", 72.0, 49.0, p.overlay2);
+    let _ = ui.cr.restore();
+    let close = R::new(pr.x + pr.w - 94.0, pr.y + 20.0, 74.0, 36.0);
     if ui.button("browser-close", close, "Close", false) {
         app.browser = None;
         return;
@@ -2411,7 +2480,7 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         // pictures (a GIF shows its first frame): the lock screen stays still
         files.retain(|f| f.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif"].contains(&e.to_lowercase().as_str())));
     }
-    let list = R::new(pr.x + 10.0, pr.y + 60.0, pr.w - 20.0, pr.h - 70.0);
+    let list = R::new(pr.x + 12.0, pr.y + 76.0, pr.w - 24.0, pr.h - 84.0);
     // a grid of thumbnails; the scroll is counted in rows
     let cols = ((list.w / 175.0) as usize).max(2);
     let tile_w = list.w / cols as f64;
@@ -2426,14 +2495,15 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
     }
     app.browser_scroll = app.browser_scroll.min(max_scroll);
     if app.browser_loading {
-        let tx = pr.x + pr.w - 110.0;
-        ui.spinner(tx - 14.0, pr.y + 26.0, 6.0);
-        ui.text_right(&ui.f.small, "looking…", tx - 26.0, pr.y + 26.0, p.overlay1);
+        ui.spinner(pr.x + pr.w - 114.0, pr.y + 38.0, 6.0);
         if files.is_empty() {
-            ui.text(&ui.f.body, "Looking for pictures…", list.x + 10.0, list.y + 20.0, p.overlay1);
+            ui.text(&ui.f.body, "Looking for pictures…", list.x + 10.0, list.y + 20.0, p.overlay2);
         }
     } else if files.is_empty() {
-        ui.text(&ui.f.body, "No pictures or videos found — copy one into ~/Pictures", list.x + 10.0, list.y + 20.0, p.overlay1);
+        let _ = ui.cr.save();
+        ui.cr.translate(pr.x, pr.y);
+        ui.f.k.empty(ui.cr, pr.w, pr.h / 2.0, "\u{f02e9}", "No pictures yet", "Copy one into ~/Pictures and open this again");
+        let _ = ui.cr.restore();
     }
     // j / k past the edge scroll the grid
     let file_id = |f: &PathBuf| ui::id(&format!("file/{}", f.display()));
@@ -2492,7 +2562,10 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
         let (hov, clicked) = ui.press(&format!("file/{}", f.display()), r);
         let focused = ui.st.kbd == Some(file_id(f));
         if hov || focused {
-            ui.rect(r, 10.0, p.surface0);
+            ui.rect(r, 8.0, if focused { p.surface0 } else { ui.f.k.card });
+        }
+        if focused {
+            ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 8.0, p.lavender, 2.0);
         }
         let ir = R::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, img_h);
         let ext = f.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).unwrap_or_default();
@@ -2507,7 +2580,7 @@ fn browser(ui: &mut Ui, app: &mut App, fw: f64, fh: f64) {
             _ => {
                 ui.rect(ir, 8.0, p.surface1);
                 let g = if is_video { "\u{f0567}" } else { "\u{f02e9}" };
-                ui.f.bold.draw_centered(ui.cr, g, ir.x + ir.w / 2.0, ir.y + ir.h / 2.0, p.overlay1);
+                ui.f.bold.draw_centered(ui.cr, g, ir.x + ir.w / 2.0, ir.y + ir.h / 2.0, p.overlay2);
             }
         }
         if current.as_ref() == Some(f) {
@@ -2684,8 +2757,8 @@ mod pictures {
         };
         save("1-chooser.png");
         // the first tile: where the browser puts it
-        let pr_x = app.side + 30.0;
-        let (cx, cy) = (pr_x + 10.0 + 60.0, 30.0 + 60.0 + 40.0);
+        let pr_x = app.side + 24.0;
+        let (cx, cy) = (pr_x + 10.0 + 60.0, 24.0 + 76.0 + 40.0);
         inp.mouse = (cx, cy);
         settle(&surf, &mut app, &mut inp, &mut st, &tx);
         inp.click = Some((cx, cy));
@@ -2700,6 +2773,54 @@ mod pictures {
         assert_eq!(app.wall_text, pics[0].display().to_string(), "one click chooses the picture");
         assert_eq!(app.cfg.wallpaper.path.as_ref(), Some(&pics[0]), "and the settings know it");
         assert!(app.set_wall_now, "and it's set on screen straight away, no Apply needed");
+    }
+
+    /// Every page as the window shows it: DUSK_SETUP_PAGES=dir cargo test -p dusk-setup every_page
+    #[test]
+    fn every_page() {
+        let Ok(dir) = std::env::var("DUSK_SETUP_PAGES") else { return };
+        let (tx, _rx) = channel::<Msg>();
+        let mut app = new_app(Config::load(), &tx, 1920);
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, 860, 600).unwrap();
+        let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
+        let mut st = Persist::default();
+        let save = |n: &str| surf.write_to_png(&mut std::fs::File::create(PathBuf::from(&dir).join(format!("{n}.png"))).unwrap()).unwrap();
+        for (i, (pg, _, _)) in PAGES.iter().enumerate() {
+            app.page = *pg;
+            st.kbd = None;
+            settle(&surf, &mut app, &mut inp, &mut st, &tx);
+            for _ in 0..i % 4 {
+                st.move_focus(1);
+                settle(&surf, &mut app, &mut inp, &mut st, &tx);
+                st.reveal = false;
+            }
+            save(&format!("{:02}", i + 1));
+        }
+        app.page = Page::Appearance;
+        app.cfg.i3.gaps += 2;
+        app.cfg.accent = "pink".into();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        save("13-changed");
+        open_search(&mut app, 860, &tx);
+        app.search.as_mut().unwrap().query = "wall".into();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        save("14-search");
+        app.search.as_mut().unwrap().query = "zzz".into();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        save("15-nothing");
+    }
+
+    #[test]
+    fn changes_in_words() {
+        let a = Config::default();
+        let mut b = Config::default();
+        assert!(changes(&a.to_toml(), &b.to_toml()).is_empty());
+        b.i3.gaps += 1;
+        b.bar.left.push("cpu".into());
+        b.bar.right.clear();
+        let mut c = changes(&a.to_toml(), &b.to_toml());
+        c.sort();
+        assert_eq!(c, ["bar modules", "gaps"]);
     }
 
     /// A page of Settings as a picture: DUSK_SETUP_PNG=out.png DUSK_SETUP_PAGE=keyboard cargo test -p dusk-setup page_picture
@@ -2719,7 +2840,7 @@ mod pictures {
         let (w, h) = (860.0, 900.0);
         let pal = app.cfg.palette();
         let (family, _) = app.cfg.font_parts();
-        let fonts = Fonts::new(&family);
+        let fonts = Fonts::new(&pal, &family);
         let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, w as i32, h as i32).unwrap();
         let cr = cairo::Context::new(&surf).unwrap();
         x::set(&cr, pal.base);

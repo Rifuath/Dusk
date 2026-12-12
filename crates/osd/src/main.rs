@@ -7,12 +7,13 @@
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
 //! Volume goes up to 200 %, stopping once at 100 % with a warning, and beeps at the new level
-//! (`dusk_core::volume`). Each call changes the value (wpctl / brightnessctl), then shows it: a rounded pill at the
-//! bottom centre with an icon, a bar and the percent. Holding a key doesn't stack popups —
+//! (`dusk_core::volume`). Each call changes the value (wpctl / brightnessctl), then shows it: a small card at the
+//! bottom centre with an icon, a bar (the 100 % mark is always there for volume) and the percent. Holding a key doesn't stack popups —
 //! later calls hand their value to the one already on screen over a unix socket, and it hides
 //! itself 1.5 s after the last press. Nothing runs between key presses.
 
-use dusk_core::x::{self, Font, Res, Xc};
+use dusk_core::ui::{self, Kit};
+use dusk_core::x::{self, fill_rounded, Res, Xc};
 use dusk_core::{sys, volume, Config, Palette, Rgb};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
@@ -208,15 +209,7 @@ fn show(first: State, cfg: &Config) -> Res<()> {
         }
     };
 
-    let pal = cfg.palette();
-    let (family, _) = cfg.font_parts();
-    let ui = Ui {
-        pal,
-        num: Font::new(&format!("{family} Bold 11")),
-        icon: Font::new(&format!("{family} 15")),
-        small: Font::new(&format!("{family} Bold 8.5")),
-        layouts: cfg.keyboard.layouts.clone(),
-    };
+    let ui = Ui { k: Kit::new(cfg), layouts: cfg.keyboard.layouts.clone() };
     let xc = Xc::connect()?;
     let mon = xc.primary_monitor();
     let (wx, wy) = (mon.x + (mon.w as i16 - W as i16) / 2, mon.y + mon.h as i16 - H as i16 - BOTTOM);
@@ -296,10 +289,7 @@ fn show(first: State, cfg: &Config) -> Res<()> {
 }
 
 struct Ui {
-    pal: Palette,
-    num: Font,
-    icon: Font,
-    small: Font,
+    k: Kit,
     /// your keyboard languages, in order (the chips)
     layouts: Vec<String>,
 }
@@ -323,7 +313,7 @@ fn colour(p: &Palette, st: &State) -> Rgb {
     match st.kind {
         Kind::Keyboard => p.accent,
         Kind::Mic if st.muted => p.red,
-        _ if st.muted => p.overlay1,
+        _ if st.muted => p.overlay2,
         Kind::Volume if st.held || st.pct > volume::SAFE => p.peach,
         Kind::Volume => p.accent,
         Kind::Mic => p.mauve,
@@ -332,83 +322,90 @@ fn colour(p: &Palette, st: &State) -> Rgb {
 }
 
 fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State) -> Res<()> {
-    let p = &ui.pal;
-    let (w, h) = (W as f64, H as f64);
-    let surf = x::new_surface(W, H);
-    {
-        let cr = cairo::Context::new(&surf)?;
-        x::panel_bg(&cr, w, h, p.base, p.surface1);
-        let c = colour(p, st);
-
-        // icon cell
-        let cell = 36.0;
-        let (ix, iy) = (8.0, (h - cell) / 2.0);
-        x::fill_rounded(&cr, ix, iy, cell, cell, 9.0, p.surface0);
-        ui.icon.draw_centered(&cr, glyph(st), ix + cell / 2.0, iy + cell / 2.0, c);
-
-        let bx = ix + cell + 14.0;
-        if st.kind == Kind::Keyboard {
-            keyboard(&cr, ui, st, bx, w, h);
-        } else if st.held {
-            // stopped at 100 %: say so instead of the bar
-            ui.num.draw(&cr, "Over 100% · press again", bx, h / 2.0, c);
-        } else {
-            // bar; above 100 % it shows 0–200 %, with a notch at 100 and the boost in peach
-            let label = if st.muted { "mute".to_string() } else { format!("{}%", st.pct) };
-            let label_w = 46.0;
-            let bh = 8.0;
-            let bw = w - bx - label_w - 10.0;
-            let by = (h - bh) / 2.0;
-            let boost = st.kind == Kind::Volume && st.pct > volume::SAFE;
-            let full = if boost { volume::MAX } else { 100 } as f64;
-            x::fill_rounded(&cr, bx, by, bw, bh, bh / 2.0, p.surface0);
-            let fill = bw * (st.pct as f64 / full).min(1.0);
-            if fill >= 1.0 {
-                x::fill_rounded(&cr, bx, by, fill.max(bh), bh, bh / 2.0, if st.muted { p.overlay0 } else { c });
-            }
-            if boost {
-                let safe = bw * volume::SAFE as f64 / full;
-                if !st.muted {
-                    x::fill_rounded(&cr, bx, by, safe, bh, bh / 2.0, p.accent);
-                }
-                x::fill_rounded(&cr, bx + safe - 1.0, by - 3.0, 2.0, bh + 6.0, 1.0, p.text);
-            }
-
-            // percent, right-aligned
-            let (tw, _) = ui.num.measure(&cr, &label);
-            ui.num.draw(&cr, &label, w - 14.0 - tw, h / 2.0, if st.muted { p.overlay1 } else if boost { p.peach } else { p.text });
-        }
-    }
+    let surf = render(ui, st)?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
 }
 
-/// The keyboard toast's body: the language's name, then your languages as chips with the
+/// The bar, and where 100 % is on it: the last third is for going louder than that.
+const BAR: (f64, f64) = (58.0, 160.0);
+const SAFE_AT: f64 = 2.0 / 3.0;
+
+/// How much of the volume's bar `pct` fills (0–1).
+fn filled(pct: u8) -> f64 {
+    let (pct, safe, max) = (pct as f64, volume::SAFE as f64, volume::MAX as f64);
+    if pct <= safe {
+        pct / safe * SAFE_AT
+    } else {
+        (SAFE_AT + (pct - safe) / (max - safe) * (1.0 - SAFE_AT)).min(1.0)
+    }
+}
+
+fn render(ui: &Ui, st: &State) -> Res<cairo::ImageSurface> {
+    let k = &ui.k;
+    let p = &k.p;
+    let (w, h) = (W as f64, H as f64);
+    let surf = x::new_surface(W, H);
+    let cr = cairo::Context::new(&surf)?;
+    x::panel_bg(&cr, w, h, p.base, p.base);
+    k.edge(&cr, 0.0, 0.0, w, h, ui::RADIUS, p.surface1, 1.5);
+    let c = colour(p, st);
+    let cy = h / 2.0;
+    k.circle(&cr, (28.0, cy, 18.0), glyph(st), c, p.base);
+
+    if st.kind == Kind::Keyboard {
+        keyboard(&cr, ui, st, w, cy);
+    } else if st.held {
+        // stopped at 100 %: say so instead of the bar
+        k.t.draw(&cr, "Press again for over 100 %", BAR.0, cy, c);
+    } else {
+        let vol = st.kind == Kind::Volume;
+        let (x0, bw) = BAR;
+        let (y, bh) = (cy - 4.0, 8.0);
+        fill_rounded(&cr, x0, y, bw, bh, 4.0, p.surface1);
+        let v = if vol { filled(st.pct) } else { st.pct.min(100) as f64 / 100.0 };
+        if v > 0.0 {
+            fill_rounded(&cr, x0, y, (bw * v).max(bh), bh, 4.0, if st.muted { p.overlay0 } else { c });
+        }
+        if vol {
+            let over = st.pct > volume::SAFE;
+            if over && !st.muted {
+                fill_rounded(&cr, x0, y, bw * SAFE_AT, bh, 4.0, p.accent);
+            }
+            fill_rounded(&cr, x0 + bw * SAFE_AT - 1.0, cy - 7.0, 2.0, 14.0, 1.0, if over { p.text } else { p.overlay2 });
+        }
+        // one size of number, in one place
+        let label = if st.muted { "Muted".to_string() } else { format!("{} %", st.pct) };
+        let (tw, _) = k.t.measure(&cr, &label);
+        k.t.draw(&cr, &label, w - 16.0 - tw, cy, if st.muted { k.quiet } else if vol && st.pct > volume::SAFE { p.peach } else { p.text });
+    }
+    drop(cr);
+    Ok(surf)
+}
+
+/// The keyboard toast's body: the language's name, then your languages as one control with the
 /// one now in use lit (where you are in the round).
-fn keyboard(cr: &cairo::Context, ui: &Ui, st: &State, bx: f64, w: f64, h: f64) {
-    let p = &ui.pal;
-    let mut chips: Vec<&str> = ui.layouts.iter().map(String::as_str).collect();
-    if !chips.contains(&st.code.as_str()) {
-        chips = vec![st.code.as_str()];
-    }
+fn keyboard(cr: &cairo::Context, ui: &Ui, st: &State, w: f64, cy: f64) {
+    let k = &ui.k;
+    let mut codes: Vec<&str> = ui.layouts.iter().map(String::as_str).collect();
     // more than fit: just the one in use
-    if chips.len() > 4 {
-        chips = vec![st.code.as_str()];
+    if !codes.contains(&st.code.as_str()) || codes.len() > 4 {
+        codes = vec![st.code.as_str()];
     }
-    let (ch, gap, pad) = (22.0, 5.0, 8.0);
-    let widths: Vec<f64> = chips.iter().map(|c| ui.small.measure(cr, &dusk_core::keyboard::label(c)).0 + pad * 2.0).collect();
-    let total: f64 = widths.iter().sum::<f64>() + gap * (chips.len().saturating_sub(1)) as f64;
-    let mut cx = w - 12.0 - total;
-    for (c, cw) in chips.iter().zip(&widths) {
+    let cw = 36.0;
+    let total = cw * codes.len() as f64 + 4.0;
+    let x0 = w - 12.0 - total;
+    fill_rounded(cr, x0, cy - 16.0, total, 32.0, 8.0, k.card);
+    for (i, c) in codes.iter().enumerate() {
+        let cx = x0 + 2.0 + cw * i as f64;
         let on = *c == st.code;
-        let (bg, fg) = if on { (p.accent, p.crust) } else { (p.surface0, p.overlay1) };
-        x::fill_rounded(cr, cx, (h - ch) / 2.0, *cw, ch, 7.0, bg);
-        ui.small.draw_centered(cr, &dusk_core::keyboard::label(c), cx + cw / 2.0, h / 2.0, fg);
-        cx += cw + gap;
+        if on {
+            fill_rounded(cr, cx, cy - 14.0, cw, 28.0, 6.0, k.p.surface1);
+        }
+        k.centred(cr, if on { &k.b } else { &k.f }, &dusk_core::keyboard::label(c), cx + cw / 2.0, cy, if on { k.p.text } else { k.p.subtext0 });
     }
-    let name = dusk_core::keyboard::name(&st.code);
-    ui.num.draw_clipped(cr, &name, bx, h / 2.0, w - 12.0 - total - 10.0 - bx, p.text);
+    k.t.draw_clipped(cr, &dusk_core::keyboard::name(&st.code), BAR.0, cy, x0 - 10.0 - BAR.0, k.p.text);
 }
 
 #[cfg(test)]
@@ -439,31 +436,31 @@ mod tests {
         assert_eq!(State::decode(&State::keyboard("mv").encode()), Some(State::keyboard("mv")));
     }
 
-    /// DUSK_OSD_PNG=out.png cargo test -p dusk-osd keyboard_picture
     #[test]
-    fn keyboard_picture() {
+    fn the_mark_stays_put() {
+        assert_eq!(filled(0), 0.0);
+        assert!((filled(100) - SAFE_AT).abs() < 1e-9);
+        assert!((filled(200) - 1.0).abs() < 1e-9);
+        assert!(filled(50) < filled(100) && filled(100) < filled(120));
+    }
+
+    /// DUSK_OSD_PNG=dir cargo test -p dusk-osd pictures
+    #[test]
+    fn pictures() {
         let Ok(out) = std::env::var("DUSK_OSD_PNG") else { return };
-        let cfg = Config::load();
-        let (family, _) = cfg.font_parts();
-        let ui = Ui {
-            pal: cfg.palette(),
-            num: Font::new(&format!("{family} Bold 11")),
-            icon: Font::new(&format!("{family} 15")),
-            small: Font::new(&format!("{family} Bold 8.5")),
-            layouts: vec!["us".into(), "mv".into(), "ara".into()],
-        };
-        let st = State::keyboard("mv");
-        let surf = x::new_surface(W, H);
-        {
-            let cr = cairo::Context::new(&surf).unwrap();
-            let p = &ui.pal;
-            x::panel_bg(&cr, W as f64, H as f64, p.base, p.surface1);
-            let cell = 36.0;
-            let (ix, iy) = (8.0, (H as f64 - cell) / 2.0);
-            x::fill_rounded(&cr, ix, iy, cell, cell, 9.0, p.surface0);
-            ui.icon.draw_centered(&cr, glyph(&st), ix + cell / 2.0, iy + cell / 2.0, colour(p, &st));
-            keyboard(&cr, &ui, &st, ix + cell + 14.0, W as f64, H as f64);
+        let ui = Ui { k: Kit::new(&Config::load()), layouts: vec!["us".into(), "mv".into(), "ara".into()] };
+        let s = |kind, pct, muted, held| State { kind, pct, muted, held, code: String::new() };
+        let all = [
+            ("volume", s(Kind::Volume, 50, false, false)),
+            ("loud", s(Kind::Volume, 120, false, false)),
+            ("held", s(Kind::Volume, 100, false, true)),
+            ("muted", s(Kind::Volume, 50, true, false)),
+            ("light", s(Kind::Brightness, 75, false, false)),
+            ("mic", s(Kind::Mic, 60, false, false)),
+            ("keyboard", State::keyboard("mv")),
+        ];
+        for (n, st) in all {
+            render(&ui, &st).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/osd-{n}.png")).unwrap()).unwrap();
         }
-        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
     }
 }

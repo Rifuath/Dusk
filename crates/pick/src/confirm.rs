@@ -2,26 +2,22 @@
 //! button. `dusk-pick confirm --title T --text X --ok Eject --cmd CMD [--icon GLYPH]` runs
 //! CMD (through sh) only when the action is chosen.
 //!
-//!   Enter / y   do it        Esc / q / n   cancel        h l / Tab   switch button
+//!   y   do it        Enter   the lit button (Cancel at first)        Esc / q / n   cancel
 
 use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{BtnKind, Kit, BTN, EDGE, FOOT, TOP};
+use dusk_core::x::{self, Key, Keymap, Res, Xc};
 use dusk_core::Config;
 
-const W: f64 = 320.0;
-const H: f64 = 132.0;
-const PAD: f64 = 16.0;
-const BTN_H: f64 = 32.0;
+const W: f64 = 360.0;
+const H: f64 = TOP + 8.0 + BTN + 20.0 + FOOT;
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.9);
-    let icon_f = font.sized(1.5);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let title = args.title.clone().unwrap_or_else(|| "Are you sure?".into());
     let text = args.text.clone().unwrap_or_default();
     let ok = args.ok.clone().unwrap_or_else(|| "OK".into());
@@ -31,41 +27,34 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let keymap = Keymap::load(&xc)?;
 
     let bw = 96.0;
-    let by = H - PAD - BTN_H;
-    let ok_r = (W - PAD - bw, by, bw, BTN_H);
-    let cancel_r = (ok_r.0 - 8.0 - bw, by, bw, BTN_H);
+    let by = TOP + 8.0;
+    // the action's button grows with its words
+    let ow = {
+        let probe = x::new_surface(8, 8);
+        let cr = cairo::Context::new(&probe)?;
+        (k.b.measure(&cr, &ok).0 + 28.0).clamp(bw, W - EDGE * 2.0 - bw - 8.0)
+    };
+    let ok_r = (W - EDGE - ow, by, ow, BTN);
+    let cancel_r = (ok_r.0 - 8.0 - bw, by, bw, BTN);
     let inside = |r: (f64, f64, f64, f64), x: f64, y: f64| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
 
     // which button has the focus (true = the action) and which is under the pointer
-    let mut on_ok = true;
+    let mut on_ok = false;
     let mut hover: Option<bool> = None;
     let draw = |on_ok: bool, hover: Option<bool>| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, H, p.base, p.surface1);
-            // icon in a soft peach circle, then the title and the text
-            let (icx, icy) = (PAD + 18.0, PAD + 18.0);
-            x::set(&cr, p.peach.mix(p.base, 0.8));
-            cr.arc(icx, icy, 18.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            icon_f.draw_centered(&cr, &icon, icx, icy, p.peach);
-            let tx = PAD + 48.0;
-            bold.draw_clipped(&cr, &title, tx, PAD + 9.0, W - tx - PAD, p.text);
-            small.draw_clipped(&cr, &text, tx, PAD + 29.0, W - tx - PAD, p.subtext0);
-            for (is_ok, r, label) in [(false, cancel_r, "Cancel"), (true, ok_r, ok.as_str())] {
-                let focused = on_ok == is_ok;
-                let hot = hover == Some(is_ok);
-                let (bg, fg) = match (is_ok, focused || hot) {
-                    (true, true) => (if hot { p.peach.mix(p.text, 0.15) } else { p.peach }, p.crust),
-                    (true, false) => (p.peach.mix(p.base, 0.75), p.peach),
-                    (false, true) => (p.surface1, p.text),
-                    (false, false) => (p.surface0, p.subtext0),
-                };
-                fill_rounded(&cr, r.0, r.1, r.2, r.3, 9.0, bg);
-                let f = if is_ok { &bold } else { &font };
-                let (lw, _) = f.measure(&cr, label);
-                f.draw(&cr, label, r.0 + (r.2 - lw) / 2.0, r.1 + r.3 / 2.0, fg);
+            k.frame(&cr, W, H);
+            k.head(&cr, W, &icon, p.peach, &title, &text, "");
+            k.btn(&cr, cancel_r, "Cancel", BtnKind::Plain, hover == Some(false), !on_ok);
+            k.btn(&cr, ok_r, &ok, BtnKind::Careful, hover == Some(true), on_ok);
+            // the button names the act; the line says what Enter does now
+            let act = ok.to_lowercase();
+            if on_ok {
+                k.foot(&cr, W, H, "", p.peach, &[("⏎", &act), ("n", "cancel")]);
+            } else {
+                k.foot(&cr, W, H, "", p.peach, &[("y", &act), ("⏎", "cancel")]);
             }
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -76,7 +65,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(on_ok, hover)?;
     let mut go = false;
     loop {
-        let ev = xc.conn.wait_for_event()?;
+        let ev = k.clicks(&keymap, xc.conn.wait_for_event()?);
         let before = (on_ok, hover);
         match ev {
             Event::Expose(_) => draw(on_ok, hover)?,

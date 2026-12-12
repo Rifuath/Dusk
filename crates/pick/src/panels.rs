@@ -11,6 +11,7 @@ use chrono::{Datelike, Duration as CDuration, Local, NaiveDate, NaiveTime, Timel
 use dusk_core::sys::{self, output};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, Kit, EDGE, FOOT, INSET};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::f64::consts::{PI, TAU};
@@ -19,18 +20,22 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-const PAD: f64 = 16.0;
 const GAP: f64 = 10.0;
 const W: f64 = 384.0;
-const HEAD_H: f64 = 62.0;
+const HEAD_H: f64 = 88.0;
 const CAL_H: f64 = 292.0;
 const WX_H: f64 = 330.0;
-const FOOT_H: f64 = 30.0;
 const RAD: f64 = 12.0;
 const CELL_H: f64 = 32.0;
 
+const KEYS: &[ui::Keys] = &[
+    ("Days", &[("h/l", "day before, after"), ("j/k", "week after, before"), ("g/G", "first, last of month"), ("t", "today"), ("⏎", "copy the date")]),
+    ("Further", &[("[", "month before"), ("]", "month after"), ("K/J", "year before, after"), ("r", "new weather")]),
+    ("Anywhere", &[("?", "this list"), ("Esc", "close"), ("q", "close")]),
+];
+
 fn panel_h() -> f64 {
-    PAD + HEAD_H + GAP + CAL_H + GAP + WX_H + FOOT_H + 6.0
+    HEAD_H + CAL_H + GAP + WX_H + 4.0 + FOOT
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,9 +142,10 @@ enum Act {
 }
 
 struct St {
-    pal: Palette,
     cfg: Config,
     f: Fonts,
+    /// cards, behind the calendar and the weather
+    card: Rgb,
     weather: Option<Option<Weather>>,
     loading: bool,
     /// the day the keyboard is on (its month is the one shown)
@@ -154,7 +160,6 @@ struct St {
 struct Fonts {
     body: Font,
     small: Font,
-    tiny: Font,
     bold: Font,
     icon: Font,
     clock: Font,
@@ -165,10 +170,9 @@ struct Fonts {
 fn fonts(cfg: &Config) -> Fonts {
     let (fam, _) = cfg.font_parts();
     Fonts {
-        body: Font::new(&format!("{fam} 10")),
-        small: Font::new(&format!("{fam} 8.5")),
-        tiny: Font::new(&format!("{fam} 7.5")),
-        bold: Font::new(&format!("{fam} Bold 10")),
+        body: Font::new(&format!("{fam} 9")),
+        small: Font::new(&format!("{fam} 8.1")),
+        bold: Font::new(&format!("{fam} Bold 9")),
         icon: Font::new(&format!("{fam} 10.5")),
         clock: Font::new(&format!("{fam} Bold 26")),
         clock_small: Font::new(&format!("{fam} 12")),
@@ -201,10 +205,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
         });
     }
-    let mut st = St { pal: cfg.palette(), cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
+    let k = Kit::new(cfg);
+    let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
     fetch(&tx, cfg, false);
 
-    draw(&xc, win, gc, &mut st)?;
+    draw(&xc, win, gc, &mut st, &k)?;
     loop {
         // the clock ticks every second while the panel is open
         let timeout = Duration::from_millis(1000 - Local::now().timestamp_subsec_millis() as u64 + 5);
@@ -213,12 +218,23 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Err(RecvTimeoutError::Timeout) => None,
             Err(_) => break,
         };
+        let msg = match msg {
+            Some(Msg::X(e)) => match k.event(&xc, &keymap, e) {
+                Some(e) => Some(Msg::X(e)),
+                None => continue,
+            },
+            m => m,
+        };
         match msg {
             None => {}
             Some(Msg::X(Event::KeyPress(e))) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                let (c, ctrl) = keymap.lookup(e.detail, e.state);
                 st.note = None;
-                match k {
+                match c {
+                    Key::Char('?') => {
+                        k.open_help(&xc, win, "the clock", KEYS)?;
+                        continue;
+                    }
                     Key::Escape | Key::Char('q') => break,
                     Key::Char('[') | Key::Char('c') if ctrl => break,
                     Key::Left | Key::Char('h') => st.cal -= CDuration::days(1),
@@ -281,11 +297,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 if w.is_some() || !matches!(st.weather, Some(Some(_))) {
                     st.weather = Some(w);
                 } else {
-                    st.note = Some("Couldn't reach the weather service (offline?)".into());
+                    st.note = Some("No answer from the weather".into());
                 }
             }
         }
-        draw(&xc, win, gc, &mut st)?;
+        draw(&xc, win, gc, &mut st, &k)?;
     }
     Ok(())
 }
@@ -569,10 +585,6 @@ fn sky_icon(cr: &cairo::Context, p: &Palette, sky: Sky, night: bool, cx: f64, cy
 
 // ---------------------------------------------------------------- drawing
 
-fn card(cr: &cairo::Context, p: &Palette, r: R) {
-    fill_rounded(cr, r.x, r.y, r.w, r.h, RAD, p.mantle);
-}
-
 fn centered(cr: &cairo::Context, f: &Font, t: &str, cx: f64, cy: f64, c: Rgb) -> f64 {
     let (w, _) = f.measure(cr, t);
     f.draw(cr, t, cx - w / 2.0, cy, c);
@@ -585,14 +597,12 @@ fn right(cr: &cairo::Context, f: &Font, t: &str, rx: f64, cy: f64, c: Rgb) -> f6
     w
 }
 
-fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol::xproto::Gcontext, st: &mut St) -> Res<()> {
+fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol::xproto::Gcontext, st: &mut St, k: &Kit) -> Res<()> {
     let surf = x::new_surface(st.w, st.h);
     st.hits.clear();
     {
         let cr = cairo::Context::new(&surf)?;
-        let p = st.pal.clone();
-        x::panel_bg(&cr, st.w as f64, st.h as f64, p.base, p.surface1);
-        draw_panel(&cr, st, &p);
+        draw_panel(&cr, st, k);
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
@@ -631,9 +641,10 @@ fn relative(d: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
+fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
+    let p = &k.p;
     let w = st.w as f64;
-    let inner = w - PAD * 2.0;
+    k.frame(cr, w, st.h as f64);
     let now = Local::now();
     let today = now.date_naive();
     let twelve = twelve_hour(&st.cfg);
@@ -641,17 +652,17 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
     // ---- header: the time big, the date under it; the week on the right
     let hm_s = if twelve { now.format("%-I:%M").to_string() } else { now.format("%H:%M").to_string() };
     let tail = if twelve { now.format(":%S %p").to_string() } else { now.format(":%S").to_string() };
-    let ty = PAD + 18.0;
-    let tw = st.f.clock.draw(cr, &hm_s, PAD + 2.0, ty, p.text);
-    st.f.clock_small.draw(cr, &tail, PAD + 2.0 + tw + 4.0, ty + 4.0, p.overlay1);
+    let ty = 34.0;
+    let tw = st.f.clock.draw(cr, &hm_s, EDGE, ty, p.text);
+    st.f.clock_small.draw(cr, &tail, EDGE + tw + 4.0, ty + 4.0, p.overlay2);
     let left_of_year = {
         let end = NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap();
         (end - today).num_days()
     };
-    st.f.body.draw(cr, &now.format("%A, %-d %B %Y").to_string(), PAD + 2.0, PAD + 46.0, p.subtext0);
+    st.f.body.draw(cr, &now.format("%A, %-d %B %Y").to_string(), EDGE, 62.0, p.subtext0);
     let wk = format!("Week {}", now.iso_week().week());
     let (ww, _) = st.f.small.measure(cr, &wk);
-    let chip = R { x: w - PAD - ww - 18.0, y: PAD + 6.0, w: ww + 18.0, h: 22.0 };
+    let chip = R { x: w - EDGE - ww - 18.0, y: 22.0, w: ww + 18.0, h: 22.0 };
     fill_rounded(cr, chip.x, chip.y, chip.w, chip.h, 11.0, p.surface0);
     st.f.small.draw(cr, &wk, chip.x + 9.0, chip.y + chip.h / 2.0, p.subtext1);
     let days_left = match left_of_year {
@@ -659,12 +670,12 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
         1 => "1 day left this year".to_string(),
         n => format!("{n} days left this year"),
     };
-    right(cr, &st.f.tiny, &days_left, w - PAD, PAD + 46.0, p.overlay0);
-    let mut y = PAD + HEAD_H + GAP;
+    right(cr, &st.f.small, &days_left, w - EDGE, 62.0, p.overlay2);
+    let mut y = HEAD_H;
 
     // ---- calendar
-    let cal = R { x: PAD, y, w: inner, h: CAL_H };
-    card(cr, p, cal);
+    let cal = R { x: INSET, y, w: w - INSET * 2.0, h: CAL_H };
+    fill_rounded(cr, cal.x, cal.y, cal.w, cal.h, RAD, st.card);
     let sel = st.cal;
     let hy = y + 22.0;
     // month name (click: back to today) between two round arrow buttons
@@ -694,9 +705,9 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
     let gx = cal.x + 8.0 + wkw;
     let cw = (cal.w - 16.0 - wkw) / 7.0;
     let dy = y + 52.0;
-    centered(cr, &st.f.tiny, "wk", cal.x + 8.0 + wkw / 2.0, dy, p.overlay0);
+    centered(cr, &st.f.small, "wk", cal.x + 8.0 + wkw / 2.0, dy, p.overlay2);
     for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), dy, if i >= 5 { p.overlay0 } else { p.overlay1 });
+        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), dy, if i >= 5 { p.overlay2 } else { p.overlay2 });
     }
     let start = grid_start(sel);
     let cur_hover = st.hover;
@@ -704,7 +715,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
         let row_y = dy + 14.0 + CELL_H * r as f64;
         let first = start + CDuration::days(r * 7);
         let in_this_week = (0..7).any(|c| first + CDuration::days(c) == today);
-        centered(cr, &st.f.tiny, &first.iso_week().week().to_string(), cal.x + 8.0 + wkw / 2.0, row_y + CELL_H / 2.0, if in_this_week { p.accent.mix(p.overlay0, 0.4) } else { p.overlay0 });
+        centered(cr, &st.f.small, &first.iso_week().week().to_string(), cal.x + 8.0 + wkw / 2.0, row_y + CELL_H / 2.0, if in_this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
         for c in 0..7 {
             let d = first + CDuration::days(c);
             let cell = R { x: gx + cw * c as f64, y: row_y, w: cw, h: CELL_H };
@@ -712,7 +723,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
             let hovered = cur_hover == Some(st.hits.len());
             let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
             let rr = 13.5;
-            let mut fg = if !in_month { p.surface2 } else if c >= 5 { p.subtext0 } else { p.text };
+            let mut fg = if !in_month { p.overlay0 } else if c >= 5 { p.subtext0 } else { p.text };
             if d == today {
                 x::set(cr, p.accent);
                 cr.arc(cx, cy, rr, 0.0, TAU);
@@ -724,7 +735,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
                 let _ = cr.fill();
                 fg = p.text;
             } else if hovered {
-                x::set(cr, p.surface0.mix(p.mantle, 0.4));
+                x::set(cr, p.surface0.mix(st.card, 0.4));
                 cr.arc(cx, cy, rr, 0.0, TAU);
                 let _ = cr.fill();
             }
@@ -748,31 +759,31 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
     let what = sel.format("%A %-d %B").to_string();
     let ww = st.f.small.draw(cr, &what, cal.x + 14.0, line_y, p.subtext1);
     let rel = relative(sel, today);
-    st.f.small.draw(cr, &format!(" · {rel}"), cal.x + 14.0 + ww, line_y, if sel == today { p.accent } else { p.overlay1 });
-    right(cr, &st.f.tiny, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), cal.x + cal.w - 14.0, line_y, p.overlay0);
+    st.f.small.draw(cr, &format!(" · {rel}"), cal.x + 14.0 + ww, line_y, if sel == today { p.accent } else { p.overlay2 });
+    right(cr, &st.f.small, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), cal.x + cal.w - 14.0, line_y, p.overlay2);
     y += CAL_H + GAP;
 
     // ---- weather
-    let wr = R { x: PAD, y, w: inner, h: WX_H };
-    card(cr, p, wr);
+    let wr = R { x: INSET, y, w: w - INSET * 2.0, h: WX_H };
+    fill_rounded(cr, wr.x, wr.y, wr.w, wr.h, RAD, st.card);
     let wx = match &st.weather {
         Some(Some(wx)) => wx.clone(),
         other => {
             let (cx, cy) = (w / 2.0, wr.y + wr.h / 2.0);
-            sky_icon(cr, p, Sky::Partly, false, cx, cy - 34.0, 52.0, p.mantle);
-            let (a, b) = if other.is_none() || st.loading { ("Getting the weather…", "") } else { ("No weather right now", "Are you online? r tries again") };
+            sky_icon(cr, p, Sky::Partly, false, cx, cy - 34.0, 52.0, st.card);
+            let (a, b) = if other.is_none() || st.loading { ("Getting the weather…", "") } else { ("No weather right now", "Are you online? Press r to try again.") };
             centered(cr, &st.f.bold, a, cx, cy + 14.0, p.subtext1);
             if !b.is_empty() {
-                centered(cr, &st.f.small, b, cx, cy + 34.0, p.overlay1);
+                centered(cr, &st.f.small, b, cx, cy + 34.0, p.overlay2);
             }
-            draw_footer(cr, st, p);
+            draw_footer(cr, st, k);
             return;
         }
     };
     // where, and how old
     let top = y + 18.0;
     let place = if wx.place.is_empty() { "Weather".to_string() } else { wx.place.clone() };
-    st.f.small.draw(cr, &format!("\u{f034e} {place}"), wr.x + 14.0, top, p.overlay1);
+    st.f.small.draw(cr, &format!("\u{f034e} {place}"), wr.x + 14.0, top, p.overlay2);
     let age = if st.loading {
         "updating…".to_string()
     } else if wx.age == 0 {
@@ -790,7 +801,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
     if age_hot {
         fill_rounded(cr, ar.x, ar.y, ar.w, ar.h, 10.0, p.surface0);
     }
-    right(cr, &st.f.small, &age_t, wr.x + wr.w - 16.0, top, if wx.stale { p.peach } else if age_hot { p.text } else { p.overlay1 });
+    right(cr, &st.f.small, &age_t, wr.x + wr.w - 16.0, top, if wx.stale { p.peach } else if age_hot { p.text } else { p.overlay2 });
     st.hits.push((ar, Act::Refresh));
 
     // now: the picture in a soft circle, the temperature, what it's like
@@ -803,20 +814,20 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
         Sky::Snow | Sky::Sleet => p.sky,
         _ => p.overlay2,
     };
-    let circle = tint.mix(p.mantle, 0.86);
+    let circle = tint.mix(st.card, 0.86);
     x::set(cr, circle);
     cr.arc(icx, icy, icr, 0.0, TAU);
     let _ = cr.fill();
     sky_icon(cr, p, wx.sky, wx.night, icx, icy, 40.0, circle);
     let tx = wr.x + 92.0;
     let tw = st.f.temp.draw(cr, &format!("{}°", wx.temp), tx, y + 52.0, p.text);
-    st.f.small.draw(cr, &wx.deg[wx.deg.len() - 1..], tx + tw + 2.0, y + 46.0, p.overlay1);
+    st.f.small.draw(cr, &wx.deg[wx.deg.len() - 1..], tx + tw + 2.0, y + 46.0, p.overlay2);
     st.f.body.draw_clipped(cr, &wx.desc, tx, y + 76.0, wr.w - 104.0, p.subtext0);
     let mut extra = format!("Feels like {}°", wx.feels);
     if let Some(d) = wx.days.first() {
         extra.push_str(&format!(" · \u{f005d}{}° \u{f0045}{}°", d.hi, d.lo));
     }
-    st.f.small.draw_clipped(cr, &extra, tx, y + 95.0, wr.w - 104.0, p.overlay1);
+    st.f.small.draw_clipped(cr, &extra, tx, y + 95.0, wr.w - 104.0, p.overlay2);
 
     // the little facts, as chips: wind, humidity, rain, sun
     let rain_now = wx.hours.first().map(|h| h.rain).unwrap_or(0);
@@ -858,11 +869,11 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
         fill_rounded(cr, x0, hy0, hw, 82.0, RAD - 4.0, p.base);
         let cx = x0 + hw / 2.0;
         let label = if twelve { NaiveTime::parse_from_str(&h.label, "%H:%M").map(|t| t.format("%-I %p").to_string()).unwrap_or(h.label.clone()) } else { h.label.clone() };
-        centered(cr, &st.f.tiny, &label, cx, hy0 + 12.0, p.overlay1);
+        centered(cr, &st.f.small, &label, cx, hy0 + 12.0, p.overlay2);
         sky_icon(cr, p, h.sky, h.night, cx, hy0 + 35.0, 24.0, p.base);
         centered(cr, &st.f.bold, &format!("{}°", h.temp), cx, hy0 + 58.0, p.text);
-        let rc = if h.rain >= 50 { p.blue } else if h.rain >= 20 { p.sky.mix(p.overlay1, 0.4) } else { p.overlay0 };
-        centered(cr, &st.f.tiny, &format!("\u{f058c} {} %", h.rain), cx, hy0 + 73.0, rc);
+        let rc = if h.rain >= 50 { p.blue } else if h.rain >= 20 { p.sky.mix(p.overlay2, 0.4) } else { p.overlay2 };
+        centered(cr, &st.f.small, &format!("\u{f058c} {} %", h.rain), cx, hy0 + 73.0, rc);
     }
 
     // the days: name, picture, rain, and the range as a bar on a shared scale
@@ -877,12 +888,12 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
             _ => d.date.format("%A").to_string(),
         };
         st.f.body.draw(cr, &name, wr.x + 16.0, ry, if i == 0 { p.text } else { p.subtext1 });
-        sky_icon(cr, p, d.sky, false, wr.x + 112.0, ry, 22.0, p.mantle);
-        let rc = if d.rain >= 50 { p.blue } else { p.overlay0 };
-        st.f.tiny.draw(cr, &format!("\u{f058c}{} %", d.rain), wr.x + 132.0, ry, rc);
+        sky_icon(cr, p, d.sky, false, wr.x + 112.0, ry, 22.0, st.card);
+        let rc = if d.rain >= 50 { p.blue } else { p.overlay2 };
+        st.f.small.draw(cr, &format!("\u{f058c}{} %", d.rain), wr.x + 132.0, ry, rc);
         // the range
         let (bx0, bx1) = (wr.x + 220.0, wr.x + wr.w - 50.0);
-        right(cr, &st.f.small, &format!("{}°", d.lo), bx0 - 6.0, ry, p.overlay1);
+        right(cr, &st.f.small, &format!("{}°", d.lo), bx0 - 6.0, ry, p.overlay2);
         st.f.small.draw(cr, &format!("{}°", d.hi), bx1 + 6.0, ry, p.text);
         fill_rounded(cr, bx0, ry - 2.5, bx1 - bx0, 5.0, 2.5, p.surface0);
         let k = |t: i32| bx0 + (bx1 - bx0) * (t - lo) as f64 / (hi - lo) as f64;
@@ -901,26 +912,22 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, p: &Palette) {
             x::set(cr, p.text);
             cr.arc(nx, ry, 3.5, 0.0, TAU);
             let _ = cr.fill();
-            x::set(cr, p.mantle);
+            x::set(cr, st.card);
             cr.set_line_width(1.5);
             cr.arc(nx, ry, 3.5, 0.0, TAU);
             let _ = cr.stroke();
         }
     }
-    draw_footer(cr, st, p);
+    draw_footer(cr, st, k);
 }
 
-fn draw_footer(cr: &cairo::Context, st: &St, p: &Palette) {
-    let w = st.w as f64;
-    let fy = st.h as f64 - FOOT_H / 2.0 - 4.0;
+fn draw_footer(cr: &cairo::Context, st: &St, k: &Kit) {
+    let (w, h) = (st.w as f64, st.h as f64);
+    let today = Local::now().date_naive();
     match &st.note {
-        Some(n) => {
-            let c = if n.starts_with("Copied") { p.green } else { p.peach };
-            centered(cr, &st.f.small, n, w / 2.0, fy, c);
-        }
-        None => {
-            centered(cr, &st.f.small, "hjkl day · [ ] month · t today · ⏎ copy · q", w / 2.0, fy, p.overlay0);
-        }
+        Some(n) => k.foot(cr, w, h, n, if n.starts_with("Copied") { k.p.green } else { k.p.peach }, &[("?", "keys")]),
+        None if st.cal == today => k.foot(cr, w, h, "Today", k.p.accent, &[("]", "next month"), ("⏎", "copy"), ("?", "keys")]),
+        None => k.foot(cr, w, h, &st.cal.format("%A %-d").to_string(), k.p.accent, &[("t", "today"), ("⏎", "copy"), ("?", "keys")]),
     }
 }
 
@@ -937,13 +944,12 @@ mod tests {
         let cache = dusk_core::config::home().join(".cache/dusk/weather.json");
         let wx = std::fs::read_to_string(cache).ok().and_then(|b| parse_weather(&b, &cfg.panels.units)).map(|w| Weather { age: 12, ..w });
         let (w, h) = (W as u16, panel_h() as u16);
-        let mut st = St { pal: cfg.palette(), cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, cal: Local::now().date_naive() + CDuration::days(3), hover: None, hits: vec![], note: None, w, h };
+        let k = Kit::new(&cfg);
+        let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, cal: Local::now().date_naive() + CDuration::days(3), hover: None, hits: vec![], note: None, w, h };
         let surf = x::new_surface(w, h);
         {
             let cr = cairo::Context::new(&surf).unwrap();
-            let p = st.pal.clone();
-            x::panel_bg(&cr, w as f64, h as f64, p.base, p.surface1);
-            draw_panel(&cr, &mut st, &p);
+            draw_panel(&cr, &mut st, &k);
         }
         surf.write_to_png(&mut std::fs::File::create(&out).unwrap()).unwrap();
         if std::env::var("DUSK_CLOCK_SKIES").is_ok() {

@@ -12,7 +12,8 @@ use dusk_core::storage::human;
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, Kit, RowState, FOOT, INSET, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -20,18 +21,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const W: f64 = 600.0;
-const H: f64 = 560.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const CARDS_Y: f64 = 76.0;
+const H: f64 = 600.0;
 const GAP: f64 = 8.0;
-const FOOT: f64 = 30.0;
-const CARD_W: f64 = (W - PAD * 2.0 - GAP) / 2.0;
-const CARD_H: f64 = (H - CARDS_Y - PAD - FOOT - GAP) / 2.0;
-const GRAPH_Y: f64 = 50.0;
-const GRAPH_H: f64 = 62.0;
-const APPS_Y: f64 = 122.0;
-const APP_H: f64 = 26.0;
+const CARD_W: f64 = (W - INSET * 2.0 - GAP) / 2.0;
+const CARD_H: f64 = (H - TOP - 12.0 - FOOT - GAP) / 2.0;
+const GRAPH_Y: f64 = 70.0;
+const GRAPH_H: f64 = 60.0;
+const APPS_Y: f64 = 140.0;
+const APP_H: f64 = 28.0;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/l", "left, right box"), ("j/k", "down, up"), ("Tab", "next box"), ("g/G", "first, last")]),
+    ("System", &[("x", "quit the app (twice)"), ("b", "open btop")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+
 /// Seconds of history in the graphs.
 const KEEP: usize = 60;
 
@@ -70,7 +74,6 @@ struct St {
     /// The selected app's name: the highlight follows it as the lists reorder.
     sel_name: Option<String>,
     hover: Option<(usize, usize)>,
-    hot_btop: bool,
     /// The app asked about with x: its card and name.
     armed: Option<(usize, String)>,
     note: Option<(String, bool, Instant)>,
@@ -86,7 +89,7 @@ fn apps(s: &Sample, card: usize) -> &[App] {
 }
 
 fn card_rect(i: usize) -> (f64, f64) {
-    (PAD + (i % 2) as f64 * (CARD_W + GAP), CARDS_Y + (i / 2) as f64 * (CARD_H + GAP))
+    (INSET + (i % 2) as f64 * (CARD_W + GAP), TOP + (i / 2) as f64 * (CARD_H + GAP))
 }
 
 fn row_at(x: f64, y: f64) -> Option<(usize, usize)> {
@@ -95,10 +98,6 @@ fn row_at(x: f64, y: f64) -> Option<(usize, usize)> {
         let ry = y - cy - APPS_Y;
         (x >= cx && x < cx + CARD_W && ry >= 0.0 && ry < APP_H * 3.0).then(|| (i, (ry / APP_H) as usize))
     })
-}
-
-fn btop_rect() -> (f64, f64, f64, f64) {
-    (W - PAD - 150.0, PAD + HEAD / 2.0 - 10.0, 64.0, 20.0)
 }
 
 fn open_btop(cfg: &Config) {
@@ -122,8 +121,7 @@ fn load() -> String {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let ui = Ui { font: Font::new(&cfg.font), bold: Font::new(&cfg.font).bold(), small: Font::new(&cfg.font).sized(0.88), big: Font::new(&cfg.font).bold().sized(1.35), icon: Font::new(&cfg.font).sized(1.4), cap: Font::new(&cfg.font).bold().sized(0.88) };
+    let k = Kit::new(cfg);
     let rect = place(&xc, args, W as u16, H as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk monitor")?;
@@ -153,12 +151,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
         });
     }
-    let mut st = St { s: None, h: Hist::default(), sel: (0, 0), sel_name: None, hover: None, hot_btop: false, armed: None, note: None };
+    let mut st = St { s: None, h: Hist::default(), sel: (0, 0), sel_name: None, hover: None, armed: None, note: None };
     let draw = |st: &St| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &ui, &p, st)?;
+            paint(&cr, &k, st)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -171,6 +169,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let msg = match msg {
+            Msg::X(e) => match k.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
         };
         match msg {
             Msg::Sample(s) => {
@@ -190,7 +195,10 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 let armed = st.armed.take();
                 let (c, r) = st.sel;
                 match keymap.lookup(e.detail, e.state) {
+                    // Esc keeps the app that was about to quit
+                    (Key::Escape, _) if armed.is_some() => {}
                     (Key::Escape | Key::Char('q'), _) | (Key::Char('c' | '['), true) => break,
+                    (Key::Char('?'), _) => k.open_help(&xc, win, "System", KEYS)?,
                     (Key::Char('b') | Key::Enter, _) => {
                         btop = true;
                         break;
@@ -212,11 +220,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     break; // click outside closes
                 }
                 let armed = st.armed.take();
-                let b = btop_rect();
-                if e.detail == 1 && x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3 {
-                    btop = true;
-                    break;
-                }
                 if let Some(at) = row_at(x, y) {
                     st.sel = at;
                     // right-click: end it (asks first, like x)
@@ -227,13 +230,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                let b = btop_rect();
-                let (h, hb) = (row_at(x, y), x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3);
-                if (h, hb) == (st.hover, st.hot_btop) {
+                let h = row_at(x, y);
+                if h == st.hover {
                     continue;
                 }
                 st.hover = h;
-                st.hot_btop = hb;
             }
             _ => continue,
         }
@@ -250,9 +251,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 
 /// Note which app is under the highlight.
 fn remember(st: &mut St) {
-    let (c, r) = st.sel;
-    if let Some(a) = st.s.as_ref().and_then(|s| apps(s, c).get(r)) {
-        st.sel_name = Some(a.name.clone());
+    let (c, _) = st.sel;
+    let list = st.s.as_ref().map(|s| apps(s, c)).unwrap_or(&[]);
+    // a box with fewer apps: its last one
+    let r = st.sel.1.min(list.len().saturating_sub(1));
+    st.sel_name = list.get(r).map(|a| a.name.clone());
+    if !list.is_empty() {
+        st.sel.1 = r;
     }
 }
 
@@ -281,15 +286,6 @@ fn press_end(st: &mut St, armed: Option<(usize, String)>) {
     st.note = Some(if n > 0 { (format!("Asked {} to quit", app.name), false, Instant::now()) } else { (format!("Couldn't end {}: it isn't yours", app.name), true, Instant::now()) });
 }
 
-struct Ui {
-    font: Font,
-    bold: Font,
-    small: Font,
-    big: Font,
-    icon: Font,
-    cap: Font,
-}
-
 /// A graph of `vals` (newest on the right) scaled to `max`, filled in a tint of `c`.
 fn graph(cr: &cairo::Context, p: &Palette, (x0, y0, w, h): (f64, f64, f64, f64), vals: &VecDeque<f64>, max: f64, c: Rgb, fill: bool) {
     if vals.is_empty() {
@@ -312,7 +308,7 @@ fn graph(cr: &cairo::Context, p: &Palette, (x0, y0, w, h): (f64, f64, f64, f64),
         cr.line_to(x0 + w, y0 + h);
         cr.line_to(start, y0 + h);
         cr.close_path();
-        x::set(cr, c.mix(p.mantle, 0.78));
+        x::set(cr, c.mix(p.base, 0.78));
         let _ = cr.fill();
         if let Some(pa) = path {
             cr.append_path(&pa);
@@ -324,61 +320,40 @@ fn graph(cr: &cairo::Context, p: &Palette, (x0, y0, w, h): (f64, f64, f64, f64),
     let _ = cr.stroke();
 }
 
-fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
+fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
+    k.head(cr, W, G_CHIP, p.accent, "System", &format!("{} · every second", uptime()), "");
 
-    // ---- header
-    let (ax, ay) = (PAD + 20.0, PAD + HEAD / 2.0);
-    x::set(cr, p.accent);
-    cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.icon.draw_centered(cr, G_CHIP, ax, ay, p.crust);
-    ui.bold.draw(cr, "System", ax + 32.0, ay - 9.0, p.text);
-    ui.small.draw_clipped(cr, &format!("{} · updated every second", uptime()), ax + 32.0, ay + 10.0, 260.0, p.overlay1);
-    let b = btop_rect();
-    fill_rounded(cr, b.0, b.1, b.2, b.3, 5.0, if st.hot_btop { p.surface1 } else { p.surface0 });
-    let (bw, _) = ui.small.measure(cr, "b  btop");
-    ui.small.draw(cr, "b  btop", b.0 + (b.2 - bw) / 2.0, ay, p.subtext1);
-    let (kw, _) = ui.small.measure(cr, "Esc");
-    let (cw, _) = ui.small.measure(cr, "close");
-    let kx = W - PAD - cw - 6.0 - kw - 10.0;
-    fill_rounded(cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-    ui.small.draw(cr, "Esc", kx + 5.0, ay, p.subtext1);
-    ui.small.draw(cr, "close", kx + kw + 16.0, ay, p.overlay1);
-
-    // ---- the four cards
+    // ---- four boxes, outlined; the one you're in has its own colour as its edge
     let s = st.s.as_ref();
     let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     for i in 0..4 {
         let (x0, y0) = card_rect(i);
-        fill_rounded(cr, x0, y0, CARD_W, CARD_H, 12.0, p.mantle);
-        let (title, glyph, c) = [("CPU", G_CPU, p.blue), ("MEMORY", G_MEM, p.green), ("GPU", G_GPU, p.mauve), ("NETWORK", G_NET, p.peach)][i];
-        ui.font.draw_centered(cr, glyph, x0 + 22.0, y0 + 20.0, c);
-        ui.cap.draw(cr, title, x0 + 36.0, y0 + 20.0, p.overlay1);
+        let (title, glyph, c) = [("CPU", G_CPU, p.blue), ("Memory", G_MEM, p.green), ("Graphics", G_GPU, p.mauve), ("Network", G_NET, p.peach)][i];
+        k.edge(cr, x0, y0, CARD_W, CARD_H, 8.0, if st.sel.0 == i { c } else { p.surface1 }, 1.0);
+        let (l, r) = (x0 + 12.0, x0 + CARD_W - 12.0);
+        k.i.draw_centered(cr, glyph, l + 8.0, y0 + 20.0, c);
+        k.f.draw(cr, title, l + 24.0, y0 + 20.0, p.subtext0);
         let (value, sub) = match (i, s) {
             (_, None) => ("…".to_string(), "Measuring…".to_string()),
             (0, Some(s)) => (format!("{:.0} %", s.cpu), format!("{ncpu} cores · load {}", load())),
-            (1, Some(s)) => (format!("{:.0} %", s.mem_used as f64 / s.mem_total.max(1) as f64 * 100.0), format!("{} of {} in use", human(s.mem_used), human(s.mem_total))),
+            (1, Some(s)) => (format!("{:.0} %", s.mem_used as f64 / s.mem_total.max(1) as f64 * 100.0), format!("{} of {}", human(s.mem_used), human(s.mem_total))),
             (2, Some(s)) => (
                 s.gpu.map(|g| format!("{g:.0} %")).unwrap_or_else(|| "—".into()),
                 match s.nvidia {
-                    None => "Built-in graphics".to_string(),
+                    None => "Built-in".to_string(),
                     Some(None) => "Built-in · NVIDIA asleep".to_string(),
                     Some(Some(n)) => format!("Built-in · NVIDIA {n:.0} %"),
                 },
             ),
-            (_, Some(s)) => (rate(s.rx), format!("↓ {} · ↑ {}", rate(s.rx), rate(s.tx))),
+            (_, Some(s)) => (rate(s.rx), format!("{} up", rate(s.tx))),
         };
-        let (vw, _) = ui.big.measure(cr, &value);
-        ui.big.draw(cr, &value, x0 + CARD_W - 14.0 - vw, y0 + 20.0, p.text);
-        ui.small.draw_clipped(cr, &sub, x0 + 14.0, y0 + 38.0, CARD_W - 28.0, p.overlay1);
-        // the graph: a faint grid line at half, then the last minute
-        let g = (x0 + 12.0, y0 + GRAPH_Y, CARD_W - 24.0, GRAPH_H);
-        fill_rounded(cr, g.0, g.1 + g.3 / 2.0, g.2, 1.0, 0.0, p.surface0);
+        k.n.draw(cr, &value, l, y0 + 48.0, p.text);
+        k.right(cr, &sub, r, y0 + 50.0, k.quiet);
+        // the last minute
+        let g = (l, y0 + GRAPH_Y, CARD_W - 24.0, GRAPH_H);
+        fill_rounded(cr, g.0, g.1 + g.3, g.2, 1.0, 0.0, p.surface0);
         match i {
             0 => graph(cr, p, g, &st.h.cpu, 100.0, c, true),
             1 => graph(cr, p, g, &st.h.mem, 100.0, c, true),
@@ -393,61 +368,38 @@ fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
         let list = s.map(|s| apps(s, i)).unwrap_or(&[]);
         if list.is_empty() && s.is_some() {
             let t = match i {
-                2 => "Nothing drawing",
-                3 => "Quiet (apps' TCP traffic shows here)",
+                2 => "Nothing is drawing",
+                3 => "Quiet",
                 _ => "Nothing busy",
             };
-            ui.small.draw(cr, t, x0 + 14.0, y0 + APPS_Y + APP_H / 2.0, p.overlay0);
+            k.s.draw(cr, t, l, y0 + APPS_Y + APP_H / 2.0, k.quiet);
         }
-        for r in 0..3 {
-            let ry = y0 + APPS_Y + r as f64 * APP_H;
+        for row in 0..3 {
+            let ry = y0 + APPS_Y + row as f64 * APP_H;
             let cy = ry + APP_H / 2.0;
-            let sel = st.sel == (i, r);
-            let hot = st.hover == Some((i, r));
-            let Some(a) = list.get(r) else {
-                if sel {
-                    fill_rounded(cr, x0 + 6.0, ry + 1.0, CARD_W - 12.0, APP_H - 2.0, 8.0, p.surface0.mix(p.mantle, 0.5));
-                }
-                continue;
-            };
+            let Some(a) = list.get(row) else { continue };
+            let rs = RowState::of(st.sel == (i, row), st.hover == Some((i, row)));
+            k.row(cr, x0 + 4.0, ry, CARD_W - 8.0, APP_H, rs);
             let armed = st.armed.as_ref() == Some(&(i, a.name.clone()));
-            if armed {
-                fill_rounded(cr, x0 + 6.0, ry + 1.0, CARD_W - 12.0, APP_H - 2.0, 8.0, p.red.mix(p.mantle, 0.75));
-            } else if sel || hot {
-                fill_rounded(cr, x0 + 6.0, ry + 1.0, CARD_W - 12.0, APP_H - 2.0, 8.0, if sel { p.surface0 } else { p.surface0.mix(p.mantle, 0.5) });
-            }
             let v = match i {
+                _ if armed => "quit?".to_string(),
                 0 | 2 => format!("{:.1} %", a.value),
                 1 => human(a.value as u64),
                 _ => rate(a.value),
             };
-            let (vw, _) = ui.small.measure(cr, &v);
-            ui.small.draw(cr, &v, x0 + CARD_W - 14.0 - vw, cy, if sel { p.text } else { p.subtext0 });
-            // a dot sized by its share
-            x::set(cr, c.mix(p.mantle, 0.25));
-            cr.arc(x0 + 18.0, cy, 3.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            (if sel { &ui.bold } else { &ui.font }).draw_clipped(cr, &a.name, x0 + 30.0, cy, CARD_W - 60.0 - vw, if sel { p.text } else { p.subtext1 });
-        }
-        // the selected card: its outline
-        if st.sel.0 == i {
-            x::set(cr, c.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(cr, x0 + 0.75, y0 + 0.75, CARD_W - 1.5, CARD_H - 1.5, 12.0);
-            cr.stroke()?;
+            let vw = k.right(cr, &v, r, cy, if armed { p.red } else { k.quiet_lit });
+            k.one(cr, l + if rs.lit() { 4.0 } else { 0.0 }, cy, CARD_W - 40.0 - vw, &a.name, rs);
         }
     }
 
-    // ---- footer
-    let (line, c) = if let Some((t, err, _)) = &st.note {
-        (t.clone(), if *err { p.peach } else { p.green })
+    // ---- the key line
+    if let Some((t, err, _)) = &st.note {
+        k.foot(cr, W, H, t, if *err { p.peach } else { p.green }, &[("?", "all keys")]);
     } else if let Some((_, name)) = &st.armed {
-        (format!("Press x again to ask {name} to quit"), p.red)
+        k.foot(cr, W, H, &format!("Press again to quit {name}"), p.red, &[("x", "quit it"), ("Esc", "keep")]);
     } else {
-        ("h j k l move · x end the app · b btop · q close".to_string(), p.overlay0)
-    };
-    let (lw, _) = ui.small.measure(cr, &line);
-    ui.small.draw(cr, &line, (W - lw) / 2.0, H - PAD - FOOT / 2.0 + 4.0, c);
+        k.foot(cr, W, H, st.sel_name.as_deref().unwrap_or(""), p.accent, &[("x", "quit it"), ("b", "btop"), ("?", "all keys")]);
+    }
     Ok(())
 }
 
@@ -457,7 +409,7 @@ mod tests {
 
     #[test]
     fn cards_fit_and_rows_are_found() {
-        assert!(APPS_Y + APP_H * 3.0 + 8.0 <= CARD_H, "three app rows fit in a card ({CARD_H})");
+        assert!(APPS_Y + APP_H * 3.0 + 4.0 <= CARD_H, "three app rows fit in a card ({CARD_H})");
         let (x, y) = card_rect(3);
         assert_eq!(row_at(x + 40.0, y + APPS_Y + APP_H * 1.5), Some((3, 1)));
         assert_eq!(row_at(x + 40.0, y + 10.0), None);

@@ -15,7 +15,8 @@ use crate::files::{self, Filter, Mode, Opts};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::ui::{BtnKind, Kit, BTN, EDGE, FOOT, TOP};
+use dusk_core::x::{self, Key, Keymap, Rect, Res, Xc};
 use dusk_core::Config;
 use std::path::PathBuf;
 
@@ -150,20 +151,16 @@ enum Answer {
     Extra(String),
 }
 
-const W: f64 = 420.0;
-const PAD: f64 = 20.0;
-const BTN_H: f64 = 32.0;
+const W: f64 = 440.0;
+const PAD: f64 = EDGE;
 
 /// A message box: an icon in a soft circle of what it is (info sky, warning peach, error
 /// red, question accent), the title, the text, and the buttons (Cancel … Extra … OK).
 fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.88);
-    let icon_f = font.sized(1.6);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let (glyph, colour, title) = match z.kind.as_str() {
-        "question" => ("\u{f02d7}", p.accent, "A question"),
+        "question" => ("\u{f02d7}", p.peach, "A question"),
         "warning" => ("\u{f0026}", p.peach, "Warning"),
         "error" => ("\u{f0159}", p.red, "Something went wrong"),
         _ => ("\u{f02fc}", p.sky, "Information"),
@@ -184,14 +181,14 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
     // size to the text
     let probe = x::new_surface(10, 10);
     let pcr = cairo::Context::new(&probe)?;
-    let text_h = if text.is_empty() { 0.0 } else { font.draw_wrapped(&pcr, &text, (0.0, 0.0), (W - PAD * 2.0, 400.0), p.text) };
-    let widths: Vec<f64> = buttons.iter().map(|(l, _)| bold.measure(&pcr, l).0.max(60.0) + 32.0).collect();
+    let text_h = if text.is_empty() { 0.0 } else { k.f.draw_wrapped(&pcr, &text, (0.0, 0.0), (W - PAD * 2.0, 400.0), p.text) };
+    let widths: Vec<f64> = buttons.iter().map(|(l, _)| (k.b.measure(&pcr, l).0 + 32.0).max(104.0)).collect();
     drop(pcr);
-    let body_y = PAD + 52.0;
-    let h = body_y + text_h + 18.0 + BTN_H + PAD + 20.0;
+    let body_y = TOP;
+    let h = body_y + text_h + if text.is_empty() { 0.0 } else { 20.0 } + BTN + 20.0 + FOOT;
     let btn = |i: usize| -> (f64, f64, f64, f64) {
         let right: f64 = widths[i + 1..].iter().map(|w| w + 8.0).sum();
-        (W - PAD - right - widths[i], h - PAD - 20.0 - BTN_H, widths[i], BTN_H)
+        (W - PAD - right - widths[i], h - FOOT - 20.0 - BTN, widths[i], BTN)
     };
     let inside = |r: (f64, f64, f64, f64), x: f64, y: f64| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
     let mon = xc.primary_monitor();
@@ -205,35 +202,22 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
         let surf = x::new_surface(W as u16, h as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, h, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-            let (ix, iy) = (PAD + 20.0, PAD + 20.0);
-            x::set(&cr, colour.mix(p.base, 0.8));
-            cr.arc(ix, iy, 20.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            icon_f.draw_centered(&cr, glyph, ix, iy, colour);
-            bold.draw_clipped(&cr, &title, ix + 32.0, iy, W - ix - 32.0 - PAD, p.text);
+            k.frame_in(&cr, W, h, if matches!(z.kind.as_str(), "question" | "warning") { p.peach } else { p.lavender });
+            k.head(&cr, W, glyph, colour, &title, if question { "Waiting for you" } else { "From an app" }, "");
             if !text.is_empty() {
-                font.draw_wrapped(&cr, &text, (PAD, body_y), (W - PAD * 2.0, 400.0), p.subtext1);
+                k.f.draw_wrapped(&cr, &text, (PAD, body_y), (W - PAD * 2.0, 400.0), p.text);
             }
             for (i, (label, _)) in buttons.iter().enumerate() {
-                let r = btn(i);
-                let primary = i == n - 1;
-                let lit = i == sel || hover == Some(i);
-                let (bg, fg) = match (primary, lit) {
-                    (true, true) => (if hover == Some(i) { colour.mix(p.text, 0.15) } else { colour }, p.crust),
-                    (true, false) => (p.surface0, p.text),
-                    (false, true) => (p.surface1, p.text),
-                    (false, false) => (p.surface0, p.subtext1),
-                };
-                fill_rounded(&cr, r.0, r.1, r.2, r.3, 9.0, bg);
-                (if primary || lit { &bold } else { &font }).draw_centered(&cr, label, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, fg);
+                k.btn(&cr, btn(i), label, if i == n - 1 { BtnKind::Main } else { BtnKind::Plain }, hover == Some(i), i == sel);
             }
-            let keys = if question { "y yes · n no · h l move · ⏎ choose · Esc no" } else { "⏎ ok · h l move · Esc close" };
-            small.draw_centered(&cr, keys, W / 2.0, h - PAD - 4.0, p.overlay0);
+            let on = &buttons[sel].0;
+            if question {
+                k.foot(&cr, W, h, on, p.accent, &[("⏎", "choose"), ("y/n", "answer"), ("Esc", "no")]);
+            } else if n > 1 {
+                k.foot(&cr, W, h, on, p.accent, &[("⏎", "choose"), ("h/l", "move"), ("Esc", "close")]);
+            } else {
+                k.foot(&cr, W, h, "", p.accent, &[("⏎", "close")]);
+            }
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -241,12 +225,12 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
     };
     draw(sel, hover)?;
     let answer = loop {
-        let ev = xc.conn.wait_for_event()?;
+        let ev = k.clicks(&keymap, xc.conn.wait_for_event()?);
         match ev {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                match k {
+                let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                match key {
                     Key::Escape | Key::Char('q') => break Answer::Cancel,
                     Key::Char('c' | '[') if ctrl => break Answer::Cancel,
                     Key::Char('y') if question => break Answer::Ok,

@@ -3,6 +3,7 @@
 //! Downloads go to ~/.local/share/icons (no password needed). Sources are the themes'
 //! own GitHub repositories (shallow `git clone`) or release archives.
 
+use dusk_core::ui::BtnKind;
 use super::job::Job;
 use super::ui::{self, Ui, R};
 use super::{right, row, section, title, App, Msg};
@@ -207,7 +208,7 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let top = area.y - app.icons.scroll;
     let mut y = title(ui, R { y: top, ..area }, "Apps & icons", "Colours, icon themes and cursors for apps like Thunar and Firefox");
 
-    let cy = row(ui, area, &mut y, "Theme GTK apps with dusk colours", "Thunar, file pickers… follow your theme and accent (reopen them to see it)");
+    let cy = row(ui, area, &mut y, "Dusk colours in other apps", "Thunar, file pickers and more follow your theme. Reopen them to see it");
     ui.toggle("gtkcolors", right(area), cy, &mut app.cfg.gtk.dusk_colors);
     y += 12.0;
 
@@ -215,13 +216,14 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let cur_cursor = if app.cfg.gtk.cursor_theme.is_empty() { icons::current_cursor() } else { app.cfg.gtk.cursor_theme.clone() };
 
     // ---- installed icon themes as cards
-    section(ui, area, &mut y, "Installed icon themes — click to use");
+    section(ui, area, &mut y, "Icon themes");
+    let wide = R::new(area.x - 12.0, area.y, area.w + 24.0, area.h);
     let themes: Vec<ThemeInfo> = app.icons.installed.iter().filter(|t| t.has_icons).cloned().collect();
-    let cols = ((area.w + 10.0) / 190.0).floor().max(1.0) as usize;
-    let cw = (area.w - 10.0 * (cols as f64 - 1.0)) / cols as f64;
+    let cols = ((wide.w + 10.0) / 190.0).floor().max(1.0) as usize;
+    let cw = (wide.w - 10.0 * (cols as f64 - 1.0)) / cols as f64;
     let ch = 70.0;
     for (i, t) in themes.iter().enumerate() {
-        let r = R::new(area.x + (i % cols) as f64 * (cw + 10.0), y + (i / cols) as f64 * (ch + 10.0), cw, ch);
+        let r = R::new(wide.x + (i % cols) as f64 * (cw + 10.0), y + (i / cols) as f64 * (ch + 10.0), cw, ch);
         let sel = t.id == cur_icons;
         // Delete controls take the click before the card does (only for themes the user
         // installed, and never the one in use).
@@ -233,7 +235,8 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             let (yh, yes) = ui.hit(ui::id(&format!("del-yes/{}", t.id)), yes_r);
             let (nh, no) = ui.hit(ui::id(&format!("del-no/{}", t.id)), no_r);
             let _ = ui.hit(ui::id(&format!("theme/{}", t.id)), r); // swallow clicks on the card
-            ui.rect(r, 10.0, ui.p.surface1);
+            ui.rect(r, 8.0, ui.f.k.card);
+            ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 8.0, ui.p.red, 1.5);
             ui.f.bold.draw_clipped(ui.cr, &format!("Delete {}?", t.name), r.x + 12.0, r.y + 18.0, r.w - 24.0, ui.p.red);
             ui.rect(yes_r, 6.0, if yh { ui.p.red } else { ui.p.surface2 });
             ui.text(&ui.f.bold, "Delete", yes_r.x + 12.0, yes_r.y + 13.0, if yh { ui.p.crust } else { ui.p.text });
@@ -254,11 +257,14 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         }
         let (xh, x_clicked) = if deletable { ui.hit(ui::id(&format!("del/{}", t.id)), x_r) } else { (false, false) };
         let (hov, clicked) = ui.press(&format!("theme/{}", t.id), r);
-        ui.rect(r, 10.0, if hov || xh { ui.p.surface1 } else { ui.p.surface0 });
+        ui.rect(r, 8.0, if hov || xh { ui.p.surface0 } else { ui.f.k.card });
         if sel {
-            ui.stroke(r, 10.0, ui.p.accent, 2.0);
+            ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 8.0, ui.p.accent, 2.0);
         }
-        ui.f.bold.draw_clipped(ui.cr, &t.name, r.x + 12.0, r.y + 16.0, r.w - 40.0, if sel { ui.p.accent } else { ui.p.text });
+        ui.f.bold.draw_clipped(ui.cr, &t.name, r.x + 12.0, r.y + 16.0, r.w - 40.0, ui.p.text);
+        if sel {
+            ui.f.body.draw_centered(ui.cr, dusk_core::ui::G_CHECK, r.x + r.w - 18.0, r.y + 16.0, ui.p.accent);
+        }
         let prev = app.icons.preview(&t.id).clone();
         for (k, s) in prev.iter().enumerate() {
             let ix = r.x + 12.0 + k as f64 * 30.0;
@@ -299,39 +305,41 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         let r = R::new(cx, y, w, 28.0);
         let (hov, clicked) = ui.press(&format!("cursor/{c}"), r);
         let sel = *c == cur_cursor;
-        ui.rect(r, 8.0, if sel { ui.p.accent } else if hov { ui.p.surface1 } else { ui.p.surface0 });
-        ui.text(&ui.f.body, c, r.x + 13.0, r.y + 14.0, if sel { ui.p.base } else { ui.p.text });
+        ui.rect(r, 14.0, if sel { ui.p.accent.mix(ui.p.base, 0.8) } else if hov { ui.p.surface0 } else { ui.f.k.card });
+        if sel {
+            ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 14.0, ui.p.accent, 1.5);
+        }
+        ui.text(&ui.f.body, c, r.x + 13.0, r.y + 14.0, if sel { ui.p.text } else { ui.p.subtext0 });
         if clicked {
             app.cfg.gtk.cursor_theme = c.clone();
             super::apply(app);
         }
         cx += w + 8.0;
     }
-    y += 44.0;
-    let cy = y + 14.0;
-    ui.text(&ui.f.body, "Cursor size", area.x, cy, ui.p.text);
+    y += 38.0;
+    let cy = row(ui, area, &mut y, "Cursor size", "");
     let mut size = app.cfg.gtk.cursor_size as f64;
     if ui.stepper("cursize", right(area), cy, &mut size, 16.0, 64.0, 8.0, &|v| format!("{v} px")) {
         app.cfg.gtk.cursor_size = size as u32;
     }
-    y += 40.0;
+    y += 12.0;
 
     // ---- catalog
-    section(ui, area, &mut y, "Get more (downloads into ~/.local/share/icons)");
+    section(ui, area, &mut y, "Get more");
     for e in CATALOG {
         let installed = e.provides.iter().any(|p| app.icons.installed.iter().any(|t| t.id == *p));
-        let r = R::new(area.x, y, area.w, 44.0);
-        ui.rect(r, 8.0, ui.p.mantle);
+        let r = R::new(area.x - 12.0, y, area.w + 24.0, 44.0);
+        ui.flush_row();
+        let lit = ui.row_card(r);
         ui.index_row(e.name, e.desc, r);
         let glyph = if e.kind == Kind::Cursor { "\u{f01bf}" } else { "\u{f02e9}" };
         ui.text(&ui.f.icon, glyph, r.x + 12.0, r.y + 22.0, if e.kind == Kind::Cursor { ui.p.peach } else { ui.p.sky });
-        ui.text(&ui.f.bold, e.name, r.x + 40.0, r.y + 15.0, ui.p.text);
-        ui.f.small.draw_clipped(ui.cr, e.desc, r.x + 40.0, r.y + 31.0, r.w - 200.0, ui.p.overlay1);
-        let br = R::new(right(area) - 110.0, r.y + 8.0, 100.0, 28.0);
+        ui.row_text(e.name, e.desc, r.x + 40.0, r.y + 22.0, right(area), (r.y, r.y + r.h), lit);
+        let br = R::new(right(area) - 100.0, r.y + 6.0, 100.0, 32.0);
         if app.icons.job == Some(e.id) {
             let paused = app.icons.ctl.paused();
-            let cancel_r = R::new(right(area) - 10.0 - 80.0, r.y + 8.0, 80.0, 28.0);
-            let pause_r = R::new(cancel_r.x - 8.0 - 80.0, r.y + 8.0, 80.0, 28.0);
+            let cancel_r = R::new(right(area) - 80.0, r.y + 6.0, 80.0, 32.0);
+            let pause_r = R::new(cancel_r.x - 8.0 - 80.0, r.y + 6.0, 80.0, 32.0);
             if ui.button(&format!("pause/{}", e.id), pause_r, if paused { "Resume" } else { "Pause" }, false) {
                 let now = app.icons.ctl.toggle_pause();
                 app.status = (if now { format!("{} paused", e.name) } else { format!("Installing {}…", e.name) }, false);
@@ -347,10 +355,10 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
             let in_use = first == cur_icons || first == cur_cursor || e.provides.contains(&cur_icons.as_str());
             // themes of this entry that the user installed (so we may delete them)
             let mine: Vec<ThemeInfo> = app.icons.installed.iter().filter(|t| e.provides.contains(&t.id.as_str()) && user_owned(&t.path)).cloned().collect();
-            let rr = R::new(br.x - 8.0 - 90.0, br.y, 90.0, 28.0);
+            let rr = R::new(br.x - 8.0 - 90.0, br.y, 90.0, 32.0);
             if !in_use && !mine.is_empty() {
                 let asking = app.icons.confirm_delete.as_deref() == Some(e.id);
-                if ui.button(&format!("rm/{}", e.id), rr, if asking { "Sure?" } else { "Remove" }, false) {
+                if ui.button_as(&format!("rm/{}", e.id), rr, if asking { "Again" } else { "Remove" }, if asking { BtnKind::Danger } else { BtnKind::Plain }) {
                     if asking {
                         let errs: Vec<String> = mine.iter().filter_map(|t| delete_theme(t).err()).collect();
                         app.status = if errs.is_empty() { (format!("Removed {} ✓", e.name), false) } else { (errs.join("; "), true) };
@@ -358,12 +366,13 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
                         app.icons.refresh();
                         app.icons.previews.clear();
                     } else {
+                        app.status = (format!("Press Again to remove {}. You can install it again", e.name), true);
                         app.icons.confirm_delete = Some(e.id.to_string());
                     }
                 }
             }
             if in_use {
-                ui.text_right(&ui.f.small, "in use", right(area) - 14.0, r.y + 22.0, ui.p.green);
+                ui.text_right(&ui.f.small, "in use", right(area), r.y + 22.0, ui.p.green);
             } else if ui.button(&format!("use/{}", e.id), br, "Use", false) {
                 if e.kind == Kind::Cursor {
                     app.cfg.gtk.cursor_theme = first.into();
@@ -372,13 +381,15 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
                 }
                 super::apply(app);
             }
-        } else if ui.button(&format!("get/{}", e.id), br, "Install", true) && app.icons.job.is_none() {
+        } else if ui.button(&format!("get/{}", e.id), br, "Install", false) && app.icons.job.is_none() {
             start_install(app, e, tx.clone());
         }
-        y += 50.0;
+        y += 44.0;
     }
+    ui.flush_row();
+    y += 8.0;
     if !app.icons.last_line.is_empty() {
-        ui.f.small.draw_clipped(ui.cr, &app.icons.last_line, area.x, y + 10.0, area.w, ui.p.overlay1);
+        ui.f.small.draw_clipped(ui.cr, &app.icons.last_line, area.x, y + 10.0, area.w, ui.p.overlay2);
         y += 24.0;
     }
     ui.cr.restore().ok();

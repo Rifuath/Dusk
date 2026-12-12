@@ -12,30 +12,32 @@ use dusk_core::updates::{self, Report};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Palette};
+use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
+use dusk_core::Config;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 440.0;
-const H: f64 = 480.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const LIST_Y: f64 = 84.0;
-const ROW: f64 = 34.0;
-const CAP: f64 = 26.0;
-const BTN_H: f64 = 34.0;
-const FOOT: f64 = 30.0;
+const H: f64 = 500.0;
+const LIST_Y: f64 = TOP - 4.0;
+const ROW: f64 = ui::ROW1;
+const CAP: f64 = 30.0;
 
 const G_PKG: &str = "\u{f03d7}";
 const G_NEWS: &str = "\u{f0395}";
 const G_AUR: &str = "\u{f08c7}";
-const G_CHECK: &str = "\u{f012c}";
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Tab", "list or button"), ("Ctrl+D", "page down"), ("Ctrl+U", "page up")]),
+    ("Updates", &[("⏎", "read or open"), ("u", "update now"), ("r", "check again")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 /// One line of the list.
 enum Line {
-    Caption(String, bool),
+    Caption(String, usize, bool),
     News(usize),
     Pkg(usize),
 }
@@ -43,17 +45,17 @@ enum Line {
 fn lines(r: &Report) -> Vec<Line> {
     let mut v = vec![];
     if !r.news.is_empty() {
-        v.push(Line::Caption("ARCH NEWS · READ FIRST".into(), true));
+        v.push(Line::Caption("Read first".into(), 0, true));
         v.extend((0..r.news.len()).map(Line::News));
     }
     let official: Vec<usize> = r.pkgs.iter().enumerate().filter(|(_, p)| !p.aur).map(|(i, _)| i).collect();
     let aur: Vec<usize> = r.pkgs.iter().enumerate().filter(|(_, p)| p.aur).map(|(i, _)| i).collect();
     if !official.is_empty() {
-        v.push(Line::Caption(format!("OFFICIAL · {}", official.len()), false));
+        v.push(Line::Caption("Official".into(), official.len(), false));
         v.extend(official.into_iter().map(Line::Pkg));
     }
     if !aur.is_empty() {
-        v.push(Line::Caption(format!("AUR · {}", aur.len()), false));
+        v.push(Line::Caption("AUR".into(), aur.len(), false));
         v.extend(aur.into_iter().map(Line::Pkg));
     }
     v
@@ -72,7 +74,7 @@ fn selectable(l: &Line) -> bool {
 }
 
 fn list_bottom() -> f64 {
-    H - PAD - BTN_H - 12.0 - FOOT
+    H - FOOT - 20.0 - BTN - 12.0
 }
 
 /// "12 min ago", "3 h ago", "yesterday".
@@ -141,12 +143,11 @@ fn follow(st: &mut St, ls: &[Line]) {
 }
 
 fn button() -> (f64, f64, f64, f64) {
-    (PAD, H - PAD - FOOT - BTN_H, W - PAD * 2.0, BTN_H)
+    (EDGE, H - FOOT - 20.0 - BTN, W - EDGE * 2.0, BTN)
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let ui = Ui { font: Font::new(&cfg.font), bold: Font::new(&cfg.font).bold(), small: Font::new(&cfg.font).sized(0.88), icon: Font::new(&cfg.font).sized(1.4) };
+    let k = Kit::new(cfg);
     let rect = place(&xc, args, W as u16, H as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk updates")?;
@@ -190,7 +191,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &ui, &p, st, ls)?;
+            paint(&cr, &k, st, ls)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -210,6 +211,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let last = ls.len().saturating_sub(1);
+        let msg = match msg {
+            Msg::X(e) => match k.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
+        };
         match msg {
             Msg::Checked(r) => {
                 st.r = r;
@@ -223,6 +231,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::X(Event::KeyPress(e)) => match keymap.lookup(e.detail, e.state) {
                 (Key::Escape | Key::Char('q'), _) => break,
                 (Key::Char('c' | '['), true) => break,
+                (Key::Char('?'), _) => k.open_help(&xc, win, "Updates", KEYS)?,
                 // the list, then the button below it
                 (Key::Down | Key::Char('j'), _) if !st.on_btn => match (st.sel + 1..ls.len()).find(|&i| selectable(&ls[i])) {
                     Some(n) => st.sel = n,
@@ -347,92 +356,70 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     Ok(())
 }
 
-struct Ui {
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
+/// The button's words: what pressing it does.
+fn button_label(st: &St) -> String {
+    match st.r.pkgs.len() {
+        0 if st.checking => "Checking…".into(),
+        0 => "Check again".into(),
+        n => format!("Update all {n}"),
+    }
 }
 
-fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, ls: &[Line]) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
-
-    // ---- header
-    let (ax, ay) = (PAD + 20.0, PAD + HEAD / 2.0);
-    x::set(cr, p.accent);
-    cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.icon.draw_centered(cr, G_PKG, ax, ay, p.crust);
-    ui.bold.draw(cr, "Updates", ax + 32.0, ay - 9.0, p.text);
+fn paint(cr: &cairo::Context, k: &Kit, st: &St, ls: &[Line]) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
     let n = st.r.pkgs.len();
-    let sub = if st.checking {
-        format!("Checking{}", ".".repeat(1 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) / 500 % 3) as usize))
-    } else if st.r.checked == 0 {
-        "Not checked yet".to_string()
-    } else if n == 0 {
-        format!("Up to date · checked {}", ago(st.r.checked))
-    } else {
-        format!("{n} waiting · checked {}", ago(st.r.checked))
+    let dots = ".".repeat(1 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) / 500 % 3) as usize);
+    let sub = match (st.checking, st.r.checked) {
+        (true, _) => format!("Checking{dots}"),
+        (_, 0) => "Not checked yet".to_string(),
+        (_, t) => format!("Checked {}", ago(t)),
     };
-    ui.small.draw_clipped(cr, &sub, ax + 32.0, ay + 10.0, W - ax - 32.0 - 90.0, p.overlay1);
-    let (kw, _) = ui.small.measure(cr, "Esc");
-    let (cw, _) = ui.small.measure(cr, "close");
-    let kx = W - PAD - cw - 6.0 - kw - 10.0;
-    fill_rounded(cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-    ui.small.draw(cr, "Esc", kx + 5.0, ay, p.subtext1);
-    ui.small.draw(cr, "close", kx + kw + 16.0, ay, p.overlay1);
+    k.head(cr, W, G_PKG, p.accent, "Updates", &sub, &if n > 0 { format!("{n} waiting") } else { String::new() });
 
     // ---- the list (or how things stand)
     if ls.is_empty() {
-        let cy = (LIST_Y + list_bottom()) / 2.0;
-        let (g, c, t, s) = match (&st.r.error, st.checking, st.r.checked) {
-            (_, true, _) => (G_PKG, p.surface2, "Looking for updates…".to_string(), "This takes a few seconds.".to_string()),
-            (Some(e), _, _) => (G_PKG, p.peach, "Couldn't check".to_string(), e.clone()),
-            (None, _, 0) => (G_PKG, p.surface2, "Not checked yet".to_string(), "Press r to check now.".to_string()),
-            _ => (G_CHECK, p.green, "Everything is up to date".to_string(), "Nothing to install.".to_string()),
+        let (g, t, s) = match (&st.r.error, st.checking, st.r.checked) {
+            (_, true, _) => (G_PKG, "Looking for updates…", "This takes a few seconds."),
+            (Some(e), _, _) => (ui::G_ALERT, "Couldn't check", e.as_str()),
+            (None, _, 0) => (G_PKG, "Not checked yet", "Press r to check now."),
+            _ => (ui::G_CHECK, "Everything is up to date", "Nothing to install."),
         };
-        ui.font.sized(2.2).draw_centered(cr, g, W / 2.0, cy - 40.0, c);
-        let (tw, _) = ui.bold.measure(cr, &t);
-        ui.bold.draw(cr, &t, (W - tw) / 2.0, cy, p.subtext1);
-        let (sw, _) = ui.small.measure(cr, &s);
-        ui.small.draw(cr, &s, (W - sw) / 2.0, cy + 20.0, p.overlay1);
+        k.empty(cr, W, (LIST_Y + list_bottom()) / 2.0, g, t, s);
     }
+    // old and new versions line up in two columns
     let rows = shown(ls, st.top);
+    let new_w = rows.iter().filter_map(|(i, _)| if let Line::Pkg(n) = &ls[*i] { Some(k.s.measure(cr, &st.r.pkgs[*n].new).0) } else { None }).fold(0.0, f64::max).min(120.0);
     for (i, y) in &rows {
         let (i, y) = (*i, *y);
+        let cy = y + ROW / 2.0;
+        let s = RowState::of(i == st.sel && !st.on_btn, st.hover == Some(i));
         match &ls[i] {
-            Line::Caption(t, warn) => {
-                ui.small.bold().draw(cr, t, PAD + 2.0, y + CAP / 2.0 + 2.0, if *warn { p.peach } else { p.overlay1 });
+            Line::Caption(t, n, warn) => {
+                let cy = y + CAP / 2.0 + 2.0;
+                k.sb.draw(cr, &t.to_uppercase(), EDGE, cy, if *warn { p.peach } else { k.quiet });
+                if *n > 0 {
+                    k.right(cr, &n.to_string(), W - EDGE, cy, k.quiet);
+                }
             }
-            line => {
-                let (sel, hot) = (i == st.sel && !st.on_btn, st.hover == Some(i));
-                if sel || hot {
-                    fill_rounded(cr, PAD - 4.0, y + 1.0, W - PAD * 2.0 + 8.0, ROW - 2.0, 8.0, if sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
-                }
-                let cy = y + ROW / 2.0;
-                match line {
-                    Line::News(n) => {
-                        let it = &st.r.news[*n];
-                        ui.font.sized(1.15).draw_centered(cr, G_NEWS, PAD + 10.0, cy, p.peach);
-                        let (dw, _) = ui.small.measure(cr, &it.date);
-                        ui.small.draw(cr, &it.date, W - PAD - dw, cy, p.overlay1);
-                        ui.font.draw_clipped(cr, &it.title, PAD + 28.0, cy, W - PAD * 2.0 - 40.0 - dw, if sel { p.text } else { p.subtext1 });
-                    }
-                    Line::Pkg(n) => {
-                        let pk = &st.r.pkgs[*n];
-                        ui.font.sized(1.1).draw_centered(cr, if pk.aur { G_AUR } else { G_PKG }, PAD + 10.0, cy, if pk.aur { p.mauve } else { p.sky });
-                        let ver = format!("{} → {}", pk.old, pk.new);
-                        let (vw, _) = ui.small.measure(cr, &ver);
-                        let vw = vw.min(200.0);
-                        ui.small.draw_clipped(cr, &ver, W - PAD - vw, cy, vw, p.overlay1);
-                        (if sel { &ui.bold } else { &ui.font }).draw_clipped(cr, &pk.name, PAD + 28.0, cy, W - PAD * 2.0 - 40.0 - vw, if sel { p.text } else { p.subtext1 });
-                    }
-                    Line::Caption(..) => {}
-                }
+            Line::News(n) => {
+                k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+                let it = &st.r.news[*n];
+                k.i.draw_centered(cr, G_NEWS, EDGE + 8.0, cy, p.peach);
+                let dw = k.right(cr, &it.date, W - EDGE, cy, k.quiet_on(s));
+                k.one(cr, 48.0, cy, W - 48.0 - EDGE - dw - 12.0, &it.title, s);
+            }
+            Line::Pkg(n) => {
+                k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+                let pk = &st.r.pkgs[*n];
+                k.i.draw_centered(cr, if pk.aur { G_AUR } else { G_PKG }, EDGE + 8.0, cy, if pk.aur { p.mauve } else { p.sky });
+                let nw = k.s.measure(cr, &pk.new).0.min(new_w);
+                k.s.draw_clipped(cr, &pk.new, W - EDGE - nw, cy, new_w, p.text);
+                let ax = W - EDGE - new_w - 20.0;
+                k.s.draw(cr, "→", ax, cy, k.quiet_on(s));
+                let ow = k.s.measure(cr, &pk.old).0.min(120.0);
+                k.s.draw_clipped(cr, &pk.old, ax - 6.0 - ow, cy, 120.0, k.quiet_on(s));
+                k.one(cr, 48.0, cy, ax - 6.0 - ow - 12.0 - 48.0, &pk.name, s);
             }
         }
     }
@@ -441,40 +428,20 @@ fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, ls: &[Line]) -> Res
     let room = list_bottom() - LIST_Y;
     if total > room {
         let before: f64 = ls.iter().take(st.top).map(height).sum();
-        let bh = (room * room / total).max(20.0);
-        let by = LIST_Y + (room - bh) * (before / (total - room)).min(1.0);
-        fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
+        let bh = (room * room / total).max(24.0);
+        fill_rounded(cr, W - 6.0, LIST_Y + (room - bh) * (before / (total - room)).min(1.0), 3.0, bh, 1.5, p.surface2);
     }
 
-    // ---- the button: update, or check again
-    let b = button();
-    let (label, bg, fg) = if n > 0 {
-        let news = !st.r.news.is_empty();
-        (if news { format!("Update {n} after reading the news") } else { format!("Update {n} now") }, if st.hot_btn { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust)
-    } else {
-        (if st.checking { "Checking…".to_string() } else { "Check again".to_string() }, if st.hot_btn { p.surface1 } else { p.surface0 }, p.text)
-    };
-    fill_rounded(cr, b.0, b.1, b.2, b.3, 10.0, bg);
-    if st.on_btn {
-        // the keyboard is here: a ring 3 px outside, corners parallel
-        x::set(cr, p.accent);
-        cr.set_line_width(1.5);
-        x::rounded(cr, b.0 - 3.0, b.1 - 3.0, b.2 + 6.0, b.3 + 6.0, 13.0);
-        cr.stroke()?;
-    }
-    let f = if n > 0 { &ui.bold } else { &ui.font };
-    let (lw, _) = f.measure(cr, &label);
-    f.draw(cr, &label, b.0 + (b.2 - lw) / 2.0, b.1 + b.3 / 2.0, fg);
+    k.btn(cr, button(), &button_label(st), if n > 0 { BtnKind::Main } else if st.checking { BtnKind::Off } else { BtnKind::Plain }, st.hot_btn, st.on_btn);
 
-    // ---- footer
-    let line = match (n > 0, st.on_btn) {
-        (true, true) => "⏎ update (in a terminal) · k back to the list · q close",
-        (true, false) => "⏎ open · j past the end or Tab: Update · u update · r · q",
-        (false, true) => "⏎ check again · q close",
-        (false, false) => "r check again · q close",
+    let (left, c, keys): (String, _, &[(&str, &str)]) = match (n > 0, st.on_btn, ls.get(st.sel)) {
+        (true, true, _) => ("Opens a terminal".into(), p.accent, &[("⏎", "update"), ("k", "the list"), ("?", "all keys")]),
+        (false, true, _) if st.r.error.is_some() => ("Couldn't check".into(), p.red, &[("r", "try again"), ("q", "close")]),
+        (false, true, _) => (String::new(), p.accent, &[("r", "check again"), ("q", "close")]),
+        (_, _, Some(Line::News(_))) => ("Opens the news".into(), p.peach, &[("⏎", "read"), ("u", "update"), ("?", "all keys")]),
+        _ => ("Opens its page".into(), p.accent, &[("⏎", "open"), ("u", "update"), ("?", "all keys")]),
     };
-    let (lw, _) = ui.small.measure(cr, line);
-    ui.small.draw(cr, line, (W - lw) / 2.0, H - PAD - FOOT / 2.0 + 4.0, p.overlay0);
+    k.foot(cr, W, H, &left, c, keys);
     Ok(())
 }
 
@@ -488,9 +455,9 @@ mod tests {
         let pk = |n: &str, aur| Pkg { name: n.into(), old: "1".into(), new: "2".into(), aur };
         let r = Report { pkgs: vec![pk("linux", false), pk("yay-bin", true)], news: vec![News { title: "t".into(), link: "l".into(), date: "d".into(), when: 1 }], checked: 1, error: None };
         let ls = lines(&r);
-        assert!(matches!(ls[0], Line::Caption(_, true)));
+        assert!(matches!(ls[0], Line::Caption(_, _, true)));
         assert!(matches!(ls[1], Line::News(0)));
-        assert!(matches!(ls[2], Line::Caption(_, false)));
+        assert!(matches!(ls[2], Line::Caption(_, _, false)));
         assert!(matches!(ls[3], Line::Pkg(0)));
         assert!(matches!(ls[5], Line::Pkg(1)));
         assert_eq!(ago(0).contains("days"), true);

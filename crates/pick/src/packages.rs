@@ -6,12 +6,16 @@
 //!   Installed:  / filter, j k move, ⏎ details, x x uninstall
 //!   Details:    ⏎ install (AUR: read the PKGBUILD, ⏎ again), x x uninstall, j k scroll, h back
 //!   Activity:   x x stop the job (while downloading or building), l its log, ⏎ an old job's log
-//!   q / Esc     close (jobs keep going)
+//!               r tries a failed one again
+//!   q / Esc     close (jobs keep going); ? lists every key
+//!
+//! `--text WORDS` opens it searching for them (the launcher does, for an app you don't have).
 
 use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FIELD, FOOT, INSET, ROW, ROW1, TABS, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use dusk_pkg::Job;
@@ -22,23 +26,32 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 540.0;
-const H: f64 = 580.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const TABS_Y: f64 = 76.0;
-const FIELD_Y: f64 = 112.0;
-const FIELD_H: f64 = 36.0;
-const LIST_Y: f64 = 158.0;
-const ROW: f64 = 46.0;
-const FOOT: f64 = 30.0;
+const H: f64 = 600.0;
+const PAD: f64 = EDGE;
+const TABS_Y: f64 = TOP;
+const FIELD_Y: f64 = 120.0;
+const LIST_Y: f64 = 168.0;
 
 const G_PKG: &str = "\u{f03d7}";
 const G_AUR: &str = "\u{f08c7}";
-const G_SEARCH: &str = "\u{f0349}";
-const G_CHECK: &str = "\u{f012c}";
 const G_CROSS: &str = "\u{f0156}";
 const G_STOP: &str = "\u{f04db}";
-const G_WARN: &str = "\u{f0026}";
+
+const LIST_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Ctrl+D", "a page down"), ("Ctrl+U", "a page up"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Package", &[("⏎", "look, then install"), ("x", "uninstall"), ("/", "search")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+const INFO_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "scroll"), ("Ctrl+D", "half a page down"), ("Ctrl+U", "half a page up"), ("h", "back")]),
+    ("Package", &[("⏎", "install (twice)"), ("x", "uninstall (twice)"), ("w", "its website")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+const JOB_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Activity", &[("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 /// Packages Dusk (and the system) can't do without: never uninstalled from here.
 const PROTECTED: &[&str] = &[
@@ -309,8 +322,8 @@ fn show_log(id: u64) {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let ui = Ui { font: Font::new(&cfg.font), bold: Font::new(&cfg.font).bold(), small: Font::new(&cfg.font).sized(0.88), icon: Font::new(&cfg.font).sized(1.4), mono: Font::new(&format!("{} {}", cfg.font_parts().0, (cfg.font_parts().1 * 0.9).round())) };
+    let k = Kit::new(cfg);
+    let mono = Font::new(&format!("{} {}", cfg.font_parts().0, (cfg.font_parts().1 * 0.9).round()));
     let (installed, names) = installed_list();
     let mut st = St {
         tab: Tab::Search,
@@ -361,12 +374,19 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &ui, &p, st)?;
+            paint(&cr, &k, &mono, st)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
         Ok(())
     };
+    // what to look for, when something else opened this
+    if let Some(q) = args.text.as_ref().filter(|q| !q.trim().is_empty()) {
+        st.query = q.trim().to_string();
+        st.tab = Tab::Search;
+        st.typing = true;
+        start_search(&mut st, &tx);
+    }
     draw(&st)?;
     // a job's question popup needs the keyboard and pointer: let go while it's up
     let mut yielded = false;
@@ -383,6 +403,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => Msg::Tick,
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let msg = match msg {
+            Msg::X(e) => match k.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
         };
         match msg {
             Msg::Tick => {
@@ -416,8 +443,17 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                if key(&mut st, k, ctrl, &tx) {
+                let (c, ctrl) = keymap.lookup(e.detail, e.state);
+                if c == Key::Char('?') && (st.details.is_some() || st.tab == Tab::Activity || !st.typing) {
+                    let (name, keys) = match (&st.details, st.tab) {
+                        (Some(_), _) => ("Package", INFO_KEYS),
+                        (_, Tab::Activity) => ("Activity", JOB_KEYS),
+                        _ => ("Packages", LIST_KEYS),
+                    };
+                    k.open_help(&xc, win, name, keys)?;
+                    continue;
+                }
+                if key(&mut st, c, ctrl, &tx) {
                     break;
                 }
             }
@@ -430,7 +466,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let y = e.event_y as f64;
-                let h = (st.details.is_none() && st.tab != Tab::Activity && (LIST_Y..H - FOOT).contains(&y)).then(|| st.top + ((y - LIST_Y) / ROW) as usize);
+                let h = (st.details.is_none() && st.tab != Tab::Activity && (LIST_Y..H - FOOT - 8.0).contains(&y)).then(|| st.top + ((y - LIST_Y) / ROW) as usize);
                 if h == st.hover {
                     continue;
                 }
@@ -523,7 +559,10 @@ fn submit(st: &mut St, j: Job) {
 fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
     st.note = None;
     if !matches!(k, Key::Char('x') | Key::Enter | Key::Char(' ')) {
-        st.armed = None;
+        // Esc only keeps what was about to go
+        if st.armed.take().is_some() && k == Key::Escape {
+            return false;
+        }
     }
     // ---- details
     if st.details.is_some() {
@@ -644,6 +683,11 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
                     show_log(h.id);
                 }
             }
+            Key::Char('r') => {
+                if let Some(h) = st.history.get(st.hist_sel).filter(|h| h.state != "done").cloned() {
+                    submit(st, Job::new(&h.kind, h.pkgs, h.aur));
+                }
+            }
             _ => {}
         }
         return false;
@@ -682,10 +726,9 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> bool {
 fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
     st.note = None;
     // tabs
-    if (TABS_Y..TABS_Y + 26.0).contains(&y) && st.details.is_none() {
-        let i = ((x - PAD) / 110.0).floor();
-        if (0.0..3.0).contains(&i) {
-            st.tab = [Tab::Search, Tab::Installed, Tab::Activity][i as usize];
+    if (TABS_Y..TABS_Y + TABS).contains(&y) && st.details.is_none() {
+        if let Some(i) = Kit::tab_at(PAD, TABS_Y, W - PAD * 2.0, 3, x, y) {
+            st.tab = [Tab::Search, Tab::Installed, Tab::Activity][i];
             st.sel = 0;
             st.top = 0;
         }
@@ -709,16 +752,27 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
         return;
     }
     if st.tab == Tab::Activity {
+        // a click on an earlier job lights it, another shows its log
+        let y0 = earlier_y(st);
+        if button == 1 && y >= y0 {
+            let i = ((y - y0) / ROW1) as usize;
+            if i < st.history.len() && y0 + (i + 1) as f64 * ROW1 <= H - FOOT - 4.0 {
+                if st.hist_sel == i {
+                    show_log(st.history[i].id);
+                }
+                st.hist_sel = i;
+            }
+        }
         return;
     }
-    if (FIELD_Y..FIELD_Y + FIELD_H).contains(&y) {
+    if (FIELD_Y..FIELD_Y + FIELD).contains(&y) {
         st.typing = true;
         return;
     }
     match button {
         4 => st.top = st.top.saturating_sub(2),
         5 => st.top = (st.top + 2).min(list(st).len().saturating_sub(visible())),
-        1 | 3 if (LIST_Y..H - FOOT).contains(&y) => {
+        1 | 3 if (LIST_Y..H - FOOT - 8.0).contains(&y) => {
             let i = st.top + ((y - LIST_Y) / ROW) as usize;
             if let Some(h) = list(st).get(i).map(|h| (*h).clone()) {
                 st.sel = i;
@@ -731,15 +785,7 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) {
 }
 
 fn action_button() -> (f64, f64, f64, f64) {
-    (PAD, H - FOOT - 40.0, W - PAD * 2.0, 34.0)
-}
-
-struct Ui {
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
-    mono: Font,
+    (PAD, H - FOOT - 20.0 - BTN, W - PAD * 2.0, BTN)
 }
 
 fn ago(ms: u64) -> String {
@@ -752,178 +798,112 @@ fn ago(ms: u64) -> String {
     }
 }
 
-fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
+/// The key line: what just happened, else what the lit thing does.
+fn foot(cr: &cairo::Context, k: &Kit, st: &St, left: &str, c: Rgb, keys: &[(&str, &str)]) {
+    match &st.note {
+        Some((n, err)) => k.foot(cr, W, H, n, if *err { k.p.red } else { k.p.peach }, keys),
+        None => k.foot(cr, W, H, left, c, keys),
+    }
+}
 
-    // ---- header
-    let (ax, ay) = (PAD + 20.0, PAD + HEAD / 2.0);
-    x::set(cr, p.accent);
-    cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.icon.draw_centered(cr, G_PKG, ax, ay, p.crust);
-    ui.bold.draw(cr, "Packages", ax + 32.0, ay - 9.0, p.text);
+fn paint(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
+    if let Some(h) = &st.details {
+        return paint_details(cr, k, mono, st, h);
+    }
     let sub = match (&st.job, st.updates) {
-        (Some(j), _) => format!("{} · {}", j.title(), j.stage_label()),
-        (None, 0) => "Official packages and the AUR · installs run in the background".into(),
+        (Some(j), _) => format!("{} · you can close this", j.title()),
+        (None, 0) => "Official packages and the AUR".into(),
         (None, n) => format!("{n} updates waiting: installs bring them along"),
     };
-    ui.small.draw_clipped(cr, &sub, ax + 32.0, ay + 10.0, W - ax - 32.0 - 90.0, p.overlay1);
-    let (kw, _) = ui.small.measure(cr, "Esc");
-    let (cw, _) = ui.small.measure(cr, "close");
-    let kx = W - PAD - cw - 6.0 - kw - 10.0;
-    fill_rounded(cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-    ui.small.draw(cr, "Esc", kx + 5.0, ay, p.subtext1);
-    ui.small.draw(cr, "close", kx + kw + 16.0, ay, p.overlay1);
-
-    if let Some(h) = &st.details {
-        return paint_details(cr, ui, p, st, h);
-    }
+    k.head(cr, W, G_PKG, p.accent, "Packages", &sub, "");
 
     // ---- tabs
     let busy = st.job.is_some() as usize + st.queue.len();
-    for (i, (t, label)) in [(Tab::Search, "Search".to_string()), (Tab::Installed, format!("Installed · {}", st.installed.len())), (Tab::Activity, if busy > 0 { format!("Activity · {busy}") } else { "Activity".into() })].iter().enumerate() {
-        let x0 = PAD + i as f64 * 110.0;
-        let on = st.tab == *t;
-        fill_rounded(cr, x0, TABS_Y, 104.0, 26.0, 13.0, if on { p.surface1 } else { p.mantle });
-        let (lw, _) = ui.small.measure(cr, label);
-        let c = if on { p.text } else if *t == Tab::Activity && busy > 0 { p.accent } else { p.overlay1 };
-        (if on { ui.small.bold() } else { ui.small.sized(1.0) }).draw(cr, label, x0 + (104.0 - lw) / 2.0, TABS_Y + 13.0, c);
+    let items = [("Search", String::new()), ("Installed", st.installed.len().to_string()), ("Activity", if busy > 0 { busy.to_string() } else { String::new() })];
+    k.tabs(cr, PAD, TABS_Y, W - PAD * 2.0, &items, [Tab::Search, Tab::Installed, Tab::Activity].iter().position(|t| *t == st.tab).unwrap_or(0), None);
+    if st.tab == Tab::Activity {
+        return paint_activity(cr, k, st);
     }
 
-    let foot: String = match st.tab {
-        Tab::Activity => {
-            paint_activity(cr, ui, p, st)?;
-            match &st.job {
-                Some(j) if j.can_stop() => "x x stop · l log · j k old jobs · ⏎ a log · Tab view · q close (it carries on)".into(),
-                Some(_) => "l log · j k old jobs · ⏎ a log · Tab view · q close (it carries on)".into(),
-                None => "j k · ⏎ the job's log · Tab view · q close".into(),
+    // ---- the field
+    let tab = st.tab;
+    k.field(cr, PAD, FIELD_Y, W - PAD * 2.0, ui::G_SEARCH, &st.query, if tab == Tab::Search { "Search official packages and the AUR" } else { "Filter" }, if st.typing { FieldState::Typing } else { FieldState::Rest });
+    if st.searching {
+        k.right(cr, "searching…", W - PAD - if st.typing { 18.0 } else { 40.0 }, FIELD_Y + FIELD / 2.0, k.quiet);
+    }
+
+    // ---- rows
+    let items = list(st);
+    if items.is_empty() {
+        let q = st.query.trim();
+        let (g, t, s) = match (tab, q.len()) {
+            (Tab::Search, 0..=1) => (ui::G_SEARCH, "Type a name or a word".to_string(), "obs, video editor, firefox".to_string()),
+            (Tab::Search, _) if st.searching => (ui::G_SEARCH, "Searching…".to_string(), String::new()),
+            (Tab::Search, _) => (ui::G_SEARCH, format!("Nothing called “{q}”"), "Try fewer or other words".to_string()),
+            _ => (G_PKG, format!("“{q}” isn't installed"), "Tab looks for it in every package".to_string()),
+        };
+        k.empty(cr, W, (LIST_Y + H - FOOT) / 2.0, g, &t, &s);
+    }
+    for (row, (i, h)) in items.iter().enumerate().skip(st.top).take(visible()).enumerate() {
+        let y = LIST_Y + row as f64 * ROW;
+        let s = RowState::of(i == st.sel, st.hover == Some(i));
+        let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+        let cy = y + ROW / 2.0;
+        let (g, c) = if h.aur() { (G_AUR, p.mauve) } else { (G_PKG, p.sky) };
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), g, c, bg);
+        // right side: installed, or the AUR's trust signals
+        let (right, rc): (String, Rgb) = if h.installed && tab == Tab::Search {
+            ("installed".into(), p.green)
+        } else if h.aur() && tab == Tab::Search {
+            match (h.out_of_date, h.orphan) {
+                (true, _) => ("AUR · out of date".into(), p.peach),
+                (_, true) => ("AUR · nobody looks after it".into(), p.peach),
+                _ => (format!("AUR · {} votes", h.votes), k.quiet_on(s)),
             }
+        } else if h.aur() {
+            ("AUR".into(), p.mauve)
+        } else {
+            (String::new(), k.quiet)
+        };
+        let mut rw = k.right(cr, &right, W - EDGE, cy, rc);
+        if h.installed && tab == Tab::Search {
+            k.i.draw_centered(cr, ui::G_CHECK, W - EDGE - rw - 12.0, cy, p.green);
+            rw += 22.0;
         }
-        tab => {
-            // ---- the field
-            let edge = if st.typing { p.accent } else { p.surface1 };
-            fill_rounded(cr, PAD, FIELD_Y, W - PAD * 2.0, FIELD_H, FIELD_H / 2.0, p.mantle);
-            x::set(cr, edge);
-            cr.set_line_width(if st.typing { 1.5 } else { 1.0 });
-            x::rounded(cr, PAD + 0.75, FIELD_Y + 0.75, W - PAD * 2.0 - 1.5, FIELD_H - 1.5, FIELD_H / 2.0 - 0.75);
-            cr.stroke()?;
-            let cy = FIELD_Y + FIELD_H / 2.0;
-            ui.font.sized(1.15).draw_centered(cr, G_SEARCH, PAD + 20.0, cy, if st.typing { p.accent } else { p.overlay1 });
-            let tx0 = PAD + 38.0;
-            let w = if st.query.is_empty() {
-                ui.font.draw(cr, if tab == Tab::Search { "Search official packages and the AUR" } else { "Filter" }, tx0, cy, p.overlay0);
-                0.0
-            } else {
-                ui.font.draw_clipped(cr, &st.query, tx0, cy, W - tx0 - PAD - 90.0, p.text)
-            };
-            if st.typing {
-                fill_rounded(cr, tx0 + w + 1.0, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
-            }
-            if st.searching {
-                let (sw, _) = ui.small.measure(cr, "searching…");
-                ui.small.draw(cr, "searching…", W - PAD - 16.0 - sw, cy, p.overlay1);
-            }
-            // ---- rows
-            let items = list(st);
-            if items.is_empty() {
-                let (t, s) = match (tab, st.query.trim().len()) {
-                    (Tab::Search, 0..=1) => ("Type a name or a word", "e.g. obs, \"video editor\", firefox".to_string()),
-                    (Tab::Search, _) if st.searching => ("Searching…", String::new()),
-                    (Tab::Search, _) => ("Nothing found", "Try fewer or other words.".to_string()),
-                    _ => ("Nothing matches", String::new()),
-                };
-                let (tw, _) = ui.bold.measure(cr, t);
-                ui.bold.draw(cr, t, (W - tw) / 2.0, LIST_Y + 70.0, p.subtext1);
-                let (sw, _) = ui.small.measure(cr, &s);
-                ui.small.draw(cr, &s, (W - sw) / 2.0, LIST_Y + 92.0, p.overlay1);
-            }
-            for (row, (i, h)) in items.iter().enumerate().skip(st.top).take(visible()).enumerate() {
-                let y = LIST_Y + row as f64 * ROW;
-                let (sel, hot) = (i == st.sel && !st.typing, st.hover == Some(i));
-                if sel || hot || (i == st.sel && st.typing) {
-                    fill_rounded(cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, ROW - 4.0, 10.0, if sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
-                }
-                let cy = y + ROW / 2.0;
-                let (g, c) = if h.aur() { (G_AUR, p.mauve) } else { (G_PKG, p.sky) };
-                ui.font.sized(1.2).draw_centered(cr, g, PAD + 12.0, cy, c);
-                let tx = PAD + 32.0;
-                // right side: installed, or the AUR's trust signals
-                let (right, rc): (String, Rgb) = if h.installed && tab == Tab::Search {
-                    ("installed".into(), p.green)
-                } else if h.aur() && tab == Tab::Search {
-                    let mut s = format!("▲ {} · {:.1}", h.votes, h.popularity);
-                    if h.out_of_date {
-                        s += " · out of date";
-                    } else if h.orphan {
-                        s += " · orphan";
-                    }
-                    (s, if h.out_of_date || h.orphan { p.peach } else { p.overlay1 })
-                } else if h.aur() {
-                    ("AUR".into(), p.mauve)
-                } else {
-                    (String::new(), p.overlay1)
-                };
-                let (rw, _) = ui.small.measure(cr, &right);
-                if !right.is_empty() {
-                    if h.installed && tab == Tab::Search {
-                        ui.small.draw_centered(cr, G_CHECK, W - PAD - rw - 12.0, cy - 8.0, p.green);
-                    }
-                    ui.small.draw(cr, &right, W - PAD - rw, cy - 8.0, rc);
-                }
-                let nw = ui.bold.draw_clipped(cr, &h.name, tx, cy - 8.0, W - tx - PAD - rw - 30.0, p.text);
-                ui.small.draw_clipped(cr, &h.version, tx + nw + 8.0, cy - 8.0, (W - tx - PAD - rw - 40.0 - nw).max(0.0), p.overlay0);
-                let desc = if h.desc.is_empty() && tab == Tab::Installed { if h.aur() { "from the AUR".to_string() } else { "official".to_string() } } else { h.desc.clone() };
-                ui.small.draw_clipped(cr, &desc, tx, cy + 10.0, W - tx - PAD - 10.0, p.overlay1);
-            }
-            let n = items.len();
-            if n > visible() {
-                let track = visible() as f64 * ROW;
-                let bh = (track * visible() as f64 / n as f64).max(20.0);
-                let by = LIST_Y + (track - bh) * st.top as f64 / (n - visible()) as f64;
-                fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
-            }
-            if st.typing {
-                "type · ⏎ / ↓ the results · Esc stop typing · Tab next view".into()
-            } else if tab == Tab::Installed {
-                "j k · ⏎ details · x uninstall · / filter · Tab view · q close".into()
-            } else {
-                "j k · ⏎ details & install · / search · Tab view · q close".into()
-            }
-        }
+        let what = match (h.desc.is_empty(), h.aur()) {
+            (false, _) => h.desc.as_str(),
+            (_, true) => "from the AUR",
+            _ => "official",
+        };
+        k.two(cr, 64.0, cy, W - 64.0 - EDGE - rw - 10.0, &h.name, &format!("{} · {what}", h.version), s);
+    }
+    k.scroll(cr, W, LIST_Y, visible() as f64 * ROW, st.top, visible(), items.len());
+
+    let name = items.get(st.sel).map(|h| h.name.as_str()).unwrap_or("");
+    let c = items.get(st.sel).map_or(p.sky, |h| if h.aur() { p.mauve } else { p.sky });
+    let keys: &[(&str, &str)] = match (st.typing, tab, items.is_empty()) {
+        (true, _, true) => &[("Tab", "next view"), ("Esc", "stop typing")],
+        (true, _, _) => &[("⏎", "look"), ("Tab", "next view"), ("Esc", "stop typing")],
+        (_, _, true) => &[("/", "search"), ("?", "all keys")],
+        (_, Tab::Installed, _) => &[("⏎", "look"), ("x", "uninstall"), ("?", "all keys")],
+        _ => &[("⏎", "look"), ("/", "search"), ("?", "all keys")],
     };
-    footer(cr, ui, p, st, &foot);
+    foot(cr, k, st, name, c, keys);
     Ok(())
 }
 
-fn footer(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, keys: &str) {
-    let (line, c) = match &st.note {
-        Some((n, err)) => (n.clone(), if *err { p.red } else { p.peach }),
-        None => (keys.to_string(), p.overlay0),
-    };
-    let (lw, _) = ui.small.measure(cr, &line);
-    ui.small.draw(cr, &line, ((W - lw) / 2.0).max(PAD), H - FOOT / 2.0 - 4.0, c);
-}
-
-fn paint_details(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, h: &Hit) -> Res<()> {
-    let mut y = TABS_Y + 8.0;
+fn paint_details(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St, h: &Hit) -> Res<()> {
+    let p = &k.p;
     let (g, c) = if h.aur() { (G_AUR, p.mauve) } else { (G_PKG, p.sky) };
-    x::set(cr, c.mix(p.base, 0.8));
-    cr.arc(PAD + 18.0, y + 18.0, 18.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.font.sized(1.3).draw_centered(cr, g, PAD + 18.0, y + 18.0, c);
-    let nw = ui.bold.sized(1.15).draw(cr, &h.name, PAD + 46.0, y + 9.0, p.text);
-    ui.small.draw(cr, &h.version, PAD + 54.0 + nw, y + 9.0, p.overlay1);
-    let src = if h.aur() { "AUR: built on this computer from a user's script".to_string() } else if h.repo == "local" { "installed".into() } else { format!("official · {}", h.repo) };
-    ui.small.draw_clipped(cr, &src, PAD + 46.0, y + 28.0, W - PAD * 2.0 - 46.0, if h.aur() { p.peach } else { p.overlay1 });
-    y += 50.0;
-    let bottom = action_button().1 - 26.0;
+    let src = if h.aur() { "AUR: built here from a user's script".to_string() } else if h.repo == "local" { "installed".into() } else { format!("official · {}", h.repo) };
+    k.head(cr, W, g, c, &h.name, &src, &h.version);
+    let y = TOP + 4.0;
+    let bottom = action_button().1 - 30.0;
     match &st.info {
         None => {
-            ui.small.draw(cr, "Reading…", PAD, y + 10.0, p.overlay1);
+            k.s.draw(cr, "Reading…", PAD, y + 10.0, k.quiet);
         }
         Some(info) => {
             // facts, then (AUR) the build script; j k scrolls the whole thing
@@ -939,7 +919,7 @@ fn paint_details(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, h: &Hit) ->
             }
             if let Some(r) = &info.removes {
                 let others: Vec<&String> = r.iter().filter(|n| **n != h.name).collect();
-                lines.push(("Uninstall removes".into(), if others.is_empty() { h.name.clone() } else { format!("{} and {} only it needed: {}", h.name, others.len(), others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) }, false));
+                lines.push(("Uninstalling".into(), if others.is_empty() { format!("removes {}", h.name) } else { format!("removes {} and {} only it needed: {}", h.name, others.len(), others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) }, false));
             }
             if let Some(pb) = &info.pkgbuild {
                 lines.push(("".into(), "".into(), false));
@@ -948,168 +928,193 @@ fn paint_details(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St, h: &Hit) ->
                     lines.push((String::new(), l.to_string(), true));
                 }
             }
-            let fits = ((bottom - y) / 18.0) as usize;
+            let lh = 20.0;
+            let fits = ((bottom - y) / lh) as usize;
             let from = st.scroll.min(lines.len().saturating_sub(fits));
-            let mut yy = y;
-            for (k, v, code) in lines.iter().skip(from).take(fits) {
+            let mut cy = y + lh / 2.0;
+            for (name, v, code) in lines.iter().skip(from).take(fits) {
                 if *code {
-                    ui.mono.draw_clipped(cr, v, PAD + 8.0, yy + 9.0, W - PAD * 2.0 - 16.0, p.subtext0);
-                } else if k.is_empty() {
-                    ui.font.draw_clipped(cr, v, PAD, yy + 9.0, W - PAD * 2.0, p.subtext1);
+                    mono.draw_clipped(cr, v, PAD, cy, W - PAD * 2.0, p.subtext1);
+                } else if name.is_empty() {
+                    k.f.draw_clipped(cr, v, PAD, cy, W - PAD * 2.0, p.text);
                 } else {
-                    let kc = if k == "PKGBUILD" { p.peach } else { p.overlay1 };
-                    let kw = ui.small.bold().draw(cr, k, PAD, yy + 9.0, kc);
-                    let vc = if v.contains("out of date") || v.contains("orphaned") { p.peach } else { p.subtext1 };
-                    ui.small.draw_clipped(cr, v, PAD + kw.max(110.0) + 10.0, yy + 9.0, W - PAD * 2.0 - kw.max(110.0) - 10.0, vc);
+                    let warn = name == "PKGBUILD" || v.contains("out of date") || v.contains("orphaned");
+                    k.s.draw(cr, name, PAD, cy, if name == "PKGBUILD" { p.peach } else { k.quiet });
+                    k.f.draw_clipped(cr, v, PAD + 120.0, cy, W - PAD * 2.0 - 120.0, if warn { p.peach } else { p.subtext1 });
                 }
-                yy += 18.0;
+                cy += lh;
             }
-            if lines.len() > fits {
-                let track = bottom - y;
-                let bh = (track * fits as f64 / lines.len() as f64).max(20.0);
-                let by = y + (track - bh) * from as f64 / (lines.len() - fits).max(1) as f64;
-                fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
-            }
+            k.scroll(cr, W, y, fits as f64 * lh, from, fits, lines.len());
         }
     }
     // ---- what installing brings along
     if !h.installed && st.updates > 0 {
-        ui.small.draw_clipped(cr, &format!("Also installs the {} waiting updates: Arch installs these together.", st.updates), PAD, bottom + 12.0, W - PAD * 2.0, p.overlay1);
+        k.s.draw_clipped(cr, &format!("Also installs the {} waiting updates: Arch installs these together.", st.updates), PAD, bottom + 14.0, W - PAD * 2.0, k.quiet);
     }
     // ---- the button
-    let b = action_button();
     let protected = h.installed && st.info.as_ref().and_then(|i| i.removes.as_ref()).is_some_and(|r| r.iter().any(|n| PROTECTED.contains(&n.as_str())));
-    let (label, bg, fg) = match (h.installed, st.armed, h.aur()) {
-        (true, _, _) if protected => ("Dusk needs it: it can't be uninstalled here".to_string(), p.surface0, p.overlay1),
-        (true, Some("remove"), _) => (format!("Press x again to uninstall {}", h.name), p.red, p.crust),
-        (true, _, _) => ("Uninstall  (x)".to_string(), p.surface0, p.red),
-        (false, Some("install"), true) => ("Press ⏎ again: build and install from the AUR".to_string(), p.peach, p.crust),
-        (false, Some("install"), false) => (format!("Press ⏎ again to install {}", h.name), p.accent, p.crust),
-        (false, _, true) => ("Install from the AUR  (⏎, after reading the PKGBUILD)".to_string(), p.accent.mix(p.base, 0.2), p.crust),
-        (false, _, false) => ("Install  (⏎)".to_string(), p.accent, p.crust),
+    let (label, kind, left, lc, keys): (String, BtnKind, String, Rgb, &[(&str, &str)]) = match (h.installed, st.armed, h.aur()) {
+        (true, _, _) if protected => ("Dusk needs it, so it stays".into(), BtnKind::Off, "Can't be uninstalled here".into(), k.quiet, &[("w", "website"), ("h", "back"), ("?", "all keys")]),
+        (true, Some("remove"), _) => (format!("Uninstall {}?", h.name), BtnKind::Danger, "Press again to uninstall".into(), p.red, &[("x", "uninstall"), ("Esc", "keep")]),
+        (true, _, _) => ("Uninstall".into(), BtnKind::Plain, "Installed".into(), p.green, &[("x", "uninstall"), ("h", "back"), ("?", "all keys")]),
+        (false, Some("install"), true) => ("Build and install?".into(), BtnKind::Careful, "Press again to build it".into(), p.peach, &[("⏎", "install"), ("Esc", "cancel")]),
+        (false, Some("install"), false) => (format!("Install {}?", h.name), BtnKind::Main, "Press again to install".into(), p.accent, &[("⏎", "install"), ("Esc", "cancel")]),
+        (false, _, true) => ("Install from the AUR".into(), BtnKind::Main, "Read the PKGBUILD first".into(), p.peach, &[("⏎", "install"), ("h", "back"), ("?", "all keys")]),
+        (false, _, false) => ("Install".into(), BtnKind::Main, String::new(), p.accent, &[("⏎", "install"), ("h", "back"), ("?", "all keys")]),
     };
-    fill_rounded(cr, b.0, b.1, b.2, b.3, 10.0, bg);
-    let (lw, _) = ui.bold.measure(cr, &label);
-    ui.bold.draw(cr, &label, b.0 + (b.2 - lw) / 2.0, b.1 + b.3 / 2.0, fg);
-    footer(cr, ui, p, st, if h.installed { "x x uninstall · j k scroll · w website · h back" } else { "⏎ ⏎ install · j k scroll · w website · h back" });
+    k.btn(cr, action_button(), &label, kind, false, false);
+    foot(cr, k, st, &left, lc, keys);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bar(cr: &cairo::Context, p: &Palette, x0: f64, y: f64, w: f64, frac: Option<f32>, c: Rgb, tick: u64) {
-    fill_rounded(cr, x0, y, w, 6.0, 3.0, p.surface0);
+fn bar(cr: &cairo::Context, p: &Palette, (x0, y, w): (f64, f64, f64), frac: Option<f32>, c: Rgb, tick: u64) {
+    fill_rounded(cr, x0, y, w, 8.0, 4.0, p.surface1);
     match frac {
-        Some(f) => fill_rounded(cr, x0, y, (w * (f as f64 / 100.0)).clamp(6.0, w), 6.0, 3.0, c),
+        Some(f) => fill_rounded(cr, x0, y, (w * (f as f64 / 100.0)).clamp(8.0, w), 8.0, 4.0, c),
         // no percent (building): a small block sliding along
         None => {
             let pos = (tick % 40) as f64 / 40.0;
-            fill_rounded(cr, x0 + (w - 60.0) * pos, y, 60.0, 6.0, 3.0, c);
+            fill_rounded(cr, x0 + (w - 60.0) * pos, y, 60.0, 8.0, 4.0, c);
         }
     }
 }
 
-fn paint_activity(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
+const JOB_H: f64 = 120.0;
+
+/// Where the rows of earlier jobs start: under the running one and what waits.
+fn earlier_y(st: &St) -> f64 {
     let mut y = FIELD_Y;
+    if st.job.is_some() {
+        y += JOB_H + 12.0;
+    }
+    if !st.queue.is_empty() {
+        y += 28.0 + st.queue.len() as f64 * ROW1 + 8.0;
+    }
+    y + 28.0
+}
+
+fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
     let tick = dusk_pkg::now_ms() / 100;
-    match &st.job {
-        Some(j) => {
-            // the card for the job running now
-            let h = 128.0;
-            fill_rounded(cr, PAD, y, W - PAD * 2.0, h, 14.0, p.mantle);
-            let c = if j.question.is_some() { p.peach } else { p.accent };
-            ui.bold.draw_clipped(cr, &j.title(), PAD + 16.0, y + 20.0, W - PAD * 2.0 - 140.0, p.text);
-            let stage = match j.percent {
-                Some(pc) => format!("{} · {:.0} %", j.stage_label(), pc),
-                None => j.stage_label(),
-            };
-            let (sw, _) = ui.small.measure(cr, &stage);
-            ui.small.draw(cr, &stage, W - PAD - 16.0 - sw, y + 20.0, c);
-            // the steps it goes through
-            let steps: Vec<(&str, &str)> = if j.kind == "remove" { vec![("remove", "Remove"), ("hooks", "Finish")] } else if j.aur { vec![("sync", "Lists"), ("download", "Download"), ("build", "Build"), ("install", "Install"), ("hooks", "Finish")] } else { vec![("sync", "Lists"), ("download", "Download"), ("install", "Install"), ("hooks", "Finish")] };
-            let order = |s: &str| match s {
-                "sync" => 0,
-                "download" => 1,
-                "source" | "build" => 2,
-                "check" | "install" | "remove" => 3,
-                "hooks" => 4,
-                _ => 0,
-            };
-            let mut sx = PAD + 16.0;
-            for (key, label) in &steps {
-                let (done, now) = (order(key) < order(&j.stage), order(key) == order(&j.stage));
-                let col = if now { c } else if done { p.green } else { p.overlay0 };
-                let g = if done { G_CHECK } else { "•" };
-                let gw = ui.small.draw(cr, g, sx, y + 44.0, col);
-                let lw = (if now { ui.small.bold() } else { ui.small.sized(1.0) }).draw(cr, label, sx + gw + 4.0, y + 44.0, if now { p.text } else { col });
-                sx += gw + lw + 18.0;
-            }
-            bar(cr, p, PAD + 16.0, y + 62.0, W - PAD * 2.0 - 32.0, j.percent, c, tick);
-            let mut line = j.detail.clone();
+    let lit = st.history.get(st.hist_sel);
+    let mut y = FIELD_Y;
+    if let Some(j) = &st.job {
+        // the card for the job running now
+        k.card(cr, INSET, y, W - INSET * 2.0, JOB_H);
+        let c = if j.question.is_some() { p.peach } else { p.accent };
+        let pc = j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default();
+        let nw = k.n.measure(cr, &pc).0;
+        k.n.draw(cr, &pc, W - EDGE - nw, y + 25.0, p.text);
+        k.t.draw_clipped(cr, &j.title(), EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
+        let (msg, mc) = if let Some(q) = &j.question {
+            (format!("Waiting for your answer: {q}"), p.peach)
+        } else if !j.note.is_empty() {
+            (j.note.clone(), p.peach)
+        } else {
+            let mut parts = vec![j.stage_label()];
             if !j.speed.is_empty() && matches!(j.stage.as_str(), "download" | "source") {
-                line = format!("{line} · {}", j.speed);
+                parts.push(j.speed.clone());
             }
-            ui.small.draw_clipped(cr, &line, PAD + 16.0, y + 86.0, W - PAD * 2.0 - 32.0, p.subtext0);
-            let msg = if let Some(q) = &j.question {
-                (format!("Waiting for your answer: {q}"), p.peach)
-            } else if !j.note.is_empty() {
-                (j.note.clone(), p.peach)
-            } else if st.armed == Some("stop") {
-                ("Press x again to stop it (nothing has changed yet)".to_string(), p.red)
+            if !j.detail.is_empty() {
+                parts.push(j.detail.clone());
+            }
+            (parts.join(" · "), p.subtext0)
+        };
+        k.s.draw_clipped(cr, &msg, EDGE, y + 44.0, W - EDGE * 2.0 - nw - 12.0, mc);
+        bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), j.percent, c, tick);
+        // the steps it goes through
+        let steps: Vec<(&str, &str)> = if j.kind == "remove" { vec![("remove", "Remove"), ("hooks", "Finish")] } else if j.aur { vec![("sync", "Lists"), ("download", "Download"), ("build", "Build"), ("install", "Install"), ("hooks", "Finish")] } else { vec![("sync", "Lists"), ("download", "Download"), ("install", "Install"), ("hooks", "Finish")] };
+        let order = |s: &str| match s {
+            "sync" => 0,
+            "download" => 1,
+            "source" | "build" => 2,
+            "check" | "install" | "remove" => 3,
+            "hooks" => 4,
+            _ => 0,
+        };
+        let (mut sx, sy) = (EDGE, y + 96.0);
+        for (key, label) in &steps {
+            let (done, now) = (order(key) < order(&j.stage), order(key) == order(&j.stage));
+            if done {
+                k.i.draw_centered(cr, ui::G_CHECK, sx + 5.0, sy, p.green);
             } else {
-                (format!("Started {} · keeps going if you close this", ago(j.started)), p.overlay1)
-            };
-            ui.small.draw_clipped(cr, &msg.0, PAD + 16.0, y + 108.0, W - PAD * 2.0 - 32.0, msg.1);
-            y += h + 12.0;
+                fill_rounded(cr, sx + 2.0, sy - 3.0, 6.0, 6.0, 3.0, if now { c } else { p.surface2 });
+            }
+            let lw = (if now { &k.sb } else { &k.s }).draw(cr, label, sx + 16.0, sy, if now { p.text } else if done { p.subtext0 } else { k.quiet });
+            sx += 16.0 + lw + 22.0;
         }
-        None => {
-            fill_rounded(cr, PAD, y, W - PAD * 2.0, 52.0, 14.0, p.mantle);
-            ui.small.draw(cr, "Nothing installing right now.", PAD + 16.0, y + 26.0, p.overlay1);
-            y += 64.0;
-        }
+        k.right(cr, &format!("started {}", ago(j.started)), W - EDGE, sy, k.quiet);
+        y += JOB_H + 12.0;
     }
     // ---- waiting
     if !st.queue.is_empty() {
-        ui.small.bold().draw(cr, "WAITING", PAD + 2.0, y + 8.0, p.overlay1);
-        y += 20.0;
+        k.caption(cr, EDGE, y + 14.0, "Next");
+        y += 28.0;
         for q in &st.queue {
-            ui.font.draw_clipped(cr, &q.title(), PAD + 22.0, y + 12.0, W - PAD * 2.0 - 30.0, p.subtext1);
-            ui.small.draw(cr, "•", PAD + 8.0, y + 12.0, p.overlay0);
-            y += 26.0;
+            let cy = y + ROW1 / 2.0;
+            k.i.draw_centered(cr, if q.aur { G_AUR } else { G_PKG }, EDGE + 8.0, cy, if q.aur { p.mauve } else { p.sky });
+            let rw = k.right(cr, "waiting", W - EDGE, cy, k.quiet);
+            k.one(cr, 48.0, cy, W - 48.0 - EDGE - rw - 10.0, &q.title(), RowState::Rest);
+            y += ROW1;
         }
-        y += 6.0;
+        y += 8.0;
     }
     // ---- earlier
     if !st.history.is_empty() {
-        ui.small.bold().draw(cr, "EARLIER", PAD + 2.0, y + 8.0, p.overlay1);
-        y += 20.0;
+        k.caption(cr, EDGE, y + 14.0, "Earlier");
+        y += 28.0;
         for (i, h) in st.history.iter().enumerate() {
-            if y + 28.0 > H - FOOT - 4.0 {
+            if y + ROW1 > H - FOOT - 4.0 {
                 break;
             }
-            if i == st.hist_sel {
-                fill_rounded(cr, PAD - 4.0, y, W - PAD * 2.0 + 8.0, 28.0, 8.0, p.surface0);
-            }
+            let s = RowState::of(i == st.hist_sel, false);
+            k.row(cr, INSET, y, W - INSET * 2.0, ROW1, s);
+            let cy = y + ROW1 / 2.0;
             let (g, c) = match h.state.as_str() {
-                "done" => (G_CHECK, p.green),
-                "cancelled" => (G_STOP, p.overlay1),
+                "done" => (ui::G_CHECK, p.green),
+                "cancelled" => (G_STOP, k.quiet),
                 _ => (G_CROSS, p.red),
             };
-            ui.small.draw_centered(cr, g, PAD + 10.0, y + 14.0, c);
-            let when = ago(if h.ended > 0 { h.ended } else { h.id });
-            let (ww, _) = ui.small.measure(cr, &when);
-            ui.small.draw(cr, &when, W - PAD - ww, y + 14.0, p.overlay0);
+            k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
+            let rw = k.right(cr, &ago(if h.ended > 0 { h.ended } else { h.id }), W - EDGE, cy, k.quiet_on(s));
             let what = match (&h.error, h.state.as_str()) {
                 (Some(e), "failed") => format!("{}: {e}", h.title().replacen("Installing", "Couldn't install", 1).replacen("Removing", "Couldn't remove", 1)),
                 (_, "cancelled") => format!("{} (stopped)", h.title().replacen("Installing", "Install", 1)),
                 _ => h.title(),
             };
-            ui.font.draw_clipped(cr, &what, PAD + 26.0, y + 14.0, W - PAD * 2.0 - 40.0 - ww, if h.state == "failed" { p.red.mix(p.text, 0.3) } else { p.subtext1 });
-            y += 30.0;
+            k.one(cr, 48.0, cy, W - 48.0 - EDGE - rw - 10.0, &what, s);
+            y += ROW1;
         }
     }
     if st.queue.is_empty() && st.history.is_empty() && st.job.is_none() {
-        ui.small.draw(cr, &format!("{G_WARN}  Installs and removals you start show up here."), PAD + 4.0, y + 10.0, p.overlay1);
+        k.empty(cr, W, (FIELD_Y + H - FOOT) / 2.0, G_PKG, "Nothing has been installed yet", "What you install or remove shows up here");
     }
+
+    let left = match (st.armed, lit.map(|h| h.state.as_str()), &st.job) {
+        (Some("stop"), _, _) => ("Press again to stop it".to_string(), p.red),
+        (_, Some("failed"), _) => ("It didn't work".to_string(), p.red),
+        (_, _, Some(j)) => (j.stage_label(), p.accent),
+        (_, Some("cancelled"), _) => ("You stopped it".to_string(), p.subtext0),
+        (_, Some(_), _) => ("Done".to_string(), p.green),
+        _ => (String::new(), p.accent),
+    };
+    let stop = st.job.as_ref().is_some_and(|j| j.can_stop());
+    let mut keys: Vec<(&str, &str)> = vec![];
+    if st.armed == Some("stop") {
+        keys = vec![("x", "stop it"), ("Esc", "let it run")];
+    } else {
+        if lit.is_some() {
+            keys.push(("⏎", if lit.is_some_and(|h| h.state == "failed") { "see why" } else { "log" }));
+        }
+        if lit.is_some_and(|h| h.state != "done") {
+            keys.push(("r", "retry"));
+        }
+        if stop {
+            keys.push(("x", "stop"));
+        }
+        keys.push(("?", "all keys"));
+    }
+    foot(cr, k, st, &left.0, left.1, &keys);
     Ok(())
 }
 

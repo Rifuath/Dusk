@@ -1,6 +1,6 @@
 //! The look shared by the lock screen and the login screen (dusk-greet): the wallpaper, your
 //! picture and name in the middle, the password field (accent, shakes when wrong) with a tag
-//! under it, the status line top-right, and what's playing.
+//! under it, the status line top-right (on its own dark shade), and what's playing.
 
 use chrono::Local;
 use dusk_core::x::{self, Font, Res, Xc};
@@ -13,7 +13,6 @@ use x11rb::protocol::xproto::{Gcontext, Window};
 pub const CARD_H: f64 = 84.0;
 
 pub const G_ENTER: &str = "\u{f0054}";
-pub const G_CAPS: &str = "\u{f0632}";
 /// How long a wrong password shakes the field.
 pub const SHAKE: Duration = Duration::from_millis(480);
 pub const G_MUSIC: &str = "\u{f075a}";
@@ -298,27 +297,31 @@ pub fn circle_image(cr: &cairo::Context, img: &cairo::ImageSurface, cx: f64, cy:
     Ok(())
 }
 
-/// The top-right corner, drawn right to left: time, Wi-Fi, battery, keyboard layout.
+/// The top-right corner: keyboard layout, battery, Wi-Fi, time, on a dark shade so they read
+/// over any wallpaper.
 pub fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
-    let y = 16.0;
-    let mut x = mw - 16.0;
-    let mut put = |text: &str, font: &Font, gap: f64| {
-        let (w, _) = font.measure(cr, text);
-        x -= w;
-        font.draw(cr, text, x, y + 1.0, Rgb(0, 0, 0));
-        font.draw(cr, text, x, y, ui.fg);
-        x -= gap;
-    };
-    put(&status_time(&ui.clock_fmt), &ui.bar, 18.0);
-    if let Some(w) = wifi_signal() {
-        put(w.map(glyphs::wifi).unwrap_or(glyphs::WIFI_OFF), &ui.glyph, 16.0);
+    // (text, its font, the gap after it), left to right
+    let mut parts: Vec<(String, &Font, f64)> = vec![];
+    if !ui.kb.is_empty() {
+        parts.push((ui.kb.clone(), &ui.bar, 14.0));
     }
     if let Some(b) = dusk_core::sys::battery() {
-        put(&format!("{}%", b.percent), &ui.bar, 7.0);
-        put(glyphs::battery(b.percent, b.charging), &ui.glyph, 16.0);
+        parts.push((glyphs::battery(b.percent, b.charging).to_string(), &ui.glyph, 5.0));
+        parts.push((format!("{} %", b.percent), &ui.bar, 14.0));
     }
-    if !ui.kb.is_empty() {
-        put(&ui.kb, &ui.bar, 0.0);
+    if let Some(w) = wifi_signal() {
+        parts.push((w.map(glyphs::wifi).unwrap_or(glyphs::WIFI_OFF).to_string(), &ui.glyph, 14.0));
+    }
+    parts.push((status_time(&ui.clock_fmt), &ui.bar, 0.0));
+    let total: f64 = parts.iter().map(|(t, f, gap)| f.measure(cr, t).0 + gap).sum();
+    let (w, h) = (total + 32.0, 32.0);
+    let (x0, y0) = (mw - 12.0 - w, 12.0);
+    rgba(cr, ui.pal.crust, 0.62);
+    x::rounded(cr, x0, y0, w, h, h / 2.0);
+    let _ = cr.fill();
+    let mut x = x0 + 16.0;
+    for (t, f, gap) in &parts {
+        x += f.draw(cr, t, x, y0 + h / 2.0, ui.fg) + gap;
     }
 }
 
@@ -379,24 +382,19 @@ pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cai
             (false, false) => match ui.login.as_ref().filter(|l| l.nav) {
                 Some(l) if l.focus.is_some() => rgba(&cr, ui.glass, 0.22),
                 Some(_) => rgba(&cr, p.accent, 0.95),
-                None => rgba(&cr, p.accent, 0.45),
+                None => rgba(&cr, p.accent, 0.7),
             },
         }
-        cr.set_line_width(1.5);
-        x::rounded(&cr, px + 0.75, py + 0.75, PILL_W - 1.5, PILL_H - 1.5, PILL_H / 2.0);
+        cr.set_line_width(2.0);
+        x::rounded(&cr, px + 1.0, py + 1.0, PILL_W - 2.0, PILL_H - 2.0, PILL_H / 2.0 - 1.0);
         cr.stroke()?;
         let (bx, br) = (px + PILL_W - PILL_H / 2.0, PILL_H / 2.0 - 6.0);
-        let mut end = bx - br - 8.0;
+        let end = bx - br - 8.0;
         if typing {
             rgba(&cr, p.accent, if checking { 0.45 } else { 1.0 });
             cr.arc(bx, fy, br, 0.0, std::f64::consts::TAU);
             cr.fill()?;
             ui.small.draw_centered(&cr, G_ENTER, bx, fy, p.crust);
-        }
-        if ui.caps {
-            let (w, _) = ui.small.measure(&cr, G_CAPS);
-            ui.small.draw(&cr, G_CAPS, end - w, fy, p.peach);
-            end -= w + 8.0;
         }
         if !typing {
             ui.hint.draw_centered(&cr, "Enter Password", cx + dx, fy, ui.dim);
@@ -421,20 +419,19 @@ pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cai
         };
         if let Some((text, c)) = tag {
             let (tw, _) = ui.small.measure(&cr, &text);
-            let dot = c != ui.dim;
-            let w = tw + 24.0 + if dot { 12.0 } else { 0.0 };
+            let dot = ui.status != Status::Checking;
+            let w = tw + 24.0 + if dot { 20.0 } else { 0.0 };
             let (tx0, ty) = (cx - w / 2.0, fy + PILL_H / 2.0 + 10.0);
-            rgba(&cr, p.crust, 0.62);
-            x::rounded(&cr, tx0, ty, w, 24.0, 12.0);
+            rgba(&cr, p.crust, 0.72);
+            x::rounded(&cr, tx0, ty, w, 26.0, 13.0);
             cr.fill()?;
             let mut x0 = tx0 + 12.0;
             if dot {
-                x::set(&cr, c);
-                cr.arc(x0 + 3.0, ty + 12.0, 3.0, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                x0 += 12.0;
+                // a sign as well as a colour
+                ui.small.draw_centered(&cr, dusk_core::ui::G_ALERT, x0 + 7.0, ty + 13.0, c);
+                x0 += 20.0;
             }
-            ui.small.draw(&cr, &text, x0, ty + 12.0, ui.fg);
+            ui.small.draw(&cr, &text, x0, ty + 13.0, if dot { c } else { ui.fg });
         }
 
         if let Some(l) = &ui.login {
@@ -544,18 +541,18 @@ fn draw_login(cr: &cairo::Context, ui: &Ui, l: &Login, mw: f64, mh: f64) -> Res<
 pub fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, x0: f64, y0: f64) -> Res<()> {
     let p = &ui.pal;
     let w = CARD_W;
-    rgba(cr, p.crust, 0.66);
-    x::rounded(cr, x0, y0, w, CARD_H, 18.0);
+    rgba(cr, p.crust, 0.72);
+    x::rounded(cr, x0, y0, w, CARD_H, 16.0);
     cr.fill()?;
     rgba(cr, ui.glass, 0.14);
     cr.set_line_width(1.0);
-    x::rounded(cr, x0 + 0.5, y0 + 0.5, w - 1.0, CARD_H - 1.0, 18.0);
+    x::rounded(cr, x0 + 0.5, y0 + 0.5, w - 1.0, CARD_H - 1.0, 15.5);
     cr.stroke()?;
 
     let art = 60.0;
     let (ax, ay) = (x0 + 12.0, y0 + (CARD_H - art) / 2.0);
     cr.save()?;
-    x::rounded(cr, ax, ay, art, art, 12.0);
+    x::rounded(cr, ax, ay, art, art, 8.0);
     cr.clip();
     match &m.art {
         Some(a) => {
@@ -633,6 +630,10 @@ mod picture {
         });
         let mut ui = Ui::new(&cfg, "alex".into(), face, wall.is_some());
         ui.display_name = "Alex Rivera".into();
+        if std::env::var("DUSK_LOCK_CAPS").is_ok() {
+            (ui.caps, ui.pass) = (true, "example".into());
+            ui.media = Some(Media { player: "mpv".into(), playing: true, title: "Weightless".into(), artist: "Marconi Union".into(), art: None });
+        }
         let mon = x::Rect { x: 0, y: 0, w: 1920, h: 1080 };
         let bg = background(wall.as_deref(), cfg.lock.blur, &ui.pal, 1920, 1080, &[mon]);
         let surf = paint_screen(&bg, &mon, &ui).unwrap();

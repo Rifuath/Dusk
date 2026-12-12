@@ -6,14 +6,15 @@
 //!   Clean:        Space tick · c or ⏎ clean (twice: it asks first) · j past the end: the button
 //!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x delete (twice)
 //!   Big files:    ⏎ open · o show in Files · x delete (twice)
-//!   r look again  q Esc close
+//!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
 use dusk_core::storage::{self, human, Cleaner, Scan};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -21,20 +22,34 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const W: f64 = 520.0;
-const H: f64 = 640.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const BAR_Y: f64 = 70.0;
-const TABS_Y: f64 = 90.0;
-const LIST_Y: f64 = 150.0;
-const FOOT: f64 = 30.0;
-const BTN_H: f64 = 34.0;
+const H: f64 = 736.0;
+const PAD: f64 = EDGE;
+const BAR_Y: f64 = TOP;
+const TABS_Y: f64 = 120.0;
+/// The folder you're in (or what a list is), above the rows.
+const PATH_Y: f64 = 174.0;
+
+const CLEAN_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Clean", &[("Space", "tick it"), ("c", "clean (twice)")]),
+    ("Anywhere", ANY),
+];
+const SPACE_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("l", "into the folder"), ("h", "up a folder"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "delete (twice)")]),
+    ("Anywhere", ANY),
+];
+const BIG_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "delete (twice)")]),
+    ("Anywhere", ANY),
+];
+const ANY: &[(&str, &str)] = &[("r", "look again"), ("?", "this list"), ("Esc", "back, then close"), ("q", "close")];
 
 const G_DISK: &str = "\u{f02ca}";
 const G_FOLDER: &str = "\u{f024b}";
 const G_FILE: &str = "\u{f0214}";
 const G_FILES: &str = "\u{f0222}";
-const G_CHECK: &str = "\u{f012c}";
 const G_UP: &str = "\u{f0141}";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,22 +110,31 @@ impl St {
 }
 
 fn row_h(t: Tab) -> f64 {
-    match t {
-        Tab::Clean => 40.0,
-        Tab::Space => 34.0,
-        Tab::Big => 42.0,
+    if t == Tab::Space {
+        ROW1
+    } else {
+        ROW
+    }
+}
+
+fn list_y(t: Tab) -> f64 {
+    if t == Tab::Clean {
+        160.0
+    } else {
+        194.0
     }
 }
 
 fn list_bottom(t: Tab) -> f64 {
-    match t {
-        Tab::Clean => H - PAD - FOOT - BTN_H - 10.0,
-        _ => H - PAD - FOOT,
+    if t == Tab::Clean {
+        btn().1 - 8.0
+    } else {
+        H - FOOT - 8.0
     }
 }
 
 fn visible(t: Tab) -> usize {
-    ((list_bottom(t) - LIST_Y) / row_h(t)).floor() as usize
+    ((list_bottom(t) - list_y(t)) / row_h(t)) as usize
 }
 
 fn home() -> PathBuf {
@@ -241,8 +265,7 @@ fn clean(tx: &Sender<Msg>, st: &St) {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let ui = Ui { font: Font::new(&cfg.font), bold: Font::new(&cfg.font).bold(), small: Font::new(&cfg.font).sized(0.88), icon: Font::new(&cfg.font).sized(1.4), row_icon: Font::new(&cfg.font).sized(1.15) };
+    let k = Kit::new(cfg);
     let rect = place(&xc, args, W as u16, H as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk storage")?;
@@ -272,7 +295,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &ui, &p, st)?;
+            paint(&cr, &k, st)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -300,6 +323,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let msg = match msg {
+            Msg::X(e) => match k.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
         };
         match msg {
             Msg::Progress(n) => st.files_seen = n,
@@ -355,13 +385,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                let (c, ctrl) = keymap.lookup(e.detail, e.state);
                 let i = st.i();
                 let n = count(&st);
                 let last = n.saturating_sub(1);
                 // anything but the same key again disarms
                 let armed = st.armed.take();
-                match (k, ctrl) {
+                match (c, ctrl) {
+                    (Key::Char('?'), _) => k.open_help(&xc, win, "Storage", [CLEAN_KEYS, SPACE_KEYS, BIG_KEYS][i])?,
+                    // Esc keeps what was about to go
+                    (Key::Escape, _) if armed.is_some() => {}
                     // Esc: up a folder on the Space tab, else close; q always closes
                     (Key::Escape, _) if st.tab == Tab::Space && !st.cwd.is_empty() => {
                         st.cwd.pop();
@@ -499,7 +532,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                                 }
                                 _ => {}
                             }
-                        } else if st.tab == Tab::Space && (TABS_Y + 32.0..LIST_Y).contains(&y) && !st.cwd.is_empty() {
+                        } else if st.tab == Tab::Space && (PATH_Y - 14.0..list_y(Tab::Space)).contains(&y) && !st.cwd.is_empty() {
                             // the path line: up one
                             st.cwd.pop();
                             st.sel[1] = 0;
@@ -603,20 +636,12 @@ fn follow(st: &mut St) {
     }
 }
 
-fn tab_rects() -> Vec<(Tab, f64, f64)> {
-    let w = (W - PAD * 2.0 - 8.0) / 3.0;
-    TABS.iter().enumerate().map(|(i, (t, _))| (*t, PAD + i as f64 * (w + 4.0), w)).collect()
-}
-
 fn tab_at(x: f64, y: f64) -> Option<Tab> {
-    if !(TABS_Y..TABS_Y + 30.0).contains(&y) {
-        return None;
-    }
-    tab_rects().into_iter().find(|(_, tx, w)| x >= *tx && x < tx + w).map(|(t, ..)| t)
+    Kit::tab_at(PAD, TABS_Y, W - PAD * 2.0, 3, x, y).map(|i| TABS[i].0)
 }
 
 fn btn() -> (f64, f64, f64, f64) {
-    (PAD, H - PAD - FOOT - BTN_H, W - PAD * 2.0, BTN_H)
+    (PAD, H - FOOT - 12.0 - BTN, W - PAD * 2.0, BTN)
 }
 
 fn in_btn(x: f64, y: f64) -> bool {
@@ -625,276 +650,229 @@ fn in_btn(x: f64, y: f64) -> bool {
 }
 
 fn row_at(st: &St, y: f64) -> Option<usize> {
-    if y < LIST_Y || y >= list_bottom(st.tab) {
+    if y < list_y(st.tab) || y >= list_bottom(st.tab) {
         return None;
     }
-    let r = st.top[st.i()] + ((y - LIST_Y) / row_h(st.tab)) as usize;
+    let r = st.top[st.i()] + ((y - list_y(st.tab)) / row_h(st.tab)) as usize;
     (r < count(st)).then_some(r)
 }
 
-struct Ui {
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
-    row_icon: Font,
-}
-
-fn paint(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
-
-    // ---- header
-    let (ax, ay) = (PAD + 20.0, PAD + HEAD / 2.0);
-    x::set(cr, p.accent);
-    cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.icon.draw_centered(cr, G_DISK, ax, ay, p.crust);
-    ui.bold.draw(cr, "Storage", ax + 32.0, ay - 9.0, p.text);
+fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
     let (total, free) = st.free;
     let sub = match &st.scan {
-        Some(s) => format!("{} free of {} · your home folder {}", human(free), human(total), human(s.root.size)),
-        None => format!("{} free of {} · looking… {} files", human(free), human(total), st.files_seen),
+        Some(s) => format!("Your home folder: {}", human(s.root.size)),
+        None => format!("Looking… {} files", st.files_seen),
     };
-    ui.small.draw_clipped(cr, &sub, ax + 32.0, ay + 10.0, W - ax - 32.0 - 90.0, p.overlay1);
-    let (kw, _) = ui.small.measure(cr, "Esc");
-    let (cw, _) = ui.small.measure(cr, "close");
-    let kx = W - PAD - cw - 6.0 - kw - 10.0;
-    fill_rounded(cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-    ui.small.draw(cr, "Esc", kx + 5.0, ay, p.subtext1);
-    ui.small.draw(cr, "close", kx + kw + 16.0, ay, p.overlay1);
+    k.head(cr, W, G_DISK, p.accent, "Storage", &sub, &format!("{} of {} free", human(free), human(total)));
 
     // ---- the disk: used, and (Clean) what the ticked ones would free
     let bw = W - PAD * 2.0;
-    fill_rounded(cr, PAD, BAR_Y, bw, 8.0, 4.0, p.mantle);
+    let gain = if st.tab == Tab::Clean { ticked_size(st) } else { 0 };
+    fill_rounded(cr, PAD, BAR_Y, bw, 12.0, 6.0, p.surface1);
+    let mut left = 1.0;
     if total > 0 {
         let used = (total - free) as f64 / total as f64;
-        fill_rounded(cr, PAD, BAR_Y, (bw * used).max(8.0), 8.0, 4.0, if used > 0.9 { p.peach } else { p.surface2 });
-        if st.tab == Tab::Clean {
-            let gain = (ticked_size(st) as f64 / total as f64).min(used);
-            if gain > 0.0 {
-                fill_rounded(cr, PAD + bw * (used - gain), BAR_Y, (bw * gain).max(4.0), 8.0, 4.0, p.accent);
-            }
+        left = 1.0 - used;
+        fill_rounded(cr, PAD, BAR_Y, (bw * used).max(12.0), 12.0, 6.0, if left < 0.1 { p.peach } else { p.surface2 });
+        let g = (gain as f64 / total as f64).min(used);
+        if g > 0.0 {
+            let gw = (bw * g).max(6.0);
+            fill_rounded(cr, PAD + bw * used - gw, BAR_Y, gw, 12.0, 3.0, p.accent);
         }
     }
-
-    // ---- tabs
-    for (n, (t, tx, w)) in tab_rects().into_iter().enumerate() {
-        let on = t == st.tab;
-        fill_rounded(cr, tx, TABS_Y, w, 30.0, 9.0, if on { p.accent.mix(p.base, 0.8) } else { p.mantle });
-        let label = TABS[n].1;
-        let f = if on { &ui.bold } else { &ui.font };
-        let (lw, _) = f.measure(cr, label);
-        f.draw(cr, label, tx + (w - lw) / 2.0, TABS_Y + 15.0, if on { p.accent } else { p.subtext0 });
-        ui.small.draw(cr, &(n + 1).to_string(), tx + w - 14.0, TABS_Y + 15.0, p.overlay0);
+    if gain > 0 {
+        k.s.draw(cr, &format!("Cleaning gives you {}: {} free", human(gain), human(free + gain)), PAD, 104.0, p.accent);
+    } else if left < 0.1 {
+        k.s.draw(cr, "Almost full", PAD, 104.0, p.peach);
+    } else if st.tab == Tab::Clean {
+        k.s.draw(cr, "Tick what may go: each says what it is", PAD, 104.0, k.quiet);
     }
+    let tabs: Vec<(&str, String)> = TABS.iter().map(|(_, n)| (*n, String::new())).collect();
+    k.tabs(cr, PAD, TABS_Y, bw, &tabs, st.i(), None);
 
     match st.tab {
-        Tab::Clean => paint_clean(cr, ui, p, st)?,
-        Tab::Space => paint_space(cr, ui, p, st)?,
-        Tab::Big => paint_big(cr, ui, p, st)?,
+        Tab::Clean => paint_clean(cr, k, st)?,
+        Tab::Space => paint_space(cr, k, st)?,
+        Tab::Big => paint_big(cr, k, st)?,
     }
+    let v = visible(st.tab);
+    k.scroll(cr, W, list_y(st.tab), v as f64 * row_h(st.tab), st.top[st.i()].min(count(st).saturating_sub(v)), v, count(st));
 
-    // scrollbar
-    let (n, v) = (count(st), visible(st.tab));
-    if n > v {
-        let room = list_bottom(st.tab) - LIST_Y;
-        let bh = (room * v as f64 / n as f64).max(20.0);
-        let by = LIST_Y + (room - bh) * (st.top[st.i()] as f64 / (n - v) as f64).min(1.0);
-        fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
+    // ---- the key line: what just happened, what's asked, or where you are
+    let root = st.cleaners.iter().zip(&st.ticked).any(|(c, t)| *t && c.root && c.size.unwrap_or(0) > 0);
+    if let Some((t, err, _)) = &st.note {
+        k.foot(cr, W, H, t, if *err { p.red } else { p.green }, &[("?", "all keys")]);
+        return Ok(());
     }
-
-    // ---- footer: a note, or the keys for now
-    let (line, c) = if let Some((t, err, _)) = &st.note {
-        (t.clone(), if *err { p.red } else { p.green })
-    } else if let Some((tab, _)) = st.armed.filter(|a| a.0 != Tab::Clean) {
-        let what = selected_path(st).map(|p| tilde_path(&p)).unwrap_or_default();
-        let _ = tab;
-        (format!("Press x again to delete {what} for good"), p.red)
-    } else if let Some(b) = &st.busy {
-        (format!("{b}…"), p.yellow)
-    } else {
-        let keys = match (st.tab, st.on_btn) {
-            (Tab::Clean, true) => "⏎ clean (it asks first) · k back to the list · Tab · q",
-            (Tab::Clean, false) => "j k move · Space tick · c clean · Tab: Space, Big files · q",
-            (Tab::Space, _) => "l open · h up · o show in Files · x delete · Tab · q close",
-            (Tab::Big, _) => "⏎ open · o show in Files · x delete · Tab · q",
-        };
-        (keys.to_string(), p.overlay0)
-    };
-    let (lw, _) = ui.small.measure(cr, &line);
-    ui.small.draw_clipped(cr, &line, ((W - lw) / 2.0).max(PAD), H - PAD - FOOT / 2.0 + 4.0, W - PAD * 2.0, c);
+    if let Some((tab, _)) = st.armed {
+        if tab == Tab::Clean {
+            k.foot(cr, W, H, if root { "Press again (asks your password)" } else { "Press again to clean for good" }, p.red, &[("c", "clean"), ("Esc", "keep")]);
+        } else {
+            let what = selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            k.foot(cr, W, H, &format!("Press again: deletes {what} for good"), p.red, &[("x", "delete"), ("Esc", "keep")]);
+        }
+        return Ok(());
+    }
+    if let Some(b) = &st.busy {
+        k.foot(cr, W, H, &format!("{b}…"), p.accent, &[("?", "all keys")]);
+        return Ok(());
+    }
+    let es = if st.tab == Tab::Space { entries(st) } else { vec![] };
+    match st.tab {
+        Tab::Clean if st.on_btn => k.foot(cr, W, H, "It asks once more", p.subtext0, &[("⏎", "clean"), ("k", "the list"), ("?", "all keys")]),
+        Tab::Clean => k.foot(cr, W, H, st.cleaners.get(st.sel[0]).map_or("", |c| c.title), p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
+        Tab::Space => {
+            let here = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).map_or(0, |d| d.size);
+            match es.get(st.sel[1]) {
+                Some(e) => {
+                    let (name, c, keys): (String, Rgb, &[(&str, &str)]) = match e {
+                        Entry::Dir(n, _) => (n.clone(), p.blue, &[("l", "open"), ("h", "up"), ("x", "delete"), ("?", "all keys")]),
+                        Entry::File(n, _) => (n.clone(), p.subtext0, &[("⏎", "open"), ("x", "delete"), ("?", "all keys")]),
+                        Entry::Small(n, _) => (format!("{n} small files"), p.subtext0, &[("o", "show in Files"), ("?", "all keys")]),
+                    };
+                    k.foot(cr, W, H, &format!("{name} · {:.0} %", size_of(e) as f64 / here.max(1) as f64 * 100.0), c, keys);
+                }
+                None => k.foot(cr, W, H, "", p.accent, &[("h", "up"), ("?", "all keys")]),
+            }
+        }
+        Tab::Big => {
+            let name = selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            k.foot(cr, W, H, &name, p.subtext0, &[("⏎", "open"), ("x", "delete"), ("?", "all keys")]);
+        }
+    }
     Ok(())
 }
 
-fn row_bg(cr: &cairo::Context, p: &Palette, y: f64, h: f64, sel: bool, hot: bool, armed: bool) {
+/// A row's fill; red when the next x deletes it.
+fn row_bg(cr: &cairo::Context, k: &Kit, y: f64, h: f64, s: RowState, armed: bool) -> Rgb {
     if armed {
-        fill_rounded(cr, PAD - 4.0, y + 1.0, W - PAD * 2.0 + 8.0, h - 2.0, 10.0, p.red.mix(p.base, 0.8));
-    } else if sel || hot {
-        fill_rounded(cr, PAD - 4.0, y + 1.0, W - PAD * 2.0 + 8.0, h - 2.0, 10.0, if sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
+        let c = k.p.red.mix(k.p.base, 0.8);
+        fill_rounded(cr, INSET, y, W - INSET * 2.0, h, 8.0, c);
+        return c;
     }
-}
-
-/// A size bar: `share` of the parent, in `c`.
-fn share_bar(cr: &cairo::Context, p: &Palette, x: f64, cy: f64, share: f64, c: Rgb) {
-    fill_rounded(cr, x, cy - 2.5, 64.0, 5.0, 2.5, p.mantle);
-    if share > 0.0 {
-        fill_rounded(cr, x, cy - 2.5, (64.0 * share).max(5.0), 5.0, 2.5, c);
-    }
+    k.row(cr, INSET, y, W - INSET * 2.0, h, s)
 }
 
 const COLOURS: fn(&Palette) -> [Rgb; 5] = |p| [p.sky, p.lavender, p.peach, p.yellow, p.pink];
 
-fn paint_clean(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
-    ui.small.draw(cr, "Ticked: things that come back by themselves · the rest is your call", PAD, TABS_Y + 30.0 + 14.0, p.overlay1);
-    let h = row_h(Tab::Clean);
-    let cols = COLOURS(p);
+fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
     for (n, r) in (st.top[0]..st.cleaners.len()).take(visible(Tab::Clean)).enumerate() {
         let c = &st.cleaners[r];
-        let y = LIST_Y + n as f64 * h;
-        let sel = r == st.sel[0] && !st.on_btn;
+        let y = list_y(Tab::Clean) + n as f64 * ROW;
+        let s = RowState::of(r == st.sel[0] && !st.on_btn, st.hover == Some(r));
         let empty = c.size == Some(0);
-        row_bg(cr, p, y, h, sel, st.hover == Some(r), false);
-        let cy = y + h / 2.0;
-        // the tick
+        row_bg(cr, k, y, ROW, s, false);
+        let cy = y + ROW / 2.0;
         let on = st.ticked[r] && !empty;
-        let bx = PAD + 2.0;
-        fill_rounded(cr, bx, cy - 9.0, 18.0, 18.0, 5.0, if on { p.accent } else { p.mantle });
-        if !on {
-            x::set(cr, if empty { p.surface1 } else { p.surface2 });
-            cr.set_line_width(1.0);
-            x::rounded(cr, bx + 0.5, cy - 8.5, 17.0, 17.0, 5.0);
-            cr.stroke()?;
-        } else {
-            ui.small.draw_centered(cr, G_CHECK, bx + 9.0, cy, p.crust);
-        }
-        let tx = PAD + 32.0;
+        k.tick(cr, EDGE, y + 15.0, on);
         let size = match c.size {
             None => "…".to_string(),
             Some(0) => "nothing".to_string(),
             Some(s) => human(s),
         };
-        let (sw, _) = ui.bold.measure(cr, &size);
-        let colour = if empty { p.overlay0 } else { cols[r % 5] };
-        (if c.size.is_some_and(|s| s > 0) { &ui.bold } else { &ui.small }).draw(cr, &size, W - PAD - sw, cy, if empty || c.size.is_none() { p.overlay0 } else { colour.mix(p.text, 0.3) });
-        let tf = if sel { &ui.bold } else { &ui.font };
-        tf.draw_clipped(cr, c.title, tx, cy - 8.0, W - PAD - sw - tx - 12.0, if empty { p.subtext0.mix(p.overlay0, 0.5) } else if sel { p.text } else { p.subtext1 });
-        ui.small.draw_clipped(cr, &c.sub, tx, cy + 9.0, W - PAD - tx - sw - 12.0, p.overlay1);
+        let f = if on { &k.b } else if empty { &k.s } else { &k.f };
+        let sw = f.measure(cr, &size).0;
+        f.draw(cr, &size, W - EDGE - sw, cy, if on { p.text } else if empty { k.quiet_on(s) } else { p.subtext0 });
+        k.two(cr, 52.0, cy, W - EDGE - sw - 52.0 - 12.0, c.title, &c.sub, s);
     }
     // the button
-    let b = btn();
     let n = ticked_size(st);
     let armed = st.armed == Some((Tab::Clean, usize::MAX));
-    let (label, bg, fg) = if let Some(what) = &st.busy {
-        (format!("{what}…"), p.surface0, p.overlay1)
+    let (label, kind) = if let Some(what) = &st.busy {
+        (format!("{what}…"), BtnKind::Off)
     } else if n == 0 {
-        ("Nothing ticked".to_string(), p.surface0, p.overlay1)
+        ("Nothing ticked".to_string(), BtnKind::Off)
     } else if armed {
-        let pw = st.cleaners.iter().zip(&st.ticked).any(|(c, t)| *t && c.root && c.size.unwrap_or(0) > 0);
-        (format!("Clean {} for good?{} Press again", human(n), if pw { " (asks for your password)" } else { "" }), p.red, p.crust)
+        (format!("Clean {} for good?", human(n)), BtnKind::Danger)
     } else {
-        (format!("Clean {}", human(n)), if st.hot_btn { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust)
+        (format!("Clean {}", human(n)), BtnKind::Main)
     };
-    fill_rounded(cr, b.0, b.1, b.2, b.3, 10.0, bg);
-    if st.on_btn {
-        x::set(cr, if armed { p.red } else { p.accent });
-        cr.set_line_width(1.5);
-        x::rounded(cr, b.0 - 3.0, b.1 - 3.0, b.2 + 6.0, b.3 + 6.0, 13.0);
-        cr.stroke()?;
-    }
-    let (lw, _) = ui.bold.measure(cr, &label);
-    ui.bold.draw_clipped(cr, &label, b.0 + ((b.2 - lw) / 2.0).max(10.0), b.1 + b.3 / 2.0, b.2 - 20.0, fg);
+    k.btn(cr, btn(), &label, kind, st.hot_btn, st.on_btn);
     Ok(())
 }
 
-fn paint_space(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
+fn looking(cr: &cairo::Context, k: &Kit, st: &St) {
+    k.empty(cr, W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_DISK, "Looking at your files…", &format!("{} so far", st.files_seen));
+}
+
+fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
     // where we are
-    let py = TABS_Y + 30.0 + 14.0;
-    let here = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd));
-    if !st.cwd.is_empty() {
-        ui.small.draw_centered(cr, G_UP, PAD + 5.0, py, p.overlay1);
-    }
-    ui.small.bold().draw_clipped(cr, &tilde(&st.cwd), PAD + if st.cwd.is_empty() { 0.0 } else { 14.0 }, py, W - PAD * 2.0 - 90.0, p.subtext1);
-    if let Some(d) = here {
-        let t = human(d.size);
-        let (tw, _) = ui.small.measure(cr, &t);
-        ui.small.draw(cr, &t, W - PAD - tw, py, p.overlay1);
-    }
-    let Some(d) = here else {
-        empty_state(cr, ui, p, "Looking at your files…", &format!("{} so far", st.files_seen));
+    let Some(d) = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)) else {
+        looking(cr, k, st);
         return Ok(());
     };
+    let mut x0 = EDGE;
+    if !st.cwd.is_empty() {
+        k.i.draw_centered(cr, G_UP, EDGE + 5.0, PATH_Y, k.quiet);
+        x0 += 18.0;
+    }
+    let size = human(d.size);
+    let sw = k.b.measure(cr, &size).0;
+    k.b.draw(cr, &size, W - EDGE - sw, PATH_Y, p.text);
+    k.b.draw_clipped(cr, &tilde(&st.cwd), x0, PATH_Y, W - EDGE - sw - x0 - 12.0, p.text);
     let es = entries(st);
     if es.is_empty() {
-        empty_state(cr, ui, p, "Nothing in here", "Press h to go back up.");
+        k.empty(cr, W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
     }
-    let h = row_h(Tab::Space);
     let armed = st.armed.filter(|a| a.0 == Tab::Space).map(|a| a.1);
     for (n, r) in (st.top[1]..es.len()).take(visible(Tab::Space)).enumerate() {
-        let y = LIST_Y + n as f64 * h;
-        let cy = y + h / 2.0;
-        let sel = r == st.sel[1];
-        row_bg(cr, p, y, h, sel, st.hover == Some(r), armed == Some(r));
+        let y = list_y(Tab::Space) + n as f64 * ROW1;
+        let cy = y + ROW1 / 2.0;
+        let s = RowState::of(r == st.sel[1], st.hover == Some(r));
+        row_bg(cr, k, y, ROW1, s, armed == Some(r));
         let (g, c, name) = match &es[r] {
             Entry::Dir(nm, _) => (G_FOLDER, p.blue, nm.clone()),
-            Entry::File(nm, _) => (G_FILE, p.overlay2, nm.clone()),
-            Entry::Small(k, _) => (G_FILES, p.overlay1, format!("{k} small files")),
+            Entry::File(nm, _) => (G_FILE, k.quiet, nm.clone()),
+            Entry::Small(n, _) => (G_FILES, k.quiet, format!("{n} small files")),
         };
-        ui.row_icon.draw_centered(cr, g, PAD + 10.0, cy, c);
+        k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
         let size = size_of(&es[r]);
-        let s = human(size);
-        let (sw, _) = ui.font.measure(cr, &s);
-        ui.font.draw(cr, &s, W - PAD - sw, cy, if sel { p.text } else { p.subtext0 });
-        let bx = W - PAD - 78.0 - 64.0;
-        share_bar(cr, p, bx, cy, if d.size > 0 { size as f64 / d.size as f64 } else { 0.0 }, if matches!(es[r], Entry::Dir(..)) { p.blue.mix(p.base, 0.2) } else { p.overlay1 });
-        let f = if sel { &ui.bold } else { &ui.font };
-        f.draw_clipped(cr, &name, PAD + 28.0, cy, bx - PAD - 40.0, if matches!(es[r], Entry::Small(..)) { p.overlay1 } else if sel { p.text } else { p.subtext1 });
+        let t = human(size);
+        let tw = k.f.measure(cr, &t).0;
+        k.f.draw(cr, &t, W - EDGE - tw, cy, p.text);
+        // every bar grows from the same line
+        let bx = W - EDGE - 80.0 - 120.0;
+        let share = if d.size > 0 { size as f64 / d.size as f64 } else { 0.0 };
+        fill_rounded(cr, bx, cy - 3.0, 120.0, 6.0, 3.0, if s.lit() { p.surface2 } else { p.surface1 });
+        if share > 0.0 {
+            fill_rounded(cr, bx, cy - 3.0, (120.0 * share).max(6.0), 6.0, 3.0, c);
+        }
+        k.one(cr, 48.0, cy, bx - 48.0 - 16.0, &name, s);
     }
     Ok(())
 }
 
-fn paint_big(cr: &cairo::Context, ui: &Ui, p: &Palette, st: &St) -> Res<()> {
-    let py = TABS_Y + 30.0 + 14.0;
-    ui.small.draw(cr, "Files of 50 MB or more in your home folder, biggest first", PAD, py, p.overlay1);
-    let Some(s) = &st.scan else {
-        empty_state(cr, ui, p, "Looking at your files…", &format!("{} so far", st.files_seen));
+fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
+    let Some(sc) = &st.scan else {
+        looking(cr, k, st);
         return Ok(());
     };
-    if s.big.is_empty() {
-        empty_state(cr, ui, p, "No big files", "Nothing of 50 MB or more in your home folder.");
+    if sc.big.is_empty() {
+        k.empty(cr, W, (list_y(Tab::Big) + H - FOOT) / 2.0, ui::G_CHECK, "No big files", "Nothing of 50 MB or more in your home folder");
         return Ok(());
     }
-    let h = row_h(Tab::Big);
+    k.caption_right(cr, W, PATH_Y, "50 MB or more", &sc.big.len().to_string());
     let armed = st.armed.filter(|a| a.0 == Tab::Big).map(|a| a.1);
-    for (n, r) in (st.top[2]..s.big.len()).take(visible(Tab::Big)).enumerate() {
-        let b = &s.big[r];
-        let y = LIST_Y + n as f64 * h;
-        let cy = y + h / 2.0;
-        let sel = r == st.sel[2];
-        row_bg(cr, p, y, h, sel, st.hover == Some(r), armed == Some(r));
-        ui.row_icon.draw_centered(cr, G_FILE, PAD + 10.0, cy, COLOURS(p)[r % 5]);
+    for (n, r) in (st.top[2]..sc.big.len()).take(visible(Tab::Big)).enumerate() {
+        let b = &sc.big[r];
+        let y = list_y(Tab::Big) + n as f64 * ROW;
+        let cy = y + ROW / 2.0;
+        let s = RowState::of(r == st.sel[2], st.hover == Some(r));
+        let bg = row_bg(cr, k, y, ROW, s, armed == Some(r));
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), G_FILE, COLOURS(p)[r % 5], bg);
         let size = human(b.size);
-        let (sw, _) = ui.bold.measure(cr, &size);
-        ui.bold.draw(cr, &size, W - PAD - sw, cy, if sel { p.text } else { p.subtext0 });
+        let sw = k.b.measure(cr, &size).0;
+        k.b.draw(cr, &size, W - EDGE - sw, cy, p.text);
         let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let room = W - PAD * 2.0 - 28.0 - sw - 14.0;
-        (if sel { &ui.bold } else { &ui.font }).draw_clipped(cr, &name, PAD + 28.0, cy - 8.0, room, if sel { p.text } else { p.subtext1 });
         let folder = b.path.parent().map(tilde_path).unwrap_or_default();
-        ui.small.draw_clipped(cr, &format!("{folder} · {}", ago(b.modified)), PAD + 28.0, cy + 9.0, room, p.overlay1);
+        k.two(cr, 64.0, cy, W - EDGE - sw - 64.0 - 14.0, &name, &format!("{folder} · {}", ago(b.modified)), s);
     }
     Ok(())
-}
-
-fn empty_state(cr: &cairo::Context, ui: &Ui, p: &Palette, t: &str, s: &str) {
-    let cy = (LIST_Y + H - FOOT) / 2.0;
-    ui.font.sized(2.2).draw_centered(cr, G_DISK, W / 2.0, cy - 40.0, p.surface2);
-    let (tw, _) = ui.bold.measure(cr, t);
-    ui.bold.draw(cr, t, (W - tw) / 2.0, cy, p.subtext1);
-    let (sw, _) = ui.small.measure(cr, s);
-    ui.small.draw(cr, s, (W - sw) / 2.0, cy + 20.0, p.overlay1);
 }
 
 #[cfg(test)]

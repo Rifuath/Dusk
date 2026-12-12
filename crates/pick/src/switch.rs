@@ -15,14 +15,15 @@ use dusk_core::x::x11rb;
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::ui::{Kit, EDGE, FOOT, RADIUS};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{Config, Rgb};
 
 const TILE: f64 = 108.0;
 const ICON: u32 = 56;
-const GAP: f64 = 10.0;
+const GAP: f64 = 8.0;
 const PAD: f64 = 16.0;
-const INFO_H: f64 = 50.0;
+const INFO_H: f64 = 42.0;
 const MAX_COLS: usize = 8;
 
 struct Win {
@@ -48,10 +49,8 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
 
     window_icons(&xc, &mut wins);
 
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let title_font = font.bold().sized(1.1);
-    let small = font.sized(0.85);
+    let k = Kit::new(cfg);
+    let p = &k.p;
 
     // the monitor under the pointer
     let mon = {
@@ -66,8 +65,8 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let cols = wins.len().min(MAX_COLS).min(fit);
     let rows = wins.len().div_ceil(cols);
     let grid_w = cols as f64 * TILE + (cols - 1) as f64 * GAP;
-    let w = (PAD * 2.0 + grid_w).max(380.0);
-    let h = PAD * 2.0 + rows as f64 * TILE + (rows - 1) as f64 * GAP + GAP + INFO_H;
+    let w = (PAD * 2.0 + grid_w).max(440.0);
+    let h = PAD + rows as f64 * TILE + (rows - 1) as f64 * GAP + INFO_H + FOOT;
     let (w16, h16) = (w as u16, h as u16);
     let rect = Rect { x: mon.x + ((mon.w as f64 - w) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.0) as i16, w: w16, h: h16 };
     let (win, gc) = xc.popup(rect, "dusk windows")?;
@@ -93,22 +92,15 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         let surf = x::new_surface(w16, h16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, w, h, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-
+            k.frame(&cr, w, h);
             for (i, wn) in wins.iter().enumerate() {
                 let (tx, ty) = tile_at(i);
                 let on = i == sel;
-                let bg = if on { p.accent.mix(p.base, 0.72) } else if hover == Some(i) { p.surface0 } else { p.base };
-                fill_rounded(&cr, tx, ty, TILE, TILE, 10.0, bg);
+                if on || hover == Some(i) {
+                    fill_rounded(&cr, tx, ty, TILE, TILE, RADIUS, if on { p.surface0 } else { k.card });
+                }
                 if on || wn.info.urgent {
-                    x::set(&cr, if on { p.accent } else { p.peach });
-                    cr.set_line_width(2.0);
-                    x::rounded(&cr, tx + 1.0, ty + 1.0, TILE - 2.0, TILE - 2.0, 9.0);
-                    cr.stroke()?;
+                    k.edge(&cr, tx, ty, TILE, TILE, RADIUS, if on { p.accent } else { p.peach }, 2.0);
                 }
                 // the icon (or the app's first letter)
                 let (ix, iy) = (tx + (TILE - ICON as f64) / 2.0, ty + 14.0);
@@ -119,34 +111,30 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
                     }
                     None => {
                         let (c, l) = letter(&wn.info);
-                        fill_rounded(&cr, ix, iy, ICON as f64, ICON as f64, 12.0, tint(&p, c));
-                        title_font.sized(1.6).draw_centered(&cr, &l, ix + ICON as f64 / 2.0, iy + ICON as f64 / 2.0, p.crust);
+                        let c = tint(p, c);
+                        fill_rounded(&cr, ix, iy, ICON as f64, ICON as f64, RADIUS, c.mix(p.base, 0.75));
+                        k.n.draw_centered(&cr, &l, ix + ICON as f64 / 2.0, iy + ICON as f64 / 2.0, c);
                     }
                 }
-                // app name under it
+                // app name under it, its workspace at the top right
                 let name = app_name(&wn.info);
-                let (nw, _) = small.measure(&cr, &name);
+                let f = if on { &k.sb } else { &k.s };
                 let max = TILE - 14.0;
-                small.draw_clipped(&cr, &name, tx + ((TILE - nw.min(max)) / 2.0), ty + TILE - 20.0, max, if on { p.text } else { p.subtext0 });
-                // workspace badge
+                let nw = f.measure(&cr, &name).0.min(max);
+                f.draw_clipped(&cr, &name, tx + (TILE - nw) / 2.0, ty + TILE - 20.0, max, if on { p.text } else { p.subtext1 });
                 if !wn.ws.is_empty() {
-                    let (bw, _) = small.measure(&cr, &wn.ws);
-                    let bw = (bw + 10.0).max(18.0);
-                    fill_rounded(&cr, tx + TILE - bw - 6.0, ty + 6.0, bw, 18.0, 9.0, if on { p.accent } else { p.surface1 });
-                    small.draw_centered(&cr, &wn.ws, tx + TILE - bw / 2.0 - 6.0, ty + 15.0, if on { p.crust } else { p.subtext1 });
+                    k.right(&cr, &wn.ws, tx + TILE - 8.0, ty + 13.0, if on { k.quiet_lit } else { k.quiet });
                 }
             }
 
-            // what the chosen tile is
+            // what the chosen tile is: its title is the biggest thing here
             let lit = &wins[hover.unwrap_or(sel)];
-            let iy = h - PAD - INFO_H / 2.0;
             let title = if lit.info.title.is_empty() { app_name(&lit.info) } else { lit.info.title.clone() };
-            let (tw, _) = title_font.measure(&cr, &title);
-            let max = w - PAD * 2.0;
-            title_font.draw_clipped(&cr, &title, (w - tw.min(max)) / 2.0, iy - 9.0, max, p.text);
-            let sub = format!("{} · workspace {}", app_name(&lit.info), lit.ws);
-            let (sw, _) = small.measure(&cr, &sub);
-            small.draw_clipped(&cr, &sub, (w - sw.min(max)) / 2.0, iy + 13.0, max, p.subtext0);
+            let max = w - EDGE * 2.0;
+            let tw = k.t.measure(&cr, &title).0.min(max);
+            k.t.draw_clipped(&cr, &title, (w - tw) / 2.0, h - FOOT - INFO_H / 2.0, max, p.text);
+            let at = if lit.ws.is_empty() { app_name(&lit.info) } else { format!("{} · workspace {}", app_name(&lit.info), lit.ws) };
+            k.foot(&cr, w, h, &at, p.subtext0, &[("Tab", "next"), ("h/l", "move"), ("Esc", "stay here")]);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -173,7 +161,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let mut hover = None;
     let chosen = loop {
         let before = (sel, hover);
-        match xc.conn.wait_for_event()? {
+        match k.clicks(&keymap, xc.conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => draw(&wins, sel, hover)?,
             Event::KeyRelease(e) if mod_keys.contains(&e.detail) => break Some(sel),
             Event::KeyPress(e) => {

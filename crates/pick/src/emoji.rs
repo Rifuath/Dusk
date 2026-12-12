@@ -11,25 +11,30 @@ use crate::emojidata::{self as data, Emoji, Line};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, FieldState, Kit, EDGE, FIELD, FOOT};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{sys, Config, Palette};
+use dusk_core::{sys, Config};
 use std::collections::HashMap;
 
 const COLS: usize = 9;
 const CELL: f64 = 44.0;
-const PAD: f64 = 14.0;
-const SEARCH_H: f64 = 36.0;
+const PAD: f64 = EDGE;
 const TABS_H: f64 = 36.0;
 const HEAD_LINE: f64 = 26.0;
 const VIEW_ROWS: f64 = 6.0;
 const VIEW_H: f64 = VIEW_ROWS * CELL + HEAD_LINE;
-const FOOT_H: f64 = 50.0;
 const W: f64 = PAD * 2.0 + COLS as f64 * CELL;
-const TABS_Y: f64 = PAD + SEARCH_H + 8.0;
+const FIELD_Y: f64 = 16.0;
+const TABS_Y: f64 = FIELD_Y + FIELD + 8.0;
 const GRID_Y: f64 = TABS_Y + TABS_H + 8.0;
-const FOOT_Y: f64 = GRID_Y + VIEW_H + 8.0;
-const H: f64 = FOOT_Y + FOOT_H + PAD;
+const H: f64 = GRID_Y + VIEW_H + 8.0 + FOOT;
 const RECENT: usize = COLS * 2;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/j/k/l", "around the grid"), ("Tab", "next category"), ("g/G", "first, last"), ("Ctrl+D", "half a page down"), ("Ctrl+U", "half a page up")]),
+    ("Emoji", &[("⏎", "copy it"), ("/", "search by name")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 struct State {
     lines: Vec<Line>,
@@ -206,9 +211,9 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         used.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         used.into_iter().take(RECENT).map(|(_, i)| i).collect()
     };
-    let p = cfg.palette();
-    let base = Font::new(&cfg.font);
-    let fonts = Fonts { text: base.sized(1.0), bold: base.bold(), small: base.sized(0.88), emoji: base.sized(1.75), tab: base.sized(1.3), big: base.sized(2.2) };
+    let k = Kit::new(cfg);
+    let f = Font::new(&cfg.font);
+    let (emoji, tab) = (f.sized(1.75), f.sized(1.3));
 
     let mon = {
         let q = xc.conn.query_pointer(xc.root)?.reply()?;
@@ -230,7 +235,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         let surf = x::new_surface(w16, h16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &fonts, &p, st, &list)?;
+            paint(&cr, &k, (&emoji, &tab), st, &list)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -241,14 +246,15 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let half = (VIEW_ROWS / 2.0) as usize;
     let chosen = loop {
         let before = (st.row, st.col, st.scroll, st.query.clone(), st.searching, st.hover);
-        match xc.conn.wait_for_event()? {
+        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        match ev {
             Event::Expose(e) if e.count == 0 => draw(&st)?,
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                let (key, ctrl) = keymap.lookup(e.detail, e.state);
                 let shift = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
                 st.hover = None;
                 // moving works in both modes
-                match (k, ctrl) {
+                match (key, ctrl) {
                     (Key::Right, _) => st.next(),
                     (Key::Left, _) => st.prev(),
                     (Key::Down, _) => st.step(1),
@@ -257,7 +263,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
                     (Key::PageUp, _) => (0..half).for_each(|_| st.step(-1)),
                     (Key::Char('u'), true) if !st.searching => (0..half).for_each(|_| st.step(-1)),
                     (Key::Tab, _) if !st.searching => st.cycle_tab(if shift { -1 } else { 1 }),
-                    _ if st.searching => match (k, ctrl) {
+                    _ if st.searching => match (key, ctrl) {
                         (Key::Escape, _) | (Key::Char('['), true) => {
                             st.query.clear();
                             st.searching = false;
@@ -280,6 +286,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
                         _ => {}
                     },
                     (Key::Char('/'), false) => st.searching = true,
+                    (Key::Char('?'), false) => k.open_help(&xc, win, "Emoji", KEYS)?,
                     (Key::Char('l'), false) => st.next(),
                     (Key::Char('h'), false) => st.prev(),
                     (Key::Char('j'), false) => st.step(1),
@@ -355,60 +362,33 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     Ok(())
 }
 
-struct Fonts {
-    text: Font,
-    bold: Font,
-    small: Font,
-    emoji: Font,
-    tab: Font,
-    big: Font,
-}
-
-fn paint(cr: &cairo::Context, f: &Fonts, p: &Palette, st: &State, list: &[Emoji]) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
-
-    // search
+fn paint(cr: &cairo::Context, k: &Kit, (emoji, tab): (&Font, &Font), st: &State, list: &[Emoji]) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
     let sw = W - PAD * 2.0;
-    fill_rounded(cr, PAD, PAD, sw, SEARCH_H, 6.0, if st.searching { p.surface1 } else { p.surface0 });
-    let cy = PAD + SEARCH_H / 2.0;
-    if st.searching {
-        x::set(cr, p.accent);
-        cr.set_line_width(1.5);
-        x::rounded(cr, PAD + 0.75, PAD + 0.75, sw - 1.5, SEARCH_H - 1.5, 6.0);
-        cr.stroke()?;
-        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), PAD + 12.0, cy, sw - 30.0, p.text);
-        cr.rectangle(PAD + 14.0 + tw, PAD + 10.0, 1.5, SEARCH_H - 20.0);
-        cr.fill()?;
-    } else if !st.query.is_empty() {
-        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), PAD + 12.0, cy, sw - 110.0, p.text);
-        f.small.draw(cr, "Esc clears", PAD + 24.0 + tw, cy, p.overlay0);
-    } else {
-        f.small.draw_clipped(cr, "/ search   h j k l move   Tab category   Enter copy", PAD + 12.0, cy, sw - 24.0, p.subtext0);
-    }
+    k.field(cr, PAD, FIELD_Y, sw, ui::G_SEARCH, &st.query, "Search", if st.searching { FieldState::Typing } else { FieldState::Rest });
 
-    // category tabs
+    // category tabs, one strip
     let n = data::GROUPS.len() + 1;
     let tw = sw / n as f64;
     let active = st.tab();
+    fill_rounded(cr, PAD, TABS_Y, sw, TABS_H, 8.0, k.card);
     for t in 0..n {
         let tx = PAD + t as f64 * tw;
         let glyph = if t == 0 { "\u{f02da}" } else { data::GROUPS[t - 1].1 };
         let on = active == Some(t);
         if on {
-            fill_rounded(cr, tx + 2.0, TABS_Y, tw - 4.0, TABS_H, 6.0, p.surface0);
-            fill_rounded(cr, tx + tw / 2.0 - 8.0, TABS_Y + TABS_H - 3.0, 16.0, 3.0, 1.5, p.accent);
+            fill_rounded(cr, tx + 2.0, TABS_Y + 2.0, tw - 4.0, TABS_H - 4.0, 6.0, p.surface1);
         }
+        let (cx, cy) = (tx + tw / 2.0, TABS_Y + TABS_H / 2.0);
         if t == 0 {
-            f.tab.draw_centered(cr, glyph, tx + tw / 2.0, TABS_Y + TABS_H / 2.0 - 1.0, if on { p.accent } else { p.overlay1 });
+            tab.draw_centered(cr, glyph, cx, cy, if on { p.text } else { k.quiet });
         } else {
             // dim the ones you're not in: paint, then a veil
-            f.tab.draw_centered(cr, glyph, tx + tw / 2.0, TABS_Y + TABS_H / 2.0 - 1.0, p.text);
+            tab.draw_centered(cr, glyph, cx, cy, p.text);
             if !on {
-                cr.set_source_rgba(p.base.0 as f64 / 255.0, p.base.1 as f64 / 255.0, p.base.2 as f64 / 255.0, if active.is_none() { 0.65 } else { 0.45 });
+                let (r, g, b) = k.card.f();
+                cr.set_source_rgba(r, g, b, if active.is_none() { 0.6 } else { 0.35 });
                 cr.rectangle(tx + 4.0, TABS_Y + 4.0, tw - 8.0, TABS_H - 8.0);
                 cr.fill()?;
             }
@@ -419,64 +399,43 @@ fn paint(cr: &cairo::Context, f: &Fonts, p: &Palette, st: &State, list: &[Emoji]
     cr.save()?;
     cr.rectangle(PAD - 2.0, GRID_Y, sw + 4.0, VIEW_H);
     cr.clip();
-    if st.lines.is_empty() {
-        f.text.draw_centered(cr, "No emoji match", W / 2.0, GRID_Y + 40.0, p.subtext0);
-    }
     for (i, l) in st.lines.iter().enumerate() {
         let y = GRID_Y + st.ys[i] - st.scroll;
         if y + line_h(l) < GRID_Y || y > GRID_Y + VIEW_H {
             continue;
         }
         match l {
-            Line::Head { title, .. } => {
-                f.bold.draw(cr, title, PAD + 4.0, y + HEAD_LINE / 2.0 + 2.0, p.subtext0);
-            }
+            Line::Head { title, .. } => k.caption(cr, PAD, y + HEAD_LINE / 2.0 + 2.0, title),
             Line::Cells(v) => {
                 for (c, &ei) in v.iter().enumerate() {
                     let cx = PAD + c as f64 * CELL;
-                    let sel = st.row == Some(i) && st.col == c;
-                    if sel {
-                        fill_rounded(cr, cx + 2.0, y + 2.0, CELL - 4.0, CELL - 4.0, 8.0, p.accent.mix(p.base, 0.7));
-                        x::set(cr, p.accent);
-                        cr.set_line_width(1.5);
-                        x::rounded(cr, cx + 2.75, y + 2.75, CELL - 5.5, CELL - 5.5, 7.5);
-                        cr.stroke()?;
-                    } else if st.hover == Some((i, c)) {
+                    if st.row == Some(i) && st.col == c {
                         fill_rounded(cr, cx + 2.0, y + 2.0, CELL - 4.0, CELL - 4.0, 8.0, p.surface0);
+                        k.edge(cr, cx + 2.0, y + 2.0, CELL - 4.0, CELL - 4.0, 8.0, p.accent, 2.0);
+                    } else if st.hover == Some((i, c)) {
+                        fill_rounded(cr, cx + 2.0, y + 2.0, CELL - 4.0, CELL - 4.0, 8.0, k.card);
                     }
-                    f.emoji.draw_centered(cr, &list[ei].e, cx + CELL / 2.0, y + CELL / 2.0, p.text);
+                    emoji.draw_centered(cr, &list[ei].e, cx + CELL / 2.0, y + CELL / 2.0, p.text);
                 }
             }
         }
     }
     cr.restore()?;
-    // a thin scrollbar
-    let content = st.content_h();
-    if content > VIEW_H {
-        let thumb = (VIEW_H * VIEW_H / content).max(24.0);
-        let at = GRID_Y + (VIEW_H - thumb) * (st.scroll / (content - VIEW_H)).clamp(0.0, 1.0);
-        fill_rounded(cr, W - 8.0, at, 3.0, thumb, 1.5, p.overlay0);
+    k.scroll_px(cr, W, GRID_Y, VIEW_H, st.scroll, st.content_h());
+    if st.lines.is_empty() {
+        k.empty(cr, W, GRID_Y + VIEW_H / 2.0, ui::G_SEARCH, &format!("No emoji called “{}”", st.query), "Try one plain word: heart, cat, rain");
     }
 
-    // the emoji under the cursor (hover wins), bigger, with its name
-    fill_rounded(cr, PAD, FOOT_Y, sw, FOOT_H, 8.0, p.surface0);
+    // the name of the one you're on (hover wins), and the keys
     let show = st.hover.and_then(|(r, c)| match &st.lines[r] {
         Line::Cells(v) => v.get(c).copied(),
         _ => None,
     });
-    if let Some(i) = show.or_else(|| st.selected()) {
-        let em = &list[i];
-        f.big.draw_centered(cr, &em.e, PAD + FOOT_H / 2.0 + 2.0, FOOT_Y + FOOT_H / 2.0, p.text);
-        let mut name = em.name.clone();
-        if let Some(first) = name.get(..1) {
-            name = first.to_uppercase() + &name[1..];
-        }
-        let tx = PAD + FOOT_H + 8.0;
-        f.bold.draw_clipped(cr, &name, tx, FOOT_Y + FOOT_H / 2.0 - 9.0, sw - FOOT_H - 110.0, p.text);
-        f.small.draw_clipped(cr, data::GROUPS[em.group].2, tx, FOOT_Y + FOOT_H / 2.0 + 10.0, sw - FOOT_H - 110.0, p.subtext0);
-        let hint = "Enter copies";
-        let (hw, _) = f.small.measure(cr, hint);
-        f.small.draw(cr, hint, PAD + sw - hw - 12.0, FOOT_Y + FOOT_H / 2.0, p.overlay1);
+    let name = show.or_else(|| st.selected()).map(|i| ui::capital(&list[i].name)).unwrap_or_default();
+    if st.searching {
+        k.foot(cr, W, H, &name, p.subtext0, &[("⏎", "keep results"), ("Esc", "clear")]);
+    } else {
+        k.foot(cr, W, H, &name, p.subtext0, &[("⏎", "copy"), ("Tab", "category"), ("?", "all keys")]);
     }
     Ok(())
 }

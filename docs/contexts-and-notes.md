@@ -87,8 +87,8 @@ the list hidden.
 - **The list** (left): newest first. `j k` move, `h l` go through the tabs, Enter opens.
   `a` switches between the class and All. `/` searches titles and text. `t` lists the **#tags**, and Enter on one shows
   its notes. Backspace takes the tag away once the search letters are gone (a click on the
-  tag does too). `x` deletes the lit note, and so does `:delete` in the editor. Press it
-  twice: the note goes to the bin (Trash in the file manager), so you can get it back. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,
+  tag does too). `x` deletes the lit note, and so does `:delete` in the editor. It
+  goes to the bin (Trash in the file manager), and `u` brings it back. `d` shows what's **coming up**: every date written in any note (`2026-12-20`,
   `20 Dec 2026`, `Dec 20, 2026`), soonest first. Enter opens the note at that line.
 - **The editor** (right) has vim keys:
   - Moving: `h j k l`, `w b e`, `0 ^ $`, `gg G`, `{ }`, `f t ; ,`, counts, `Ctrl+D/U`.

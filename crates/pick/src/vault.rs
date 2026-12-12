@@ -11,13 +11,14 @@
 //!   a           type username ⇥ password into the window you came from     A   just the password
 //!   o l →       details (⏎ copies a field, v shows the password, w opens the website)
 //!   /           search (type; ⏎ copies the top match's password; Esc stops searching)
-//!   r           sync now       L   lock        q Esc   close
+//!   r           sync now       L   lock        q Esc   close       ?   every key
 
 use crate::secret;
 use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config, Palette, Rgb};
 use std::process::Command;
@@ -26,23 +27,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 460.0;
-const H: f64 = 500.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const SEARCH_Y: f64 = 78.0;
-const SEARCH_H: f64 = 36.0;
-const LIST_Y: f64 = 126.0;
-const ROW: f64 = 46.0;
-const FOOT: f64 = 46.0;
+const H: f64 = 460.0;
+const SEARCH_Y: f64 = TOP;
+const LIST_Y: f64 = TOP + 48.0;
+/// The first-run fields, and their names above them.
+const SETUP_Y: [f64; 2] = [TOP + 26.0, TOP + 96.0];
+
+const LIST_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Ctrl+D", "a page down"), ("Ctrl+U", "a page up"), ("/", "search")]),
+    ("Login", &[("⏎", "copy the password"), ("u", "copy the username"), ("t", "copy the code"), ("a", "type both for you"), ("A", "type the password"), ("o", "everything in it")]),
+    ("Anywhere", &[("r", "sync now"), ("L", "lock the vault"), ("?", "this list"), ("Esc", "back, then close"), ("q", "close")]),
+];
+const LOGIN_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("h", "back")]),
+    ("Login", &[("⏎", "copy the lit one"), ("u", "copy the username"), ("t", "copy the code"), ("v", "show the password"), ("w", "open the website"), ("a", "type both for you"), ("A", "type the password")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 const G_KEY: &str = "\u{f0306}";
-const G_SEARCH: &str = "\u{f0349}";
 const G_USER: &str = "\u{f0004}";
 const G_LOCK: &str = "\u{f033e}";
-const G_CODE: &str = "\u{f0fa4}";
+const G_CODE: &str = "\u{f0bc4}";
 const G_WEB: &str = "\u{f059f}";
 const G_NOTE: &str = "\u{f039b}";
-const G_MORE: &str = "\u{f0142}";
 const G_EMAIL: &str = "\u{f01ee}";
 const G_SERVER: &str = "\u{f048b}";
 
@@ -62,6 +69,8 @@ struct Full {
     totp: bool,
     uris: Vec<String>,
     notes: String,
+    /// The two-step code now, and which half minute it's for.
+    code: (u64, String),
 }
 
 impl Drop for Full {
@@ -138,6 +147,7 @@ fn open(e: &Entry) -> Option<Full> {
         totp: d.get("totp").and_then(|t| t.as_str()).is_some_and(|t| !t.is_empty()),
         uris: d.get("uris").and_then(|u| u.as_array()).map(|a| a.iter().filter_map(|u| u.get("uri").and_then(|x| x.as_str()).map(String::from)).collect()).unwrap_or_default(),
         notes: s(v.get("notes")),
+        code: Default::default(),
     })
 }
 
@@ -159,6 +169,17 @@ fn matches(e: &Entry, q: &str) -> bool {
 fn code_left() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     30 - now % 30
+}
+
+/// A new two-step code every half minute, while a login is open.
+fn refresh_code(st: &mut St) {
+    let e = st.shown().get(st.sel).map(|e| (*e).clone());
+    let half = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 30).unwrap_or(0);
+    if let (View::Details(f, ..), Some(e)) = (&mut st.view, e) {
+        if f.totp && f.code.0 != half {
+            f.code = (half, code(&e).unwrap_or_default());
+        }
+    }
 }
 
 fn note(title: &str, body: &str) {
@@ -245,24 +266,9 @@ enum After {
     Login(String, String),
 }
 
-struct Ui {
-    p: Palette,
-    font: Font,
-    bold: Font,
-    small: Font,
-    glyph: Font,
-    mono: Font,
-}
-
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let ui = Ui {
-        p: cfg.palette(),
-        font: Font::new(&cfg.font),
-        bold: Font::new(&cfg.font).bold(),
-        small: Font::new(&cfg.font).sized(0.88),
-        glyph: Font::new(&cfg.font).sized(1.2),
-        mono: Font::new(&cfg.font).sized(1.05),
-    };
+    let k = Kit::new(cfg);
+    let mono = Font::new(&cfg.font).sized(1.05);
 
     // ---- before the popup: installed? set up? unlocked?
     let mut st = St { all: vec![], query: String::new(), searching: false, sel: 0, top: 0, hover: None, view: View::List, account: String::new(), note: None };
@@ -303,7 +309,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            paint(&cr, &ui, st)?;
+            paint(&cr, &k, &mono, st)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -321,16 +327,22 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         let Some(ev) = ev else {
             if matches!(st.view, View::Details(..)) {
+                refresh_code(&mut st);
                 draw(&st)?;
             }
             continue;
         };
+        let Some(ev) = k.event(&xc, &keymap, ev) else { continue };
         let mut done = false;
         match ev {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                done = key(&mut st, k, ctrl, &mut after);
+                let (c, ctrl) = keymap.lookup(e.detail, e.state);
+                match (&st.view, c) {
+                    (View::Details(..), Key::Char('?')) => k.open_help(&xc, win, "Passwords", LOGIN_KEYS)?,
+                    (View::List, Key::Char('?')) if !st.searching => k.open_help(&xc, win, "Passwords", LIST_KEYS)?,
+                    _ => done = key(&mut st, c, ctrl, &mut after),
+                }
             }
             Event::ButtonPress(e) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
@@ -341,7 +353,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Event::MotionNotify(e) => {
                 let y = e.event_y as f64;
-                let h = if (LIST_Y..H - FOOT).contains(&y) { Some(st.top + ((y - LIST_Y) / ROW) as usize) } else { None };
+                let h = if (LIST_Y..H - FOOT - 8.0).contains(&y) { Some(st.top + ((y - LIST_Y) / ROW) as usize) } else { None };
                 if h == st.hover {
                     continue;
                 }
@@ -352,6 +364,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         if done {
             break;
         }
+        refresh_code(&mut st);
         draw(&st)?;
     }
     let _ = xc.conn.destroy_window(win);
@@ -576,36 +589,36 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, after: &mut Option<After>) -> 
     let _ = x;
     match &mut st.view {
         View::Setup { field, .. } => {
-            if (150.0..190.0).contains(&y) {
-                *field = 0;
-            } else if (212.0..252.0).contains(&y) {
-                *field = 1;
+            for (i, y0) in SETUP_Y.iter().enumerate() {
+                if (*y0..*y0 + FIELD).contains(&y) {
+                    *field = i;
+                }
             }
             false
         }
         View::Message(..) => true,
         View::Details(full, row, _) => {
             let fs = fields(full);
-            let i = ((y - LIST_Y) / ROW).floor();
+            let i = ((y - TOP) / ROW).floor();
             if button == 3 {
                 st.view = View::List;
                 return false;
             }
-            if y >= LIST_Y && (i as usize) < fs.len() {
+            if y >= TOP && button == 1 && (i as usize) < fs.len() {
                 *row = i as usize;
                 return key(st, Key::Enter, false, after);
             }
             false
         }
         View::List => {
-            if (SEARCH_Y..SEARCH_Y + SEARCH_H).contains(&y) {
+            if (SEARCH_Y..SEARCH_Y + FIELD).contains(&y) {
                 st.searching = true;
                 return false;
             }
             match button {
                 4 => st.top = st.top.saturating_sub(2),
                 5 => st.top = (st.top + 2).min(st.shown().len().saturating_sub(visible())),
-                1 | 3 if (LIST_Y..H - FOOT).contains(&y) => {
+                1 | 3 if (LIST_Y..H - FOOT - 8.0).contains(&y) => {
                     let i = st.top + ((y - LIST_Y) / ROW) as usize;
                     if i < st.shown().len() {
                         st.sel = i;
@@ -625,211 +638,126 @@ fn colour_for(p: &Palette, s: &str) -> Rgb {
     c[s.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % c.len()]
 }
 
-fn paint(cr: &cairo::Context, ui: &Ui, st: &St) -> Res<()> {
-    let p = &ui.p;
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
+/// "482915" → "482 915"
+fn spaced(c: &str) -> String {
+    if c.chars().count() == 6 {
+        format!("{} {}", &c[..c.len() / 2], &c[c.len() / 2..])
+    } else {
+        c.to_string()
+    }
+}
 
-    // ---- header
-    let (ax, ay) = (PAD + 20.0, PAD + HEAD / 2.0);
-    x::set(cr, p.accent);
-    cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    ui.font.sized(1.4).draw_centered(cr, G_KEY, ax, ay, p.crust);
-    let (title, sub) = match &st.view {
-        View::Details(..) => {
-            let e = st.shown().get(st.sel).map(|e| (e.name.clone(), if e.folder.is_empty() { "Login".to_string() } else { e.folder.clone() }));
-            e.unwrap_or_default()
-        }
-        View::Setup { .. } => ("Set up Bitwarden".to_string(), "Once, to connect your account".to_string()),
-        View::Message(t, _) => ("Passwords".to_string(), t.to_string()),
-        View::List => {
-            let n = st.all.len();
-            ("Passwords".to_string(), format!("{} · {} login{} · unlocked", st.account, n, if n == 1 { "" } else { "s" }))
-        }
-    };
-    ui.bold.draw_clipped(cr, &title, ax + 32.0, ay - 9.0, W - ax - 32.0 - 90.0, p.text);
-    ui.small.draw_clipped(cr, &sub, ax + 32.0, ay + 10.0, W - ax - 32.0 - 90.0, p.overlay1);
-    let (kw, _) = ui.small.measure(cr, "Esc");
-    let (cw, _) = ui.small.measure(cr, "close");
-    let kx = W - PAD - cw - 6.0 - kw - 10.0;
-    fill_rounded(cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-    ui.small.draw(cr, "Esc", kx + 5.0, ay, p.subtext1);
-    ui.small.draw(cr, "close", kx + kw + 16.0, ay, p.overlay1);
-
-    let mut footer: Vec<String> = vec![];
-    match &st.view {
-        View::Message(_, lines) => {
-            let cy = H / 2.0 - 20.0;
-            ui.font.sized(2.0).draw_centered(cr, G_LOCK, W / 2.0, cy - 40.0, p.surface2);
-            for (i, l) in lines.iter().enumerate() {
-                let f = if i == 0 { &ui.bold } else { &ui.mono };
-                let (lw, _) = f.measure(cr, l);
-                f.draw(cr, l, (W - lw) / 2.0, cy + i as f64 * 24.0, if i == 0 { p.subtext1 } else { p.text });
-            }
-            footer.push("q close".into());
+fn paint(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
+    let (left, c, keys): (String, Rgb, &[(&str, &str)]) = match &st.view {
+        View::Message(t, lines) => {
+            k.head(cr, W, G_KEY, p.accent, "Passwords", "Your Bitwarden vault", "");
+            k.empty(cr, W, (TOP + H - FOOT) / 2.0, G_LOCK, t, &lines.join("\n"));
+            (String::new(), p.accent, &[("q", "close")])
         }
         View::Setup { email, server, field } => {
-            ui.small.draw(cr, "Your Bitwarden email", PAD + 2.0, 138.0, p.subtext1);
-            text_field(cr, ui, 150.0, G_EMAIL, email, "you@example.com", *field == 0)?;
-            ui.small.draw(cr, "Server (leave empty for bitwarden.com)", PAD + 2.0, 200.0, p.subtext1);
-            text_field(cr, ui, 212.0, G_SERVER, server, "https://vault.example.com", *field == 1)?;
-            let lines = [
-                "Next, the Dusk prompt asks for your master password (and a",
-                "two-step code if you use one). rbw keeps the vault encrypted",
-                "on this computer and locks it with the screen.",
-            ];
-            for (i, l) in lines.iter().enumerate() {
-                ui.small.draw(cr, l, PAD + 2.0, 284.0 + i as f64 * 17.0, p.overlay1);
+            k.head(cr, W, G_KEY, p.accent, "Set up Bitwarden", "Once, to connect your account", "");
+            let f = [("Your Bitwarden email", G_EMAIL, email, "you@example.com"), ("Server (leave empty for bitwarden.com)", G_SERVER, server, "https://vault.example.com")];
+            for (i, (name, icon, v, hint)) in f.iter().enumerate() {
+                k.s.draw(cr, name, EDGE, SETUP_Y[i] - 14.0, p.subtext0);
+                k.field(cr, EDGE, SETUP_Y[i], W - EDGE * 2.0, icon, v, hint, if *field == i { FieldState::Typing } else { FieldState::Rest });
             }
-            footer.push("Tab next field · ⏎ log in · Ctrl+U clear · Esc close".into());
+            let lines = ["Next, Dusk asks for your master password (and a two-step", "code if you use one). rbw keeps the vault encrypted on this", "computer and locks it with the screen."];
+            for (i, l) in lines.iter().enumerate() {
+                k.s.draw(cr, l, EDGE, SETUP_Y[1] + FIELD + 28.0 + i as f64 * 17.0, k.quiet);
+            }
+            (String::new(), p.accent, &[("Tab", "next"), ("⏎", "log in"), ("Esc", "close")])
         }
         View::List => {
-            // ---- search field
-            let edge = if st.searching { p.accent } else { p.surface1 };
-            fill_rounded(cr, PAD, SEARCH_Y, W - PAD * 2.0, SEARCH_H, SEARCH_H / 2.0, p.mantle);
-            x::set(cr, edge);
-            cr.set_line_width(if st.searching { 1.5 } else { 1.0 });
-            x::rounded(cr, PAD + 0.75, SEARCH_Y + 0.75, W - PAD * 2.0 - 1.5, SEARCH_H - 1.5, SEARCH_H / 2.0 - 0.75);
-            cr.stroke()?;
-            let cy = SEARCH_Y + SEARCH_H / 2.0;
-            ui.glyph.draw_centered(cr, G_SEARCH, PAD + 20.0, cy, if st.searching { p.accent } else { p.overlay1 });
-            let tx = PAD + 38.0;
-            if st.query.is_empty() {
-                ui.font.draw(cr, if st.searching { "Type to search" } else { "Search  /" }, tx, cy, p.overlay0);
-                if st.searching {
-                    fill_rounded(cr, tx - 2.0, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
-                }
-            } else {
-                let w = ui.font.draw_clipped(cr, &st.query, tx, cy, W - tx - PAD - 20.0, p.text);
-                if st.searching {
-                    fill_rounded(cr, tx + w + 1.0, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
-                }
-            }
+            let n = st.all.len();
+            k.head(cr, W, G_KEY, p.accent, "Passwords", &format!("{} · unlocked", st.account), &format!("{n} login{}", if n == 1 { "" } else { "s" }));
+            k.field(cr, EDGE, SEARCH_Y, W - EDGE * 2.0, ui::G_SEARCH, &st.query, "Search", if st.searching { FieldState::Typing } else { FieldState::Rest });
 
-            // ---- the logins
             let shown = st.shown();
             if shown.is_empty() {
-                let (t, s) = if st.all.is_empty() { ("No logins yet", "Add them with the Bitwarden browser extension or app.".to_string()) } else { ("No matches", format!("Nothing has “{}” in its name, username or folder.", st.query.trim())) };
-                let (tw, _) = ui.bold.measure(cr, t);
-                ui.bold.draw(cr, t, (W - tw) / 2.0, LIST_Y + 60.0, p.subtext1);
-                let (sw, _) = ui.small.measure(cr, &s);
-                ui.small.draw(cr, &s, (W - sw) / 2.0, LIST_Y + 82.0, p.overlay1);
+                let cy = (LIST_Y + H - FOOT) / 2.0;
+                if st.all.is_empty() {
+                    k.empty(cr, W, cy, G_KEY, "No logins yet", "Add them with the Bitwarden browser extension or app");
+                } else {
+                    k.empty(cr, W, cy, ui::G_SEARCH, &format!("Nothing has “{}” in it", st.query.trim()), "Names, usernames and folders are searched");
+                }
             }
             for (row, (i, e)) in shown.iter().enumerate().skip(st.top).take(visible()).enumerate() {
                 let y = LIST_Y + row as f64 * ROW;
-                let (sel, hot) = (i == st.sel, st.hover == Some(i));
-                if sel || hot {
-                    fill_rounded(cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, ROW - 4.0, 10.0, if sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
-                }
-                if sel {
-                    x::set(cr, p.accent.mix(p.base, 0.3));
-                    cr.set_line_width(1.5);
-                    x::rounded(cr, PAD - 3.25, y + 2.75, W - PAD * 2.0 + 6.5, ROW - 5.5, 10.0);
-                    cr.stroke()?;
-                }
-                let c = colour_for(p, &e.name);
-                let (icx, icy) = (PAD + 16.0, y + ROW / 2.0);
-                x::set(cr, c.mix(p.base, if sel { 0.78 } else { 0.85 }));
-                cr.arc(icx, icy, 15.0, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                let initial: String = e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-                ui.bold.draw_centered(cr, &initial, icx, icy, c);
-                let tx = PAD + 42.0;
-                ui.bold.draw_clipped(cr, &e.name, tx, icy - 8.0, W - tx - PAD - 24.0, p.text);
+                let s = RowState::of(i == st.sel, st.hover == Some(i));
+                let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+                let cy = y + ROW / 2.0;
+                k.letter(cr, (EDGE + 16.0, cy, 16.0), &e.name, colour_for(p, &e.name), bg);
                 let sub = match (e.user.is_empty(), e.folder.is_empty()) {
                     (false, false) => format!("{} · {}", e.user, e.folder),
                     (false, true) => e.user.clone(),
                     (true, false) => e.folder.clone(),
                     (true, true) => "No username".into(),
                 };
-                ui.small.draw_clipped(cr, &sub, tx, icy + 9.0, W - tx - PAD - 24.0, p.overlay1);
-                if sel || hot {
-                    ui.font.draw_centered(cr, G_MORE, W - PAD - 6.0, icy, p.overlay1);
+                k.two(cr, 64.0, cy, W - 64.0 - EDGE - 20.0, &e.name, &sub, s);
+                if s != RowState::Rest {
+                    k.i.draw_centered(cr, ui::G_MORE, W - EDGE - 2.0, cy, k.quiet_on(s));
                 }
             }
-            if shown.len() > visible() {
-                let track = visible() as f64 * ROW;
-                let bh = (track * visible() as f64 / shown.len() as f64).max(20.0);
-                let by = LIST_Y + (track - bh) * st.top as f64 / (shown.len() - visible()) as f64;
-                fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
-            }
+            k.scroll(cr, W, LIST_Y, visible() as f64 * ROW, st.top, visible(), shown.len());
+            let name = shown.get(st.sel).map(|e| e.name.clone()).unwrap_or_default();
             if st.searching {
-                footer.push("type to search · ⏎ copy password · ↑ ↓ move · Esc stop".into());
+                (name, p.subtext0, if shown.is_empty() { &[("Esc", "stop searching")] } else { &[("⏎", "copy password"), ("Esc", "stop searching")] })
             } else {
-                footer.push("⏎ copy password · u user · t 2FA code · a type it · o details".into());
-                footer.push("/ search · j k move · r sync · L lock · q close".into());
+                (name, p.subtext0, if shown.is_empty() { &[("/", "search"), ("?", "all keys")] } else { &[("⏎", "copy password"), ("a", "type it"), ("?", "all keys")] })
             }
         }
         View::Details(full, row, reveal) => {
-            for (i, f) in fields(full).iter().enumerate() {
-                let y = LIST_Y - 40.0 + i as f64 * ROW;
-                let on = i == *row;
-                fill_rounded(cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, ROW - 4.0, 10.0, if on { p.surface0 } else { p.mantle });
-                let (g, label, value, c) = match f {
-                    Field::User => (G_USER, "Username", if full.user.is_empty() { "—".into() } else { full.user.clone() }, p.blue),
-                    Field::Password => (G_LOCK, "Password", if *reveal { full.password.clone() } else { "•".repeat(full.password.chars().count().clamp(8, 16)) }, p.mauve),
-                    Field::Code => (G_CODE, "Two-step code", format!("⏎ copies it · {} s left in this code", code_left()), p.green),
-                    Field::Web => (G_WEB, "Website", full.uris[0].clone(), p.sky),
-                    Field::Notes => (G_NOTE, "Notes", full.notes.lines().next().unwrap_or("").to_string(), p.peach),
+            let e = st.shown().get(st.sel).map(|e| (*e).clone());
+            let (name, folder) = e.map(|e| (e.name, e.folder)).unwrap_or_default();
+            k.head(cr, W, G_KEY, p.accent, &name, if folder.is_empty() { "Login" } else { &folder }, "");
+            let fs = fields(full);
+            for (i, f) in fs.iter().enumerate() {
+                let y = TOP + i as f64 * ROW;
+                let s = RowState::of(i == *row, false);
+                let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+                let cy = y + ROW / 2.0;
+                let (g, label, value, c, key) = match f {
+                    Field::User => (G_USER, "Username", if full.user.is_empty() { "None".into() } else { full.user.clone() }, p.blue, "u"),
+                    Field::Password => (G_LOCK, "Password", full.password.clone(), p.mauve, if *reveal { "v" } else { "⏎" }),
+                    Field::Code => (G_CODE, "Two-step code", spaced(&full.code.1), p.green, "t"),
+                    Field::Web => (G_WEB, "Website", full.uris[0].trim_start_matches("https://").trim_end_matches('/').to_string(), p.sky, "w"),
+                    Field::Notes => (G_NOTE, "Notes", full.notes.lines().next().unwrap_or("").to_string(), p.peach, ""),
                 };
-                let (icx, icy) = (PAD + 16.0, y + ROW / 2.0);
-                x::set(cr, c.mix(p.base, if on { 0.78 } else { 0.85 }));
-                cr.arc(icx, icy, 15.0, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                ui.glyph.draw_centered(cr, g, icx, icy, c);
-                let tx = PAD + 42.0;
-                ui.small.draw(cr, label, tx, icy - 8.0, p.overlay1);
-                let f = if matches!(f, Field::Password) && *reveal { &ui.mono } else { &ui.font };
-                f.draw_clipped(cr, &value, tx, icy + 9.0, W - tx - PAD - 10.0, if on { p.text } else { p.subtext1 });
+                k.circle(cr, (EDGE + 16.0, cy, 16.0), g, c, bg);
+                let kw = if key.is_empty() { 0.0 } else { k.key(cr, W - EDGE - k.key_w(cr, key), cy, key) };
+                let mut max = W - 64.0 - EDGE - kw - 12.0;
+                let mut sub = label.to_string();
+                if *f == Field::Code {
+                    // how long this one still works
+                    let left = code_left();
+                    sub = format!("{label} · {left} s left");
+                    let x0 = W - EDGE - kw - 12.0 - 64.0;
+                    fill_rounded(cr, x0, cy - 2.0, 64.0, 4.0, 2.0, if s.lit() { p.surface2 } else { p.surface1 });
+                    fill_rounded(cr, x0, cy - 2.0, (64.0 * left as f64 / 30.0).max(4.0), 4.0, 2.0, if left <= 5 { p.peach } else { p.green });
+                    max -= 76.0;
+                }
+                if *f == Field::Password && !*reveal {
+                    k.two(cr, 64.0, cy, max, "", &sub, s);
+                    k.dots(cr, 64.0, cy - 8.0, full.password.chars().count().clamp(8, 16), max);
+                } else if *f == Field::Password {
+                    k.two(cr, 64.0, cy, max, "", &sub, s);
+                    mono.draw_clipped(cr, &value, 64.0, cy - 8.0, max, p.text);
+                } else {
+                    k.two(cr, 64.0, cy, max, &value, &sub, s);
+                }
             }
-            footer.push("⏎ copy · v show password · a type it · w open website".into());
-            footer.push("j k move · u username · t code · h back".into());
+            match fs.get(*row) {
+                Some(Field::Web) => ("Opens the website".into(), p.sky, &[("⏎", "open"), ("h", "back"), ("?", "all keys")]),
+                Some(Field::Password | Field::Code) => ("Copies, then clears in 30 s".into(), p.subtext0, &[("⏎", "copy"), ("v", "show"), ("?", "all keys")]),
+                _ => ("Copies it".into(), p.subtext0, &[("⏎", "copy"), ("h", "back"), ("?", "all keys")]),
+            }
         }
-    }
-
-    // ---- footer (a note replaces the first line for a moment)
-    if let Some((n, err)) = &st.note {
-        footer[0] = n.clone();
-        let (lw, _) = ui.small.measure(cr, n);
-        ui.small.draw(cr, n, (W - lw) / 2.0, H - FOOT + 12.0, if *err { p.red } else { p.peach });
-        footer.remove(0);
-        for (i, l) in footer.iter().enumerate() {
-            let (lw, _) = ui.small.measure(cr, l);
-            ui.small.draw(cr, l, (W - lw) / 2.0, H - FOOT + 12.0 + (i + 1) as f64 * 16.0, p.overlay0);
-        }
-    } else {
-        let top = H - FOOT + if footer.len() == 1 { 20.0 } else { 12.0 };
-        for (i, l) in footer.iter().enumerate() {
-            let (lw, _) = ui.small.measure(cr, l);
-            ui.small.draw(cr, l, (W - lw) / 2.0, top + i as f64 * 16.0, p.overlay0);
-        }
-    }
-    Ok(())
-}
-
-fn text_field(cr: &cairo::Context, ui: &Ui, y: f64, glyph: &str, value: &str, placeholder: &str, active: bool) -> Res<()> {
-    let p = &ui.p;
-    let h = 40.0;
-    fill_rounded(cr, PAD, y, W - PAD * 2.0, h, h / 2.0, p.mantle);
-    x::set(cr, if active { p.accent } else { p.surface1 });
-    cr.set_line_width(if active { 1.5 } else { 1.0 });
-    x::rounded(cr, PAD + 0.75, y + 0.75, W - PAD * 2.0 - 1.5, h - 1.5, h / 2.0 - 0.75);
-    cr.stroke()?;
-    let cy = y + h / 2.0;
-    ui.glyph.draw_centered(cr, glyph, PAD + 20.0, cy, if active { p.accent } else { p.overlay1 });
-    let tx = PAD + 40.0;
-    let w = if value.is_empty() {
-        ui.font.draw(cr, placeholder, tx, cy, p.overlay0);
-        0.0
-    } else {
-        ui.font.draw_clipped(cr, value, tx, cy, W - tx - PAD - 20.0, p.text)
     };
-    if active {
-        fill_rounded(cr, tx + w + 1.0, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
+    match &st.note {
+        Some((n, err)) => k.foot(cr, W, H, n, if *err { p.red } else { p.peach }, keys),
+        None => k.foot(cr, W, H, &left, c, keys),
     }
     Ok(())
 }
@@ -852,7 +780,8 @@ mod tests {
 
     #[test]
     fn details_rows_follow_the_login() {
-        let f = Full { user: "u".into(), password: "p".into(), totp: true, uris: vec!["https://x".into()], notes: String::new() };
+        let f = Full { user: "u".into(), password: "p".into(), totp: true, uris: vec!["https://x".into()], notes: String::new(), code: Default::default() };
+        assert_eq!(spaced("482915"), "482 915");
         assert!(fields(&f) == vec![Field::User, Field::Password, Field::Code, Field::Web]);
         let mut s = String::from("secret");
         wipe(&mut s);

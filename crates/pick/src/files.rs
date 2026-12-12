@@ -4,7 +4,7 @@
 //!
 //!   j k move · l / ⏎ open · h up · / filter (or type a path: ~/… or /…) · . hidden · ~ home
 //!   Space mark (several) · n new folder · f next file type · Tab places · 1–9 a place
-//!   Esc / q cancel
+//!   Esc / q cancel · ? every key
 //!
 //! Choosing a folder: ⏎ chooses the lit folder, c the one you're in. Saving: type the name,
 //! ⏎ saves (a file that's there already asks once more).
@@ -12,22 +12,27 @@
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FIELD, FOOT, INSET, ROW1, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::Config;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const W: f64 = 780.0;
-const H: f64 = 540.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const SIDE_W: f64 = 184.0;
-const ROW: f64 = 30.0;
-const FIELD_H: f64 = 30.0;
-const BTN_H: f64 = 32.0;
+const H: f64 = 560.0;
+/// The places' card, left of everything else.
+const SIDE_W: f64 = 196.0;
+const ROW: f64 = ROW1;
 const BTN_W: f64 = 104.0;
-const FOOT: f64 = 26.0;
+/// The file types' button, right of the filter.
+const KIND_W: f64 = 132.0;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("l", "into the folder"), ("h", "up a folder"), ("~", "home"), ("Tab", "places, files"), ("1-9", "that place")]),
+    ("Files", &[("⏎", "open or choose"), ("Space", "mark (several)"), ("c", "choose this folder"), ("n", "new folder"), ("f", "next file type"), (".", "hidden files"), ("/", "filter, or a path")]),
+    ("Anywhere", &[("?", "this list"), ("Esc", "cancel"), ("q", "cancel")]),
+];
 
 const G_FOLDER: &str = "\u{f024b}";
 const G_FOLDER_OPEN: &str = "\u{f0770}";
@@ -42,8 +47,6 @@ const G_VIDEO: &str = "\u{f0567}";
 const G_DRIVE: &str = "\u{f02ca}";
 const G_USB: &str = "\u{f129e}";
 const G_CTX: &str = "\u{f00d6}";
-const G_CHECK: &str = "\u{f012c}";
-const G_SEARCH: &str = "\u{f0349}";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -692,26 +695,29 @@ impl State {
         }
     }
 
-    fn keys(&self) -> String {
+    /// What the keys do now, for the key line.
+    fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self.typing {
-            Some(Typing::Filter) => "type to filter · a path (~/… or /…) and ⏎ goes there · ↑↓ move · Esc done".into(),
-            Some(Typing::Name) => "type the name · ⏎ save · Tab the list · Esc cancel".into(),
-            Some(Typing::NewDir) => "the new folder's name · ⏎ make it · Esc never mind".into(),
-            None if self.focus == Focus::Places => "j k move · l / ⏎ go there · 1–9 a place · Tab the files · Esc cancel".into(),
+            Some(Typing::Filter) => vec![("⏎", "go there"), ("Esc", "done")],
+            Some(Typing::Name) if self.armed => vec![("⏎", "replace it"), ("Esc", "cancel")],
+            Some(Typing::Name) => vec![("⏎", "save"), ("Tab", "the list"), ("Esc", "cancel")],
+            Some(Typing::NewDir) => vec![("⏎", "make it"), ("Esc", "never mind")],
+            None if self.focus == Focus::Places => vec![("⏎", "go there"), ("Tab", "the files"), ("?", "all keys")],
             None => {
-                let mut k = String::from("j k move · l open · h up · / filter");
-                match self.opts.mode {
-                    Mode::Folder => k.push_str(" · ⏎ choose lit · c choose this one"),
-                    Mode::Open => k.push_str(" · ⏎ open"),
-                    Mode::Save => k.push_str(" · i name"),
-                }
+                let dir = self.lit().is_some_and(|e| e.dir);
+                let mut k = vec![];
                 if self.opts.multiple {
-                    k.push_str(" · Space mark");
+                    k.push(("Space", "mark"));
                 }
-                if self.opts.filters.len() > 1 {
-                    k.push_str(" · f type");
-                }
-                k.push_str(" · n new folder · . hidden · Esc cancel");
+                k.push(match self.opts.mode {
+                    Mode::Folder if self.lit().is_none() => ("c", "choose this one"),
+                    Mode::Folder => ("⏎", "choose"),
+                    _ if !self.marked.is_empty() => ("⏎", "open marked"),
+                    Mode::Save if !dir => ("i", "name"),
+                    _ => ("⏎", "open"),
+                });
+                k.push(("h", "up"));
+                k.push(("?", "all keys"));
                 k
             }
         }
@@ -721,41 +727,43 @@ impl State {
 // ---- layout
 
 fn list_x() -> f64 {
-    PAD + SIDE_W + 12.0
+    SIDE_W + INSET
 }
 fn list_w() -> f64 {
-    W - list_x() - PAD
+    W - list_x() - INSET
 }
-fn body_top() -> f64 {
-    PAD + HEAD + 12.0
+/// Where text starts right of the places.
+fn text_x() -> f64 {
+    list_x() + 8.0
 }
 fn list_top() -> f64 {
-    body_top() + FIELD_H + 8.0
+    TOP + 8.0 + FIELD + 12.0
 }
 fn btn_y() -> f64 {
-    H - PAD - FOOT - BTN_H
+    H - FOOT - 12.0 - BTN
 }
 fn list_bottom() -> f64 {
-    btn_y() - 10.0
+    btn_y() - 8.0
 }
 fn btn_rect(i: usize) -> (f64, f64, f64, f64) {
     // 0 cancel, 1 the action; 2 "This folder" (choosing a folder)
-    let x1 = W - PAD - BTN_W;
+    let x1 = W - EDGE - BTN_W;
     match i {
-        1 => (x1, btn_y(), BTN_W, BTN_H),
-        0 => (x1 - 8.0 - BTN_W, btn_y(), BTN_W, BTN_H),
-        _ => (x1 - 16.0 - BTN_W * 2.0 - 16.0, btn_y(), BTN_W + 16.0, BTN_H),
+        1 => (x1, btn_y(), BTN_W, BTN),
+        0 => (x1 - 8.0 - BTN_W, btn_y(), BTN_W, BTN),
+        _ => (x1 - 16.0 - BTN_W * 2.0 - 16.0, btn_y(), BTN_W + 16.0, BTN),
     }
 }
 fn name_rect() -> (f64, f64, f64, f64) {
-    let x0 = PAD + 56.0;
-    (x0, btn_y() + 1.0, btn_rect(0).0 - 14.0 - x0, FIELD_H)
+    let x0 = text_x() + 48.0;
+    (x0, btn_y(), btn_rect(0).0 - 12.0 - x0, FIELD)
 }
 fn filter_rect() -> (f64, f64, f64, f64) {
-    (list_x(), body_top(), list_w(), FIELD_H)
+    (text_x(), TOP + 8.0, W - EDGE - text_x(), FIELD)
 }
-fn place_y(i: usize) -> f64 {
-    body_top() + 22.0 + i as f64 * ROW
+fn place_y(st: &State, i: usize) -> f64 {
+    // the drives stand a little apart
+    TOP + 8.0 + i as f64 * ROW + if st.places.get(i).is_some_and(|p| p.drive) { 8.0 } else { 0.0 }
 }
 fn inside(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
     x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
@@ -766,15 +774,6 @@ struct Hover {
     row: Option<usize>,
     place: Option<usize>,
     btn: Option<usize>,
-}
-
-struct Fonts {
-    font: Font,
-    bold: Font,
-    small: Font,
-    caps: Font,
-    icon: Font,
-    head: Font,
 }
 
 fn file_icon(e: &Entry) -> &'static str {
@@ -791,234 +790,150 @@ fn file_icon(e: &Entry) -> &'static str {
     }
 }
 
-fn field(cr: &cairo::Context, p: &Palette, f: &Fonts, r: (f64, f64, f64, f64), icon: Option<&str>, text: &str, placeholder: &str, on: bool, edge: Option<Rgb>) -> Res<()> {
-    let (x0, y0, w, h) = r;
-    fill_rounded(cr, x0, y0, w, h, h / 2.0, p.mantle);
-    x::set(cr, edge.unwrap_or(if on { p.accent } else { p.surface1 }));
-    cr.set_line_width(if on || edge.is_some() { 1.5 } else { 1.0 });
-    x::rounded(cr, x0 + 0.75, y0 + 0.75, w - 1.5, h - 1.5, h / 2.0 - 0.75);
-    cr.stroke()?;
-    let mut tx = x0 + 14.0;
-    if let Some(i) = icon {
-        f.font.draw_centered(cr, i, x0 + 18.0, y0 + h / 2.0, if on { p.accent } else { p.overlay1 });
-        tx = x0 + 34.0;
-    }
-    let end = if text.is_empty() {
-        f.small.draw(cr, placeholder, tx, y0 + h / 2.0, p.overlay0);
-        tx
-    } else {
-        // the end of what's typed stays in view
-        let room = w - (tx - x0) - 16.0;
-        let mut shown = text.to_string();
-        while f.font.measure(cr, &shown).0 > room && shown.chars().count() > 1 {
-            shown.remove(0);
-        }
-        tx + f.font.draw(cr, &shown, tx, y0 + h / 2.0, p.text)
-    };
-    if on {
-        let cx = if text.is_empty() { tx } else { end + 1.0 };
-        x::set(cr, p.accent);
-        cr.rectangle(cx, y0 + 7.0, 2.0, h - 14.0);
-        cr.fill()?;
-    }
-    Ok(())
-}
-
-fn button(cr: &cairo::Context, p: &Palette, f: &Fonts, r: (f64, f64, f64, f64), label: &str, primary: bool, hot: bool) {
-    let (bg, fg) = match (primary, hot) {
-        (true, false) => (p.accent, p.crust),
-        (true, true) => (p.accent.mix(p.text, 0.15), p.crust),
-        (false, false) => (p.surface0, p.text),
-        (false, true) => (p.surface1, p.text),
-    };
-    fill_rounded(cr, r.0, r.1, r.2, r.3, 9.0, bg);
-    (if primary { &f.bold } else { &f.font }).draw_centered(cr, label, r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, fg);
-}
-
-fn draw(st: &State, p: &Palette, f: &Fonts, hov: Hover) -> Res<cairo::ImageSurface> {
+fn draw(st: &State, k: &Kit, hov: Hover) -> Res<cairo::ImageSurface> {
     let surf = x::new_surface(W as u16, H as u16);
-    {
-        let cr = cairo::Context::new(&surf)?;
-        x::panel_bg(&cr, W, H, p.base, p.surface1);
-        x::set(&cr, p.lavender.mix(p.base, 0.35));
-        cr.set_line_width(1.5);
-        x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-        cr.stroke()?;
-
-        // ---- header: a folder in a soft accent circle, what's asked, where you are; Esc
-        let (ax, ay, ar) = (PAD + 20.0, PAD + HEAD / 2.0, 20.0);
-        x::set(&cr, p.accent.mix(p.base, 0.8));
-        cr.arc(ax, ay, ar, 0.0, std::f64::consts::TAU);
-        cr.fill()?;
-        f.head.draw_centered(&cr, G_FOLDER_OPEN, ax, ay, p.accent);
-        let tx = ax + ar + 12.0;
-        let (kw, _) = f.small.measure(&cr, "Esc");
-        let (cw, _) = f.small.measure(&cr, "cancel");
-        let kx = W - PAD - cw - 6.0 - kw - 10.0;
-        f.bold.draw_clipped(&cr, &st.title(), tx, ay - 9.0, kx - tx - 12.0, p.text);
-        // where you are; a long path keeps its end
-        let mut path = tilde(&st.dir);
-        while f.small.measure(&cr, &path).0 > kx - tx - 12.0 && path.chars().count() > 2 {
-            path = format!("…{}", path.chars().skip(2).collect::<String>());
-        }
-        f.small.draw(&cr, &path, tx, ay + 10.0, p.overlay1);
-        fill_rounded(&cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-        f.small.draw(&cr, "Esc", kx + 5.0, ay, p.subtext1);
-        f.small.draw(&cr, "cancel", kx + kw + 16.0, ay, p.overlay1);
-
-        // ---- places
-        f.caps.draw(&cr, "PLACES", PAD + 4.0, body_top() + 8.0, p.overlay1);
-        let mut drives_label = false;
-        for (i, pl) in st.places.iter().enumerate() {
-            let mut y = place_y(i);
-            if pl.drive {
-                if !drives_label {
-                    f.caps.draw(&cr, "DRIVES", PAD + 4.0, y + 14.0, p.overlay1);
-                    drives_label = true;
-                }
-                y += 24.0;
-            }
-            if y + ROW > list_bottom() + 6.0 {
-                break;
-            }
-            let here = pl.path == st.dir;
-            let lit = st.focus == Focus::Places && i == st.place_sel;
-            let hot = hov.place == Some(i);
-            if lit || hot || here {
-                let bg = if lit { p.surface0 } else if hot { p.surface0.mix(p.base, 0.5) } else { p.accent.mix(p.base, 0.88) };
-                fill_rounded(&cr, PAD, y + 1.0, SIDE_W, ROW - 2.0, 8.0, bg);
-            }
-            let c = if here { p.accent } else { p.overlay1 };
-            f.icon.draw_centered(&cr, pl.icon, PAD + 16.0, y + ROW / 2.0, c);
-            (if lit || here { &f.bold } else { &f.font }).draw_clipped(&cr, &pl.label, PAD + 34.0, y + ROW / 2.0, SIDE_W - 58.0, if here || lit { p.text } else { p.subtext1 });
-            if i < 9 {
-                f.small.draw(&cr, &(i + 1).to_string(), PAD + SIDE_W - 16.0, y + ROW / 2.0, p.overlay0);
-            }
-        }
-        // the line between places and files
-        x::set(&cr, p.surface0);
-        cr.rectangle(list_x() - 6.5, body_top(), 1.0, list_bottom() - body_top());
-        cr.fill()?;
-
-        // ---- filter field (or a path to go to), the file type on the right
-        let typing_filter = st.typing == Some(Typing::Filter);
-        let fr = filter_rect();
-        let kind = st.opts.filters.get(st.kind).filter(|_| st.opts.mode != Mode::Folder);
-        let kind_w = kind.map(|k| f.small.measure(&cr, &k.name).0.min(170.0) + 24.0).unwrap_or(0.0);
-        let fr_field = (fr.0, fr.1, fr.2 - if kind_w > 0.0 { kind_w + 8.0 } else { 0.0 }, fr.3);
-        field(&cr, p, f, fr_field, Some(G_SEARCH), &st.filter, "/ filter, or type a path: ~/… or /…", typing_filter, None)?;
-        if let Some(k) = kind {
-            let r = (fr.0 + fr.2 - kind_w, fr.1, kind_w, fr.3);
-            fill_rounded(&cr, r.0, r.1 + 2.0, r.2, r.3 - 4.0, 10.0, p.surface0);
-            f.small.draw_clipped(&cr, &k.name, r.0 + 12.0, r.1 + r.3 / 2.0, r.2 - 20.0, if st.opts.filters.len() > 1 { p.text } else { p.subtext0 });
-        }
-
-        // ---- the files
-        let (lx, lw) = (list_x(), list_w());
-        let n = State::rows();
-        if st.shown.is_empty() {
-            let (msg, sub) = if st.unreadable {
-                ("Can't open this folder", "You don't have the rights to look in it")
-            } else if !st.filter.is_empty() {
-                ("Nothing matches", "Esc clears the filter")
-            } else if st.opts.mode == Mode::Folder {
-                ("No folders in here", "c chooses this one · n makes a new one")
-            } else {
-                ("Nothing in here", "h goes up a folder")
-            };
-            let cy = (list_top() + list_bottom()) / 2.0;
-            f.font.sized(2.6).draw_centered(&cr, G_FOLDER, lx + lw / 2.0, cy - 34.0, p.surface2);
-            f.bold.draw_centered(&cr, msg, lx + lw / 2.0, cy + 2.0, p.subtext1);
-            f.small.draw_centered(&cr, sub, lx + lw / 2.0, cy + 22.0, p.overlay1);
-        }
-        for (row, &i) in st.shown.iter().enumerate().skip(st.scroll).take(n) {
-            let e = &st.all[i];
-            let y = list_top() + (row - st.scroll) as f64 * ROW;
-            let lit = row == st.sel && st.focus == Focus::Files;
-            let hot = hov.row == Some(row);
-            let marked = st.marked.contains(&e.path);
-            if marked {
-                fill_rounded(&cr, lx, y + 1.0, lw, ROW - 2.0, 8.0, p.accent.mix(p.base, 0.82));
-            }
-            if lit {
-                fill_rounded(&cr, lx, y + 1.0, lw, ROW - 2.0, 8.0, if marked { p.accent.mix(p.base, 0.7) } else { p.surface0 });
-            } else if hot {
-                fill_rounded(&cr, lx, y + 1.0, lw, ROW - 2.0, 8.0, p.surface0.mix(p.base, 0.5));
-            }
-            // saving: files are there to show what's in the folder (and lend their name)
-            let quiet = st.opts.mode == Mode::Save && !e.dir;
-            let ic = if marked { p.accent } else if e.dir { p.blue } else { p.overlay1 };
-            f.icon.draw_centered(&cr, if marked { G_CHECK } else { file_icon(e) }, lx + 16.0, y + ROW / 2.0, if quiet { p.overlay0 } else { ic });
-            let meta = if e.dir { String::new() } else { size(e.size) };
-            let date = e.modified.map(when).unwrap_or_default();
-            let (dw, _) = f.small.measure(&cr, "28 Dec 2024");
-            let (sw, _) = f.small.measure(&cr, "1023.9 MB");
-            let name_w = lw - 44.0 - dw - sw - 28.0;
-            let nc = if quiet { p.overlay1 } else if lit { p.text } else { p.subtext1 };
-            (if lit { &f.bold } else { &f.font }).draw_clipped(&cr, &e.name, lx + 34.0, y + ROW / 2.0, name_w, nc);
-            let (mw, _) = f.small.measure(&cr, &meta);
-            f.small.draw(&cr, &meta, lx + lw - 12.0 - dw - 14.0 - mw, y + ROW / 2.0, p.overlay1);
-            let (dw2, _) = f.small.measure(&cr, &date);
-            f.small.draw(&cr, &date, lx + lw - 12.0 - dw2, y + ROW / 2.0, p.overlay0);
-        }
-        // scrollbar, only when it doesn't all fit
-        if st.shown.len() > n {
-            let (t, b) = (list_top(), list_bottom());
-            let h = ((b - t) * n as f64 / st.shown.len() as f64).max(24.0);
-            let y = t + (b - t - h) * st.scroll as f64 / (st.shown.len() - n) as f64;
-            fill_rounded(&cr, W - PAD + 5.0, y, 3.0, h, 1.5, p.surface2);
-        }
-
-        // ---- bottom: the name (saving) or what's marked, then the buttons
-        let by = btn_y();
-        match (st.opts.mode, st.typing) {
-            (Mode::Save, t) => {
-                f.font.draw(&cr, "Name", PAD + 4.0, by + BTN_H / 2.0 + 1.0, p.subtext1);
-                field(&cr, p, f, name_rect(), None, &st.name, "the file's name", t == Some(Typing::Name), st.armed.then_some(p.red))?;
-            }
-            _ => {
-                let lit = st.lit();
-                let what = if !st.marked.is_empty() {
-                    let k = if st.opts.mode == Mode::Folder { "folder" } else { "file" };
-                    format!("{} {k}{} marked", st.marked.len(), if st.marked.len() == 1 { "" } else { "s" })
-                } else {
-                    match (st.opts.mode, lit) {
-                        (Mode::Folder, Some(e)) => format!("Choose “{}”", e.name),
-                        (Mode::Folder, None) => format!("Choose {}", tilde(&st.dir)),
-                        (_, Some(e)) if !e.dir => e.name.clone(),
-                        _ => String::new(),
-                    }
-                };
-                let room = if st.opts.mode == Mode::Folder { btn_rect(2).0 } else { btn_rect(0).0 } - PAD - 14.0;
-                f.font.draw_clipped(&cr, &what, PAD + 4.0, by + BTN_H / 2.0, room, p.subtext0);
-            }
-        }
-        if st.typing == Some(Typing::NewDir) {
-            // the new folder's name, over the list's top
-            let r = (list_x(), list_top() + 2.0, list_w(), FIELD_H);
-            fill_rounded(&cr, r.0 - 4.0, r.1 - 4.0, r.2 + 8.0, r.3 + 8.0, 18.0, p.base);
-            field(&cr, p, f, r, Some(G_FOLDER), &st.newdir, "the new folder's name", true, None)?;
-        }
-        button(&cr, p, f, btn_rect(0), "Cancel", false, hov.btn == Some(0));
-        button(&cr, p, f, btn_rect(1), &st.primary(), true, hov.btn == Some(1));
-        if st.opts.mode == Mode::Folder {
-            button(&cr, p, f, btn_rect(2), "This folder", false, hov.btn == Some(2));
-        }
-
-        // ---- footer: the keys for now, or a note
-        let (line, c) = match &st.note {
-            Some((t, true)) => (t.clone(), p.red),
-            Some((t, false)) => (t.clone(), p.peach),
-            None => (st.keys(), p.overlay0),
-        };
-        f.small.draw_centered(&cr, &line, W / 2.0, H - PAD - FOOT / 2.0 + 4.0, c);
+    let cr = cairo::Context::new(&surf)?;
+    let p = &k.p;
+    k.frame(&cr, W, H);
+    // what's asked, and where you are; a long path keeps its end
+    let mut path = tilde(&st.dir);
+    while k.s.measure(&cr, &path).0 > W - 72.0 - EDGE && path.chars().count() > 2 {
+        path = format!("…{}", path.chars().skip(2).collect::<String>());
     }
-    Ok(surf)
-}
+    k.head(&cr, W, G_FOLDER_OPEN, p.accent, &st.title(), &path, "");
 
-fn fonts(cfg: &Config) -> Fonts {
-    let font = Font::new(&cfg.font);
-    Fonts { bold: font.bold(), small: font.sized(0.88), caps: font.bold().sized(0.82), icon: font.sized(1.2), head: font.sized(1.5), font }
+    // ---- the key line first: the places' card stands on it
+    let here = match &st.note {
+        Some((t, true)) => (t.clone(), p.red),
+        Some((t, false)) => (t.clone(), p.peach),
+        None if st.armed => (format!("“{}” is there already", st.name), p.red),
+        None => (
+            match (st.typing, st.lit()) {
+                (Some(Typing::Filter), _) if st.filter.starts_with(['~', '/']) => "Goes to this path".into(),
+                (Some(Typing::Filter), _) => format!("{} found", st.shown.len()),
+                (Some(_), _) | (None, None) => String::new(),
+                (None, Some(e)) => e.name.clone(),
+            },
+            p.subtext0,
+        ),
+    };
+    k.foot(&cr, W, H, &here.0, here.1, &st.keys());
+
+    // ---- places
+    x::set(&cr, k.card);
+    cr.rectangle(1.5, TOP, SIDE_W - 1.5, H - FOOT - TOP);
+    cr.fill()?;
+    for (i, pl) in st.places.iter().enumerate() {
+        let y = place_y(st, i);
+        if y + ROW > H - FOOT - 4.0 {
+            break;
+        }
+        let here = pl.path == st.dir;
+        let s = RowState::of(st.focus == Focus::Places && i == st.place_sel, false);
+        if s.lit() {
+            k.row(&cr, INSET, y, SIDE_W - INSET * 2.0, ROW, s);
+        } else if here || hov.place == Some(i) {
+            fill_rounded(&cr, INSET, y, SIDE_W - INSET * 2.0, ROW, 8.0, if here { p.accent.mix(p.base, 0.8) } else { p.surface0 });
+        }
+        let cy = y + ROW / 2.0;
+        k.i.draw_centered(&cr, pl.icon, EDGE + 8.0, cy, if here { p.accent } else { k.quiet });
+        (if s.lit() || here { &k.b } else { &k.f }).draw_clipped(&cr, &pl.label, 48.0, cy, SIDE_W - 48.0 - 36.0, if s.lit() || here { p.text } else { p.subtext1 });
+        if i < 9 {
+            k.right(&cr, &(i + 1).to_string(), SIDE_W - EDGE, cy, if s.lit() { k.quiet_lit } else { k.quiet });
+        }
+    }
+
+    // ---- filter field (or a path to go to), the file type on the right
+    let fr = filter_rect();
+    let kind = st.opts.filters.get(st.kind).filter(|_| st.opts.mode != Mode::Folder);
+    let fw = fr.2 - if kind.is_some() { KIND_W + 12.0 } else { 0.0 };
+    k.field(&cr, fr.0, fr.1, fw, ui::G_SEARCH, &st.filter, "Filter, or type a path", if st.typing == Some(Typing::Filter) { FieldState::Typing } else { FieldState::Rest });
+    if let Some(f) = kind {
+        let several = st.opts.filters.len() > 1;
+        k.btn(&cr, (fr.0 + fr.2 - KIND_W, fr.1, KIND_W, BTN), &f.name, if several { BtnKind::Plain } else { BtnKind::Off }, false, false);
+    }
+
+    // ---- the files
+    let (lx, lw) = (list_x(), list_w());
+    let n = State::rows();
+    if st.shown.is_empty() {
+        let (icon, msg, sub) = if st.unreadable {
+            (ui::G_ALERT, "Can't open this folder".to_string(), "You don't have the rights to look in it")
+        } else if !st.filter.is_empty() {
+            (ui::G_SEARCH, format!("Nothing called “{}” in here", st.filter), "Esc, then Esc again clears the filter")
+        } else if st.opts.mode == Mode::Folder {
+            (G_FOLDER, "No folders in here".to_string(), "c chooses this one, n makes a new one")
+        } else {
+            (G_FOLDER, "Nothing in here".to_string(), "Press h to go back up")
+        };
+        cr.save()?;
+        cr.translate(lx, 0.0);
+        k.empty(&cr, lw, (list_top() + list_bottom()) / 2.0, icon, &msg, sub);
+        cr.restore()?;
+    }
+    let right = lx + lw - 12.0;
+    let (dw, _) = k.s.measure(&cr, "28 Dec 2024");
+    let (sw, _) = k.s.measure(&cr, "1023.9 MB");
+    for (row, &i) in st.shown.iter().enumerate().skip(st.scroll).take(n) {
+        let e = &st.all[i];
+        let y = list_top() + (row - st.scroll) as f64 * ROW;
+        let s = RowState::of(row == st.sel && st.focus == Focus::Files, hov.row == Some(row));
+        let marked = st.marked.contains(&e.path);
+        k.row(&cr, lx, y, lw, ROW, s);
+        if marked && !s.lit() {
+            fill_rounded(&cr, lx, y, lw, ROW, 8.0, p.accent.mix(p.base, 0.8));
+        }
+        // saving: files are there to show what's in the folder (and lend their name)
+        let quiet = st.opts.mode == Mode::Save && !e.dir;
+        let cy = y + ROW / 2.0;
+        k.i.draw_centered(&cr, if marked { ui::G_CHECK } else { file_icon(e) }, lx + 20.0, cy, if marked { p.accent } else if e.dir { p.blue } else { k.quiet });
+        let tx = lx + 40.0;
+        let room = right - dw - 16.0 - sw - 12.0 - tx;
+        if quiet {
+            k.f.draw_clipped(&cr, &e.name, tx, cy, room, if s.lit() { p.text } else { k.quiet });
+        } else {
+            k.one(&cr, tx, cy, room, &e.name, s);
+        }
+        if !e.dir {
+            k.right(&cr, &size(e.size), right - dw - 16.0, cy, k.quiet_on(s));
+        }
+        k.right(&cr, &e.modified.map(when).unwrap_or_default(), right, cy, k.quiet_on(s));
+    }
+    k.scroll(&cr, W, list_top(), n as f64 * ROW, st.scroll, n, st.shown.len());
+
+    // ---- bottom: the name (saving) or what's marked, then the buttons
+    let by = btn_y() + BTN / 2.0;
+    if st.opts.mode == Mode::Save {
+        k.f.draw(&cr, "Name", text_x(), by, p.subtext1);
+        let r = name_rect();
+        let s = if st.armed { FieldState::Wrong } else if st.typing == Some(Typing::Name) { FieldState::Typing } else { FieldState::Rest };
+        k.field(&cr, r.0, r.1, r.2, "", &st.name, "the file's name", s);
+    } else {
+        let m = st.marked.len();
+        let what = match (m, st.opts.mode, st.lit()) {
+            (0, Mode::Folder, Some(e)) => format!("Chooses “{}”", e.name),
+            (0, Mode::Folder, None) => format!("Chooses {}", tilde(&st.dir)),
+            (0, ..) => String::new(),
+            (1, ..) => format!("1 marked · {}", st.marked.iter().next().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            _ => format!("{m} marked"),
+        };
+        let room = if st.opts.mode == Mode::Folder { btn_rect(2).0 } else { btn_rect(0).0 } - text_x() - 12.0;
+        k.f.draw_clipped(&cr, &what, text_x(), by, room, p.subtext1);
+    }
+    if st.typing == Some(Typing::NewDir) {
+        // the new folder's name, over the list's top
+        x::set(&cr, p.base);
+        cr.rectangle(lx, list_top() - 4.0, lw, FIELD + 12.0);
+        cr.fill()?;
+        k.field(&cr, text_x(), list_top(), fr.2, G_FOLDER, &st.newdir, "The new folder's name", FieldState::Typing);
+    }
+    k.btn(&cr, btn_rect(0), "Cancel", BtnKind::Plain, hov.btn == Some(0), false);
+    k.btn(&cr, btn_rect(1), &if st.armed { "Replace".into() } else { st.primary() }, if st.armed { BtnKind::Danger } else { BtnKind::Main }, hov.btn == Some(1), false);
+    if st.opts.mode == Mode::Folder {
+        k.btn(&cr, btn_rect(2), "This folder", BtnKind::Plain, hov.btn == Some(2), false);
+    }
+    drop(cr);
+    Ok(surf)
 }
 
 fn hit(st: &State, x: f64, y: f64) -> Hover {
@@ -1034,10 +949,10 @@ fn hit(st: &State, x: f64, y: f64) -> Hover {
             h.row = Some(r);
         }
     }
-    if x >= PAD && x < PAD + SIDE_W {
-        for (i, pl) in st.places.iter().enumerate() {
-            let py = place_y(i) + if pl.drive { 24.0 } else { 0.0 };
-            if y >= py && y < py + ROW {
+    if (INSET..SIDE_W - INSET).contains(&x) {
+        for i in 0..st.places.len() {
+            let py = place_y(st, i);
+            if y >= py && y < py + ROW && py + ROW <= H - FOOT - 4.0 {
                 h.place = Some(i);
             }
         }
@@ -1047,8 +962,7 @@ fn hit(st: &State, x: f64, y: f64) -> Hover {
 
 /// Show the picker; the paths chosen, or None when cancelled.
 pub fn pick(xc: Xc, cfg: &Config, opts: Opts) -> Res<Option<Vec<PathBuf>>> {
-    let p = cfg.palette();
-    let f = fonts(cfg);
+    let k = Kit::new(cfg);
     let mut st = State::new(opts);
     // like a password prompt: in the middle, a little above
     let mon = xc.primary_monitor();
@@ -1058,19 +972,23 @@ pub fn pick(xc: Xc, cfg: &Config, opts: Opts) -> Res<Option<Vec<PathBuf>>> {
     let mut hov = Hover::default();
     let mut last_click: Option<(Instant, usize)> = None;
     let put = |st: &State, hov: Hover| -> Res<()> {
-        let s = draw(st, &p, &f, hov)?;
+        let s = draw(st, &k, hov)?;
         xc.put_surface(win, gc, &s, 0, 0)?;
         xc.conn.flush()?;
         Ok(())
     };
     put(&st, hov)?;
     let result = loop {
-        let ev = xc.conn.wait_for_event()?;
+        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
         let flow = match ev {
             Event::Expose(_) => Flow::Stay,
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                st.key(k, ctrl)
+                let (c, ctrl) = keymap.lookup(e.detail, e.state);
+                if c == Key::Char('?') && st.typing.is_none() {
+                    k.open_help(&xc, win, "the file picker", KEYS)?;
+                    continue;
+                }
+                st.key(c, ctrl)
             }
             Event::MotionNotify(e) => {
                 let h = hit(&st, e.event_x as f64, e.event_y as f64);
@@ -1136,7 +1054,7 @@ pub fn pick(xc: Xc, cfg: &Config, opts: Opts) -> Res<Option<Vec<PathBuf>>> {
                             Flow::Stay
                         } else if inside(filter_rect(), x, y) {
                             let fr = filter_rect();
-                            let on_kind = st.opts.filters.len() > 1 && st.opts.mode != Mode::Folder && x > fr.0 + fr.2 - 190.0;
+                            let on_kind = st.opts.filters.len() > 1 && st.opts.mode != Mode::Folder && x > fr.0 + fr.2 - KIND_W - 6.0;
                             if on_kind {
                                 st.kind = (st.kind + 1) % st.opts.filters.len();
                                 st.refilter();
@@ -1318,10 +1236,10 @@ mod tests {
         let out = PathBuf::from(out);
         std::fs::create_dir_all(&out).unwrap();
         let cfg = Config::load();
-        let (p, f) = (cfg.palette(), fonts(&cfg));
+        let k = Kit::new(&cfg);
         let d = tree("d");
         let save = |st: &State, hov: Hover, n: &str| {
-            let s = draw(st, &p, &f, hov).unwrap();
+            let s = draw(st, &k, hov).unwrap();
             s.write_to_png(&mut std::fs::File::create(out.join(n)).unwrap()).unwrap();
         };
         let mut st = State::new(Opts { title: Some("Choose a folder to work in".into()), ..opts(Mode::Folder, &d) });

@@ -102,12 +102,13 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
     let p = ui.p;
     // both styles fold the status and system modules into shared pills
     let calm = true;
-    ui.text(&ui.f.small, "MODULES", area.x, y + 10.0, p.accent);
-    ui.text_right(&ui.f.small, "drag to arrange · h l move · Enter on / off", area.x + area.w, y + 10.0, p.overlay0);
+    ui.f.k.sb.draw(ui.cr, "What is on it", area.x, y + 10.0, p.overlay2);
+    ui.text_right(&ui.f.small, "drag them, or h l to move, Enter for on and off", area.x + area.w, y + 10.0, p.overlay2);
     y += 26.0;
 
     let mut secs = sections(app);
     let dragging = app.mod_drag.clone();
+    let area = R::new(area.x - 12.0, area.y, area.w + 24.0, area.h);
     let colw = (area.w - GAP * 2.0) / 3.0;
     let longest = secs.iter().map(|v| v.len()).max().unwrap_or(0).max(1);
     let col_h = 30.0 + longest as f64 * CH + 10.0 + if dragging.is_some() { CH } else { 0.0 };
@@ -119,9 +120,9 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
     for (si, name) in names.iter().enumerate() {
         let c = R::new(area.x + si as f64 * (colw + GAP), y, colw, col_h);
         cols[si] = c;
-        ui.rect(c, 12.0, p.mantle);
-        ui.text(&ui.f.small, name, c.x + 12.0, c.y + 16.0, p.subtext0);
-        ui.text_right(&ui.f.small, &secs[si].len().to_string(), c.x + c.w - 12.0, c.y + 16.0, p.overlay0);
+        ui.rect(c, 8.0, ui.f.k.card);
+        ui.text(&ui.f.k.sb, name, c.x + 12.0, c.y + 16.0, p.subtext0);
+        ui.text_right(&ui.f.small, &secs[si].len().to_string(), c.x + c.w - 12.0, c.y + 16.0, p.overlay2);
         for (i, m) in secs[si].clone().iter().enumerate() {
             let r = R::new(c.x + 8.0, c.y + 30.0 + i as f64 * CH, c.w - 16.0, CHIP_H);
             chips.push((m.clone(), r));
@@ -143,9 +144,9 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
                     if xhov {
                         ui.rect(xr, 10.0, p.surface2);
                     }
-                    ui.text(&ui.f.small, "\u{f0156}", xr.x + 5.0, xr.y + 10.0, if xhov { p.text } else { p.overlay1 });
+                    ui.text(&ui.f.small, "\u{f0156}", xr.x + 5.0, xr.y + 10.0, if xhov { p.text } else { p.overlay2 });
                 } else if let Some(f) = folded(m).filter(|_| calm) {
-                    ui.text_right(&ui.f.small, f, r.x + r.w - 10.0, r.y + CHIP_H / 2.0, p.overlay0);
+                    ui.text_right(&ui.f.small, f, r.x + r.w - 10.0, r.y + CHIP_H / 2.0, p.overlay2);
                 }
             }
             if xclick {
@@ -178,7 +179,7 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
     // the tray: modules that aren't on the bar
     let used: Vec<String> = secs.iter().flatten().cloned().collect();
     let off: Vec<&str> = MODULES.iter().map(|(k, _)| *k).filter(|m| !used.iter().any(|u| u == m)).collect();
-    ui.text(&ui.f.small, "NOT ON THE BAR", area.x, y + 10.0, p.overlay1);
+    ui.text(&ui.f.k.sb, "Not on the bar", area.x + 12.0, y + 10.0, p.overlay2);
     y += 22.0;
     let tray_top = y;
     let mut x = area.x;
@@ -199,7 +200,7 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
         ui.stroke(tray, 10.0, p.accent, 1.5);
     }
     if off.is_empty() {
-        ui.text(&ui.f.small, "Everything is on the bar — drag a module here to take it off", area.x, tray_top + CHIP_H / 2.0, p.overlay0);
+        ui.text(&ui.f.small, "Everything is on the bar. Drag one here to take it off", area.x, tray_top + CHIP_H / 2.0, p.overlay2);
     }
     for (m, r) in &tray_chips {
         let k = ui::id(&format!("mod/{m}"));
@@ -210,8 +211,8 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
         if lifted {
             ui.stroke(*r, 8.0, p.surface1, 1.0);
         } else {
-            ui.stroke(*r, 8.0, if hov { p.overlay0 } else { p.surface1 }, 1.0);
-            ui.text(&ui.f.body, "+", r.x + 10.0, r.y + CHIP_H / 2.0, p.overlay1);
+            ui.stroke(*r, 8.0, if hov { p.overlay2 } else { p.surface1 }, 1.0);
+            ui.text(&ui.f.body, "+", r.x + 10.0, r.y + CHIP_H / 2.0, p.overlay2);
             ui.text(&ui.f.body, short(m), r.x + 24.0, r.y + CHIP_H / 2.0, if hov { p.text } else { p.subtext0 });
         }
         if clicked {
@@ -252,8 +253,9 @@ pub fn arrange(ui: &mut Ui, app: &mut App, area: R, mut y: f64) -> f64 {
                 // the module itself, under the pointer
                 let w = ui.measure(&ui.f.body, short(&d.module)) + 24.0;
                 let r = R::new(mouse.0 - w / 2.0, mouse.1 - CHIP_H / 2.0, w, CHIP_H);
-                ui.rect(r, 8.0, p.accent);
-                ui.text(&ui.f.body, short(&d.module), r.x + 12.0, r.y + CHIP_H / 2.0, p.crust);
+                ui.rect(r, 8.0, p.surface1);
+                ui.f.k.edge(ui.cr, r.x, r.y, r.w, r.h, 8.0, p.accent, 1.5);
+                ui.text(&ui.f.body, short(&d.module), r.x + 12.0, r.y + CHIP_H / 2.0, p.text);
             }
         } else {
             // released

@@ -10,20 +10,27 @@ use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, Kit, EDGE, FOOT, TOP};
+use dusk_core::x::{self, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config, Palette, Rgb};
 
 const W: f64 = 480.0;
-const H: f64 = 212.0;
-const PAD: f64 = 16.0;
-const HEAD: f64 = 44.0;
-const TILE_Y: f64 = PAD + HEAD + 14.0;
+const TILE_Y: f64 = TOP;
 const TILE_H: f64 = 96.0;
 const TGAP: f64 = 8.0;
+const H: f64 = TILE_Y + TILE_H + 16.0 + FOOT;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/l", "left, right"), ("j/k", "right, left"), ("Tab", "next"), ("g/G", "first, last")]),
+    ("Power", &[("⏎", "do it"), ("1", "lock"), ("2", "suspend"), ("3", "log out"), ("4", "restart"), ("5", "shut down")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 struct Action {
     icon: &'static str,
     label: &'static str,
+    /// What choosing it does, for the key line.
+    does: &'static str,
     /// What the confirm asks ("Restart?").
     ask: &'static str,
     cmd: &'static str,
@@ -33,11 +40,11 @@ struct Action {
 // Locking goes through logind → xss-lock → your configured locker (dusk-lock or i3lock), so
 // suspend locks too, without racing.
 const ACTIONS: [Action; 5] = [
-    Action { icon: "\u{f033e}", label: "Lock", ask: "", cmd: "loginctl lock-session", confirm: false },
-    Action { icon: "\u{f04b2}", label: "Suspend", ask: "", cmd: "systemctl suspend", confirm: false },
-    Action { icon: "\u{f0343}", label: "Log out", ask: "Log out?", cmd: "i3-msg exit", confirm: true },
-    Action { icon: "\u{f0709}", label: "Restart", ask: "Restart?", cmd: "systemctl reboot", confirm: true },
-    Action { icon: "\u{f0425}", label: "Shut down", ask: "Shut down?", cmd: "systemctl poweroff", confirm: true },
+    Action { icon: "\u{f033e}", label: "Lock", does: "Lock the screen", ask: "", cmd: "loginctl lock-session", confirm: false },
+    Action { icon: "\u{f04b2}", label: "Suspend", does: "Sleep, and lock", ask: "", cmd: "systemctl suspend", confirm: false },
+    Action { icon: "\u{f0343}", label: "Log out", does: "Close everything, back to the login", ask: "Log out?", cmd: "i3-msg exit", confirm: true },
+    Action { icon: "\u{f0709}", label: "Restart", does: "Close everything and restart", ask: "Restart?", cmd: "systemctl reboot", confirm: true },
+    Action { icon: "\u{f0425}", label: "Shut down", does: "Close everything and turn off", ask: "Shut down?", cmd: "systemctl poweroff", confirm: true },
 ];
 
 fn colour(p: &Palette, i: usize) -> Rgb {
@@ -45,15 +52,15 @@ fn colour(p: &Palette, i: usize) -> Rgb {
 }
 
 fn tile_w() -> f64 {
-    (W - PAD * 2.0 - TGAP * 4.0) / 5.0
+    (W - EDGE * 2.0 - TGAP * 4.0) / 5.0
 }
 
 fn tile_at(x: f64, y: f64) -> Option<usize> {
-    if !(TILE_Y..TILE_Y + TILE_H).contains(&y) || x < PAD {
+    if !(TILE_Y..TILE_Y + TILE_H).contains(&y) || x < EDGE {
         return None;
     }
-    let i = ((x - PAD) / (tile_w() + TGAP)) as usize;
-    let inside = (x - PAD) - i as f64 * (tile_w() + TGAP) <= tile_w();
+    let i = ((x - EDGE) / (tile_w() + TGAP)) as usize;
+    let inside = (x - EDGE) - i as f64 * (tile_w() + TGAP) <= tile_w();
     (i < 5 && inside).then_some(i)
 }
 
@@ -87,18 +94,15 @@ fn uptime() -> String {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.85);
-    let big_icon = font.sized(1.9);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let rect = place(&xc, args, W as u16, H as u16);
     let (win, gc) = xc.popup(rect, "dusk power")?;
     let keymap = Keymap::load(&xc)?;
     let name = user_name();
     let mut sub = uptime();
     if let Some(b) = sys::battery() {
-        sub += &format!(" · battery {}%{}", b.percent, if b.charging { ", charging" } else { "" });
+        sub += &format!(" · battery {} %{}", b.percent, if b.charging { ", charging" } else { "" });
     }
 
     // a package still installing in the background stops with the session: say so
@@ -111,70 +115,25 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, H, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-            cr.stroke()?;
-
-            // header: avatar, name, uptime · battery
-            let (ax, ay, ar) = (PAD + 20.0, PAD + HEAD / 2.0, 20.0);
-            x::set(&cr, p.accent);
-            cr.arc(ax, ay, ar, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            bold.sized(1.25).draw_centered(&cr, &initial, ax, ay, p.crust);
-            bold.draw(&cr, &name, ax + ar + 12.0, ay - 9.0, p.text);
-            small.draw(&cr, &sub, ax + ar + 12.0, ay + 10.0, p.overlay1);
-            // close hint, top right
-            let (kw, _) = small.measure(&cr, "Esc");
-            let (cw, _) = small.measure(&cr, "close");
-            let kx = W - PAD - cw - 6.0 - kw - 10.0;
-            fill_rounded(&cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-            small.draw(&cr, "Esc", kx + 5.0, ay, p.subtext1);
-            small.draw(&cr, "close", kx + kw + 16.0, ay, p.overlay1);
-
-            // tiles
+            k.frame(&cr, W, H);
+            k.letter(&cr, (40.0, 38.0, 20.0), &name, p.accent, p.base);
+            k.head_text(&cr, W, &name, &sub, "");
             let tw = tile_w();
             for (i, a) in ACTIONS.iter().enumerate() {
-                let tx = PAD + i as f64 * (tw + TGAP);
-                let c = colour(&p, i);
-                let on = i == sel;
                 let ask = armed == Some(i);
-                let bg = if ask { c.mix(p.base, 0.55) } else if on { p.surface0 } else { p.mantle };
-                fill_rounded(&cr, tx, TILE_Y, tw, TILE_H, 14.0, bg);
-                if on && !ask {
-                    x::set(&cr, c.mix(p.base, 0.35));
-                    cr.set_line_width(1.5);
-                    x::rounded(&cr, tx + 0.75, TILE_Y + 0.75, tw - 1.5, TILE_H - 1.5, 14.0);
-                    cr.stroke()?;
-                }
-                // icon in a soft circle of its colour
-                let (icx, icy) = (tx + tw / 2.0, TILE_Y + 38.0);
-                x::set(&cr, if ask { p.crust.mix(c, 0.25) } else { c.mix(bg, if on { 0.78 } else { 0.85 }) });
-                cr.arc(icx, icy, 22.0, 0.0, std::f64::consts::TAU);
-                cr.fill()?;
-                big_icon.draw_centered(&cr, a.icon, icx, icy, if ask { c } else if on { c } else { c.mix(p.overlay2, 0.35) });
-                let label = if ask { a.ask } else { a.label };
-                let lf = if on || ask { &bold } else { &font };
-                let (lw, _) = lf.measure(&cr, label);
-                lf.draw(&cr, label, tx + (tw - lw) / 2.0, TILE_Y + 76.0, if ask { p.crust } else if on { p.text } else { p.subtext0 });
-                // number key, top right of the tile
-                let n = (i + 1).to_string();
-                small.draw(&cr, &n, tx + tw - 14.0, TILE_Y + 12.0, if ask { p.crust.mix(c, 0.4) } else { p.overlay0 });
+                let r = (EDGE + i as f64 * (tw + TGAP), TILE_Y, tw, TILE_H);
+                k.tile(&cr, r, a.icon, if ask { a.ask } else { a.label }, &(i + 1).to_string(), colour(p, i), i == sel, ask);
             }
 
-            // what the keys do now
-            let fy = H - PAD / 2.0 - 8.0;
-            let (line, c) = match (armed, &busy) {
+            // what will happen, and the keys
+            let verb = ACTIONS[sel].label.to_lowercase();
+            match (armed, &busy) {
                 // logging out / restarting / shutting down ends the background install
-                (Some(i), Some(b)) if i >= 2 => (format!("{b} is still running: it stops · ⏎ again anyway"), p.peach),
-                (Some(i), _) => (format!("⏎ again to {} · Esc cancel", ACTIONS[i].label.to_lowercase()), colour(&p, i)),
-                (None, Some(b)) => (format!("{b} is running in the background"), p.overlay1),
-                (None, None) => ("h / l move · ⏎ choose · 1–5 pick".to_string(), p.overlay0),
-            };
-            let (lw, _) = small.measure(&cr, &line);
-            small.draw_clipped(&cr, &line, ((W - lw) / 2.0).max(PAD), fy, W - PAD * 2.0, c);
+                (Some(i), Some(b)) if i >= 2 => k.foot(&cr, W, H, &format!("{b} is still running: it stops"), p.peach, &[("⏎", "anyway"), ("Esc", "cancel")]),
+                (Some(i), _) => k.foot(&cr, W, H, &format!("Press again to {verb}"), colour(p, i), &[("⏎", &verb), ("Esc", "cancel")]),
+                (None, Some(b)) if sel >= 2 => k.foot(&cr, W, H, &format!("{b} is still running"), p.peach, &[("⏎", "do it"), ("?", "all keys")]),
+                _ => k.foot(&cr, W, H, ACTIONS[sel].does, colour(p, sel), &[("⏎", "do it"), ("1-5", "pick"), ("?", "all keys")]),
+            }
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -194,7 +153,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(sel, armed)?;
     let mut run_cmd = None;
     loop {
-        let ev = xc.conn.wait_for_event()?;
+        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
         let before = (sel, armed);
         match ev {
             Event::Expose(_) => draw(sel, armed)?,
@@ -202,6 +161,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 (Key::Escape | Key::Char('q'), _) if armed.is_some() => armed = None,
                 (Key::Escape | Key::Char('q'), _) => break,
                 (Key::Char('c' | '['), true) => break,
+                (Key::Char('?'), _) => k.open_help(&xc, win, "Power", KEYS)?,
                 (Key::Left | Key::Char('h') | Key::Char('k') | Key::Up, _) => sel = (sel + 4) % 5,
                 (Key::Right | Key::Char('l') | Key::Char('j') | Key::Down | Key::Tab, _) => sel = (sel + 1) % 5,
                 (Key::Home | Key::Char('g'), _) => sel = 0,
@@ -268,9 +228,9 @@ mod tests {
     #[test]
     fn tiles_are_found() {
         let tw = tile_w();
-        assert_eq!(tile_at(PAD + 1.0, TILE_Y + 10.0), Some(0));
-        assert_eq!(tile_at(PAD + 4.0 * (tw + TGAP) + tw - 1.0, TILE_Y + 10.0), Some(4));
-        assert_eq!(tile_at(PAD + tw + TGAP / 2.0, TILE_Y + 10.0), None); // the gap
-        assert_eq!(tile_at(PAD + 1.0, TILE_Y - 2.0), None);
+        assert_eq!(tile_at(EDGE + 1.0, TILE_Y + 10.0), Some(0));
+        assert_eq!(tile_at(EDGE + 4.0 * (tw + TGAP) + tw - 1.0, TILE_Y + 10.0), Some(4));
+        assert_eq!(tile_at(EDGE + tw + TGAP / 2.0, TILE_Y + 10.0), None); // the gap
+        assert_eq!(tile_at(EDGE + 1.0, TILE_Y - 2.0), None);
     }
 }

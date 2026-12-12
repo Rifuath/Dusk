@@ -65,6 +65,8 @@ Everything works from the keyboard too:
 | `/` | search every setting on every page; `↑ ↓` (or `Ctrl+j` / `Ctrl+k`) choose, `Enter` goes there with it focused, `Esc` closes |
 | `q` / `Esc` | close (with unsaved changes it asks once; press again to close without applying) |
 | `Ctrl+S` | apply |
+| `u` | undo the changes that aren't applied yet (again: bring them back) |
+| `?` | every key |
 
 ## Quick settings
 

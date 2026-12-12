@@ -15,8 +15,9 @@
 //! Idle cost: zero wake-ups — it sleeps until a message, a player change or an expiry.
 
 use chrono::Local;
+use dusk_core::ui::{self, BtnKind, Kit};
 use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
-use dusk_core::{icons, sys, Config, Palette, Rgb};
+use dusk_core::{icons, sys, Config};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -238,14 +239,6 @@ struct Popup {
     pic: Option<cairo::ImageSurface>,
 }
 
-struct Fonts {
-    title: Font,
-    body: Font,
-    small: Font,
-    glyph: Font,
-    big_glyph: Font,
-}
-
 fn main() {
     if let Err(e) = run() {
         eprintln!("dusk-notify: {e}");
@@ -290,15 +283,7 @@ fn run() -> Res<()> {
     if cfg.panels.media_card {
         follow_players(tx.clone());
     }
-    let pal = cfg.palette();
-    let (fam, size) = cfg.font_parts();
-    let f = Fonts {
-        title: Font::new(&format!("{fam} Bold {}", size + 1.0)),
-        body: Font::new(&format!("{fam} {size}")),
-        small: Font::new(&format!("{fam} {}", (size - 1.0).max(7.0))),
-        glyph: Font::new(&format!("{fam} {}", size + 3.0)),
-        big_glyph: Font::new(&format!("{fam} {}", size + 11.0)),
-    };
+    let k = Kit::new(&cfg);
     let mon = xc.primary_monitor();
     let start_y = if cfg.bar.position == "bottom" { mon.y as i32 + 10 } else { mon.y as i32 + cfg.bar.height as i32 + 10 };
     let x0 = mon.x as i32 + (mon.w as i32 - W as i32) / 2;
@@ -333,7 +318,7 @@ fn run() -> Res<()> {
                     relayout = true;
                 } else {
                     for p in pops.iter().filter(|p| p.deadline.is_some()) {
-                        draw(&xc, p, &pal, &f)?;
+                        draw(&xc, p, &k)?;
                     }
                 }
             }
@@ -349,7 +334,7 @@ fn run() -> Res<()> {
                     icons::load(&path, 48).or_else(|| load_raster(&path))
                 });
                 let kind = Kind::Note(n);
-                upsert(&xc, &mut pops, kind, pic, &f, x0, start_y)?;
+                upsert(&xc, &mut pops, kind, pic, &k, x0, start_y)?;
                 relayout = true;
             }
             Some(Cmd::Media(None)) => {
@@ -365,7 +350,7 @@ fn run() -> Res<()> {
                 last_track = Some(t.clone());
                 if ((!same_song && t.playing) || started) && !dnd() && !locked() {
                     let pic = cover(&t.art);
-                    upsert(&xc, &mut pops, Kind::Media(t), pic, &f, x0, start_y)?;
+                    upsert(&xc, &mut pops, Kind::Media(t), pic, &k, x0, start_y)?;
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
                         p.total = Some(media_timeout);
                         p.left = Some(media_timeout);
@@ -376,7 +361,7 @@ fn run() -> Res<()> {
                     // play/pause toggled while the card is up: update it in place
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
                         p.kind = Kind::Media(t);
-                        draw(&xc, p, &pal, &f)?;
+                        draw(&xc, p, &k)?;
                     }
                 }
             }
@@ -386,7 +371,7 @@ fn run() -> Res<()> {
             }
             Some(Cmd::X(Event::Expose(e))) => {
                 if let Some(p) = pops.iter().find(|p| p.win == e.window) {
-                    draw(&xc, p, &pal, &f)?;
+                    draw(&xc, p, &k)?;
                 }
             }
             Some(Cmd::X(Event::EnterNotify(e))) => {
@@ -395,7 +380,7 @@ fn run() -> Res<()> {
                     if let Some(d) = p.deadline.take() {
                         p.left = Some(d.saturating_duration_since(Instant::now()));
                     }
-                    draw(&xc, p, &pal, &f)?;
+                    draw(&xc, p, &k)?;
                 }
             }
             Some(Cmd::X(Event::LeaveNotify(e))) => {
@@ -408,7 +393,7 @@ fn run() -> Res<()> {
                         p.left = Some(l);
                         p.deadline = Some(Instant::now() + l);
                     }
-                    draw(&xc, p, &pal, &f)?;
+                    draw(&xc, p, &k)?;
                 }
             }
             Some(Cmd::X(Event::MotionNotify(e))) => {
@@ -418,7 +403,7 @@ fn run() -> Res<()> {
                     let before = button_at(p.win, p.mouse);
                     p.mouse = Some(m);
                     if button_at(p.win, p.mouse) != before {
-                        draw(&xc, p, &pal, &f)?;
+                        draw(&xc, p, &k)?;
                     }
                 }
             }
@@ -470,7 +455,7 @@ fn run() -> Res<()> {
             for p in &pops {
                 xc.conn.configure_window(p.win, &ConfigureWindowAux::new().x(x0).y(y).stack_mode(StackMode::ABOVE))?;
                 xc.conn.map_window(p.win)?;
-                draw(&xc, p, &pal, &f)?;
+                draw(&xc, p, &k)?;
                 y += p.h as i32 + 8;
             }
             xc.conn.flush()?;
@@ -480,9 +465,9 @@ fn run() -> Res<()> {
 }
 
 /// Create or replace the popup for this id (media card always sits on top).
-fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSurface>, f: &Fonts, x0: i32, y0: i32) -> Res<()> {
+fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSurface>, k: &Kit, x0: i32, y0: i32) -> Res<()> {
     let id = kind.id();
-    let h = height(f, &kind);
+    let h = height(k, &kind);
     let total = match &kind {
         Kind::Note(n) => n.timeout,
         Kind::Media(_) => None,
@@ -652,31 +637,30 @@ fn layout_on(cr: &cairo::Context, f: &Font, markup: &str, width: f64, max_lines:
     l
 }
 
-// Layout: a card with the app's icon in a rounded tile, then "app · time", the title and the
-// body; action buttons under it; a small close button in the corner; a thin countdown line.
-const PAD: f64 = 14.0;
-const TILE: f64 = 40.0;
-const CLOSE: f64 = 22.0;
-const COVER: f64 = 80.0;
-const ACTION_H: f64 = 28.0;
+// Layout: the app's icon in a circle, then the title, the text, and "app · time" last; action
+// buttons under it; a close button while the pointer is on it; a thin countdown line.
+const TEXT_X: f64 = 66.0;
+const TEXT_W: f64 = W as f64 - TEXT_X - 20.0;
+const COVER: f64 = 84.0;
+const ACTION_H: f64 = 32.0;
 
-fn text_x() -> f64 {
-    PAD + TILE + 12.0
+/// The text's height (0 without one) and where the "app · time" line is.
+fn body_h(k: &Kit, n: &Note) -> (f64, f64) {
+    let body = sanitize_markup(n.body.trim());
+    if body.is_empty() {
+        return (0.0, 46.0);
+    }
+    let h = layout(&k.f, &body, TEXT_W, 4).pixel_size().1 as f64;
+    (h, 36.0 + h + 10.0)
 }
 
-fn text_w() -> f64 {
-    W as f64 - text_x() - PAD
-}
-
-fn height(f: &Fonts, k: &Kind) -> u16 {
-    match k {
-        Kind::Media(_) => (PAD * 2.0 + COVER) as u16,
+fn height(k: &Kit, kind: &Kind) -> u16 {
+    match kind {
+        Kind::Media(_) => 108,
         Kind::Note(n) => {
-            let body = sanitize_markup(n.body.trim());
-            let body_h = if body.is_empty() { 0.0 } else { layout(&f.body, &body, text_w(), 4).pixel_size().1 as f64 + 4.0 };
+            let meta = body_h(k, n).1;
             let actions = n.actions.iter().any(|(k, _)| k != "default");
-            let h = PAD + 38.0 + body_h + if actions { ACTION_H + 10.0 } else { 0.0 } + PAD;
-            h.max(PAD * 2.0 + TILE) as u16
+            (meta + if actions { 16.0 + ACTION_H + 14.0 } else { 18.0 }).max(76.0) as u16
         }
     }
 }
@@ -696,150 +680,132 @@ fn picture(cr: &cairo::Context, pic: &cairo::ImageSurface, x0: f64, y0: f64, siz
     Ok(())
 }
 
-fn circle(cr: &cairo::Context, cx: f64, cy: f64, r: f64, c: Rgb) {
-    x::set(cr, c);
-    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
-}
-
-fn draw(xc: &Xc, p: &Popup, pal: &Palette, f: &Fonts) -> Res<()> {
-    let (w, h) = (W as f64, p.h as f64);
-    let surf = x::new_surface(W, p.h);
-    let mut buttons = vec![];
-    {
-        let cr = cairo::Context::new(&surf)?;
-        let critical = matches!(&p.kind, Kind::Note(n) if n.urgency >= 2);
-        let accent: Rgb = if critical { pal.red } else { pal.accent };
-        // card with a 1.5 px border: accent-tinted under the pointer, red when critical
-        x::panel_bg(&cr, w, h, pal.base, pal.base);
-        let border = if critical { pal.red.mix(pal.base, 0.3) } else if p.hovered { accent.mix(pal.base, 0.45) } else { pal.surface1 };
-        x::set(&cr, border);
-        cr.set_line_width(1.5);
-        x::rounded(&cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
-        cr.stroke()?;
-
-        // close: a faint × that becomes a button under the pointer
-        let cb = (w - PAD - CLOSE + 4.0, PAD - 4.0, CLOSE, CLOSE);
-        let close_hot = hot(p.mouse, cb);
-        if close_hot {
-            circle(&cr, cb.0 + CLOSE / 2.0, cb.1 + CLOSE / 2.0, CLOSE / 2.0, pal.surface1);
-        }
-        if p.hovered || close_hot {
-            let (cw, _) = f.body.measure(&cr, "\u{f0156}");
-            f.body.draw(&cr, "\u{f0156}", cb.0 + (CLOSE - cw) / 2.0, cb.1 + CLOSE / 2.0, if close_hot { pal.text } else { pal.overlay1 });
-        }
-        buttons.push((cb.0, cb.1, cb.2, cb.3, Btn::Close));
-
-        let tx = text_x();
-        match &p.kind {
-            Kind::Note(n) => {
-                // icon tile: the app's picture, or a bell on a tint of the accent
-                let (ix, iy) = (PAD, PAD);
-                match &p.pic {
-                    Some(pic) => {
-                        fill_rounded(&cr, ix, iy, TILE, TILE, 10.0, pal.surface0);
-                        picture(&cr, pic, ix + 4.0, iy + 4.0, TILE - 8.0, 7.0)?;
-                    }
-                    None => {
-                        fill_rounded(&cr, ix, iy, TILE, TILE, 10.0, accent.mix(pal.base, 0.8));
-                        let g = if critical { "\u{f0026}" } else { "\u{f009a}" };
-                        let (gw, _) = f.glyph.measure(&cr, g);
-                        f.glyph.draw(&cr, g, ix + (TILE - gw) / 2.0, iy + TILE / 2.0, accent);
-                    }
-                }
-                // app · time, then the title
-                let meta = if n.app.is_empty() { p.shown_at.clone() } else { format!("{} · {}", n.app, p.shown_at) };
-                f.small.draw_clipped(&cr, &meta, tx, PAD + 7.0, text_w() - CLOSE, if critical { pal.red } else { pal.overlay1 });
-                let title = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() };
-                f.title.draw_clipped(&cr, &title, tx, PAD + 26.0, text_w(), pal.text);
-                let mut y = PAD + 38.0;
-                let body = sanitize_markup(n.body.trim());
-                if !body.is_empty() {
-                    let l = layout_on(&cr, &f.body, &body, text_w(), 4);
-                    x::set(&cr, pal.subtext0);
-                    cr.move_to(tx, y);
-                    pangocairo::functions::show_layout(&cr, &l);
-                    y += l.pixel_size().1 as f64 + 4.0;
-                }
-                // actions: soft buttons that fill with the accent under the pointer
-                let mut bx = tx;
-                y += 10.0;
-                for (key, label) in n.actions.iter().filter(|(k, _)| k != "default").take(3) {
-                    let (lw, _) = f.small.measure(&cr, label);
-                    let bw = (lw + 28.0).max(64.0);
-                    let on = hot(p.mouse, (bx, y, bw, ACTION_H));
-                    fill_rounded(&cr, bx, y, bw, ACTION_H, 8.0, if on { accent } else { pal.surface0 });
-                    f.small.draw(&cr, label, bx + (bw - lw) / 2.0, y + ACTION_H / 2.0, if on { pal.base } else { pal.text });
-                    buttons.push((bx, y, bw, ACTION_H, Btn::Action(key.clone())));
-                    bx += bw + 6.0;
-                }
-            }
-            Kind::Media(t) => {
-                // cover art (or a note on a tint), then what's playing and the controls
-                match &p.pic {
-                    Some(pic) => picture(&cr, pic, PAD, PAD, COVER, 10.0)?,
-                    None => {
-                        fill_rounded(&cr, PAD, PAD, COVER, COVER, 10.0, accent.mix(pal.base, 0.8));
-                        let g = "\u{f075a}";
-                        let (gw, _) = f.big_glyph.measure(&cr, g);
-                        f.big_glyph.draw(&cr, g, PAD + (COVER - gw) / 2.0, PAD + COVER / 2.0, accent);
-                    }
-                }
-                let mx = PAD + COVER + 14.0;
-                let mw = w - mx - PAD;
-                let player = t.player.split('.').next().unwrap_or("").to_string();
-                let state = if t.playing { "Now playing" } else { "Paused" };
-                let meta = if player.is_empty() { state.to_string() } else { format!("{state} · {player}") };
-                f.small.draw_clipped(&cr, &meta, mx, PAD + 7.0, mw - CLOSE, if t.playing { accent } else { pal.overlay1 });
-                f.title.draw_clipped(&cr, &t.title, mx, PAD + 26.0, mw, pal.text);
-                let sub = match (t.artist.is_empty(), t.album.is_empty()) {
-                    (false, false) => format!("{} — {}", t.artist, t.album),
-                    (false, true) => t.artist.clone(),
-                    (true, false) => t.album.clone(),
-                    _ => String::new(),
-                };
-                f.body.draw_clipped(&cr, &sub, mx, PAD + 44.0, mw, pal.subtext0);
-                // ⏮ ⏯ ⏭ as round buttons; play/pause the big accent one
-                let cy = PAD + COVER - 14.0;
-                let btns = [("\u{f04ae}", "previous", 13.0), (if t.playing { "\u{f03e4}" } else { "\u{f040a}" }, "play-pause", 15.0), ("\u{f04ad}", "next", 13.0)];
-                let mut bx = mx;
-                for (g, cmd, r) in btns {
-                    let mid = cmd == "play-pause";
-                    let hit = (bx, cy - r, r * 2.0, r * 2.0);
-                    let on = hot(p.mouse, hit);
-                    let bg = match (mid, on) {
-                        (true, true) => accent.mix(pal.text, 0.25),
-                        (true, false) => accent,
-                        (false, true) => pal.surface1,
-                        (false, false) => pal.surface0,
-                    };
-                    circle(&cr, bx + r, cy, r, bg);
-                    let (gw, _) = f.glyph.measure(&cr, g);
-                    f.glyph.draw(&cr, g, bx + r - gw / 2.0, cy, if mid { pal.base } else { pal.text });
-                    buttons.push((hit.0, hit.1, hit.2, hit.3, Btn::Player(cmd)));
-                    bx += r * 2.0 + 8.0;
-                }
-            }
-        }
-
-        // countdown: a thin line along the bottom edge (paused while hovered)
-        if let (Some(total), false) = (p.total, p.hovered) {
-            let left = p.deadline.map(|d| d.saturating_duration_since(Instant::now())).unwrap_or(total);
-            let frac = (left.as_secs_f64() / total.as_secs_f64().max(0.01)).clamp(0.0, 1.0);
-            cr.save()?;
-            x::rounded(&cr, 1.5, 1.5, w - 3.0, h - 3.0, 11.0);
-            cr.clip();
-            x::set(&cr, accent.mix(pal.base, 0.45));
-            cr.rectangle(0.0, h - 3.5, w * frac, 2.0);
-            cr.fill()?;
-            cr.restore()?;
-        }
-    }
+fn draw(xc: &Xc, p: &Popup, k: &Kit) -> Res<()> {
+    let left = p.deadline.map(|d| d.saturating_duration_since(Instant::now())).or(p.total);
+    let frac = match (left, p.total) {
+        (Some(l), Some(t)) if !p.hovered => Some((l.as_secs_f64() / t.as_secs_f64().max(0.01)).clamp(0.0, 1.0)),
+        _ => None,
+    };
+    let (surf, buttons) = render(k, &p.kind, p.pic.as_ref(), p.h, &p.shown_at, p.hovered, p.mouse, frac)?;
     // remember hit areas (draw only has &Popup; store through interior copy)
     BUTTONS.with(|b| b.borrow_mut().insert(p.win, buttons));
     xc.put_surface(p.win, p.gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
+}
+
+type Hits = Vec<(f64, f64, f64, f64, Btn)>;
+
+/// The picture of a popup and what can be clicked on it. `left`: how much of its time is left.
+#[allow(clippy::too_many_arguments)]
+fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &str, hovered: bool, mouse: Option<(f64, f64)>, left: Option<f64>) -> Res<(cairo::ImageSurface, Hits)> {
+    let pal = &k.p;
+    let surf = x::new_surface(W, h);
+    let (w, h) = (W as f64, h as f64);
+    let mut buttons = vec![];
+    let cr = cairo::Context::new(&surf)?;
+    let critical = matches!(kind, Kind::Note(n) if n.urgency >= 2);
+    let accent = if critical { pal.red } else { pal.accent };
+    x::panel_bg(&cr, w, h, pal.base, pal.base);
+
+    match kind {
+        Kind::Note(n) => {
+            // the app's icon on a card, a picture of someone in the whole circle, or a bell
+            match pic {
+                Some(pic) if n.image.is_some() => picture(&cr, pic, 16.0, 20.0, 36.0, 18.0)?,
+                Some(pic) => {
+                    fill_rounded(&cr, 16.0, 20.0, 36.0, 36.0, 18.0, k.card);
+                    picture(&cr, pic, 23.0, 27.0, 22.0, 4.0)?;
+                }
+                None => k.circle(&cr, (34.0, 38.0, 18.0), if critical { ui::G_ALERT } else { "\u{f009a}" }, accent, pal.base),
+            }
+            let title = if n.summary.is_empty() { &n.app } else { &n.summary };
+            // it ends where the close button can appear
+            k.t.draw_clipped(&cr, title, TEXT_X, 24.0, w - 40.0 - TEXT_X, pal.text);
+            let (bh, meta_y) = body_h(k, n);
+            if bh > 0.0 {
+                let l = layout_on(&cr, &k.f, &sanitize_markup(n.body.trim()), TEXT_W, 4);
+                x::set(&cr, pal.subtext0);
+                cr.move_to(TEXT_X, 36.0);
+                pangocairo::functions::show_layout(&cr, &l);
+            }
+            let mut meta = if n.app.is_empty() { at.to_string() } else { format!("{} · {at}", n.app) };
+            if critical && n.timeout.is_none() {
+                meta.push_str(" · stays until you close it");
+            }
+            k.s.draw_clipped(&cr, &meta, TEXT_X, meta_y, TEXT_W, k.quiet);
+            // the first one is what it's asking for
+            let mut bx = TEXT_X;
+            let by = meta_y + 16.0;
+            for (i, (key, label)) in n.actions.iter().filter(|(k, _)| k != "default").take(3).enumerate() {
+                let bw = (k.b.measure(&cr, label).0 + 28.0).max(64.0).min(w - 14.0 - bx);
+                if bw < 40.0 {
+                    break;
+                }
+                let r = (bx, by, bw, ACTION_H);
+                k.btn(&cr, r, label, if i == 0 { BtnKind::Main } else { BtnKind::Plain }, hot(mouse, r), false);
+                buttons.push((r.0, r.1, r.2, r.3, Btn::Action(key.clone())));
+                bx += bw + 8.0;
+            }
+        }
+        Kind::Media(t) => {
+            // cover art (or a note on a tint), then what's playing and the controls
+            match pic {
+                Some(pic) => picture(&cr, pic, 12.0, 12.0, COVER, 8.0)?,
+                None => {
+                    fill_rounded(&cr, 12.0, 12.0, COVER, COVER, 8.0, pal.lavender.mix(pal.base, 0.7));
+                    k.hero.draw_centered(&cr, "\u{f075a}", 54.0, 54.0, pal.lavender);
+                }
+            }
+            let mx = 112.0;
+            k.t.draw_clipped(&cr, &t.title, mx, 28.0, w - 40.0 - mx, pal.text);
+            let sub: Vec<&str> = [t.artist.as_str(), t.album.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            k.f.draw_clipped(&cr, &sub.join(" · "), mx, 48.0, w - 20.0 - mx, pal.subtext0);
+            // ⏮ ⏯ ⏭ as round buttons; play/pause the accent one
+            for (i, (g, cmd)) in [("\u{f04ae}", "previous"), (if t.playing { "\u{f03e4}" } else { "\u{f040a}" }, "play-pause"), ("\u{f04ad}", "next")].into_iter().enumerate() {
+                let r = (mx + i as f64 * 42.0, 62.0, 34.0, 34.0);
+                let on = hot(mouse, r);
+                let bg = match (i == 1, on) {
+                    (true, true) => pal.accent.mix(pal.text, 0.15),
+                    (true, false) => pal.accent,
+                    (false, true) => pal.surface1,
+                    (false, false) => pal.surface0,
+                };
+                fill_rounded(&cr, r.0, r.1, r.2, r.3, 17.0, bg);
+                k.i.draw_centered(&cr, g, r.0 + 17.0, r.1 + 17.0, if i == 1 { pal.crust } else { pal.text });
+                buttons.push((r.0, r.1, r.2, r.3, Btn::Player(cmd)));
+            }
+            let player = t.player.split('.').next().unwrap_or("");
+            k.s.draw_clipped(&cr, if t.playing { player } else { "Paused" }, mx + 138.0, 79.0, w - 20.0 - mx - 138.0, k.quiet);
+        }
+    }
+
+    // close: there while the pointer is on the popup
+    let cb = (w - 36.0, 12.0, 24.0, 24.0);
+    if hovered {
+        fill_rounded(&cr, cb.0, cb.1, cb.2, cb.3, 12.0, if hot(mouse, cb) { pal.surface1 } else { pal.surface0 });
+        k.f.draw_centered(&cr, "\u{f0156}", cb.0 + 12.0, cb.1 + 12.0, pal.text);
+    }
+    buttons.push((cb.0, cb.1, cb.2, cb.3, Btn::Close));
+
+    // countdown: a thin line along the bottom edge (paused while hovered)
+    if let Some(frac) = left {
+        cr.save()?;
+        x::rounded(&cr, 1.5, 1.5, w - 3.0, h - 3.0, 11.0);
+        cr.clip();
+        x::set(&cr, accent.mix(pal.base, 0.45));
+        cr.rectangle(0.0, h - 3.5, w * frac, 2.0);
+        cr.fill()?;
+        cr.restore()?;
+    }
+    // urgent: a red edge and bar, so it isn't only the colour of the icon
+    if critical {
+        fill_rounded(&cr, 0.0, 20.0, 3.0, 36.0, 1.5, pal.red);
+    }
+    let edge = if critical { pal.red.mix(pal.base, 0.2) } else if hovered { pal.overlay0 } else { pal.surface1 };
+    k.edge(&cr, 0.0, 0.0, w, h, ui::RADIUS, edge, 1.5);
+    drop(cr);
+    Ok((surf, buttons))
 }
 
 /// Is the pointer `m` inside (x, y, w, h)?
@@ -863,7 +829,32 @@ mod tests {
     fn markup() {
         assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
         assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
-    }
+        }
+
+    /// DUSK_NOTIFY_PNG=dir cargo test -p dusk-notify pictures
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_NOTIFY_PNG") else { return };
+        let k = Kit::new(&Config::load());
+        let note = |summary: &str, body: &str, urgency, actions: &[(&str, &str)]| {
+            let actions = actions.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+            Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None }))
+        };
+        let track = Track { player: "mpv".into(), playing: true, artist: "Marconi Union".into(), title: "Weightless".into(), album: "Ambient".into(), art: String::new() };
+        let ask = [("a", "Accept"), ("d", "Decline")];
+        let all = [
+            ("1-ask", note("Pixel 8 wants to send 3 photos", "12.4 MB", 1, &ask), false, Some(0.6)),
+            ("2-hover", note("Pixel 8 wants to send 3 photos", "12.4 MB", 1, &ask), true, None),
+            ("3-urgent", note("Battery is at 5 %", "Plug in now, or it will suspend.", 2, &[]), false, None),
+            ("4-long", note("A longer message with a title that doesn't fit", "The text wraps over <b>several</b> lines when an app has a lot to say, up to four of them, and then it ends with dots so the popup never grows without an end. There is more here that you can't see.", 1, &[]), false, Some(0.3)),
+            ("5-title", note("Only a title", "", 1, &[]), false, Some(0.9)),
+            ("6-music", Kind::Media(track), false, Some(0.8)),
+        ];
+        for (n, kind, hover, left) in all {
+            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", hover, hover.then_some((90.0, 95.0)), left).unwrap();
+            s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
+        }
+}
 }
 
 /// The session bus on our own socket (see dusk_core::sys::bus_socket: no thread left waking).

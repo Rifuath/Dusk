@@ -1,0 +1,759 @@
+//! The parts every Dusk popup is put together from (the "v2" look): one frame, one header,
+//! one row, one button, one field, one key line. A popup draws itself with a `Kit` and keeps
+//! only what's its own.
+//!
+//! The grid: everything you can read starts and ends `EDGE` px inside the popup. Rows and
+//! cards are `INSET` px inside it and hold their contents 12 px further in, so they land on
+//! the same line.
+
+use crate::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use crate::{Config, Palette, Rgb};
+use cairo::Context;
+use std::cell::RefCell;
+use std::f64::consts::{PI, TAU};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent, KEY_PRESS_EVENT};
+use x11rb::protocol::Event;
+
+/// Where text, buttons, fields and tiles start and end.
+pub const EDGE: f64 = 20.0;
+/// Where the fills of rows and cards start and end.
+pub const INSET: f64 = 8.0;
+/// The body starts here, under the header.
+pub const TOP: f64 = 76.0;
+/// The key line at the bottom.
+pub const FOOT: f64 = 40.0;
+/// A row of two lines, a row of one.
+pub const ROW: f64 = 48.0;
+pub const ROW1: f64 = 36.0;
+pub const BTN: f64 = 36.0;
+pub const FIELD: f64 = 36.0;
+pub const TABS: f64 = 32.0;
+pub const RADIUS: f64 = 12.0;
+
+pub const G_ENTER: &str = "\u{f0311}";
+pub const G_SEARCH: &str = "\u{f0349}";
+pub const G_CHECK: &str = "\u{f012c}";
+pub const G_ALERT: &str = "\u{f0026}";
+pub const G_MORE: &str = "\u{f0142}";
+pub const G_KEYS: &str = "\u{f030c}";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RowState {
+    Rest,
+    Hover,
+    Lit,
+}
+
+impl RowState {
+    pub fn of(lit: bool, hover: bool) -> RowState {
+        match (lit, hover) {
+            (true, _) => RowState::Lit,
+            (_, true) => RowState::Hover,
+            _ => RowState::Rest,
+        }
+    }
+    pub fn lit(self) -> bool {
+        self == RowState::Lit
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BtnKind {
+    /// The one accent button of a popup.
+    Main,
+    /// Think first (peach).
+    Careful,
+    /// Can't be undone (red).
+    Danger,
+    Plain,
+    /// Nothing to do yet.
+    Off,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FieldState {
+    Rest,
+    Typing,
+    Checking,
+    Wrong,
+}
+
+/// A group of keys in the "all keys" popup: its name, then (key, what it does).
+pub type Keys<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+
+/// Keys that work the same everywhere, the last column of "all keys".
+pub const ANYWHERE: &[(&str, &str)] = &[("?", "this list"), ("Esc", "back, then close"), ("q", "close")];
+
+pub struct Kit {
+    pub p: Palette,
+    /// Cards, tiles at rest, the tab strip, the key line, hover.
+    pub card: Rgb,
+    /// Quiet text; on a lit row use `quiet_lit`.
+    pub quiet: Rgb,
+    pub quiet_lit: Rgb,
+    /// The five text sizes: body (and bold), small (and bold), title, number, hero.
+    pub f: Font,
+    pub b: Font,
+    pub s: Font,
+    pub sb: Font,
+    pub t: Font,
+    pub n: Font,
+    pub hero: Font,
+    /// Icons: in rows, in headers, in tiles.
+    pub i: Font,
+    pub ih: Font,
+    pub it: Font,
+    /// The keys of the key line as drawn last: (x, y, width, name). Clicking one presses it.
+    chips: RefCell<Vec<(f64, f64, f64, String)>>,
+    help: RefCell<Option<Help>>,
+}
+
+/// "All keys", while it's open.
+struct Help {
+    win: u32,
+    gc: u32,
+    /// The popup it belongs to.
+    of: u32,
+    name: &'static str,
+    groups: &'static [Keys<'static>],
+    w: f64,
+    h: f64,
+}
+
+impl Kit {
+    pub fn new(cfg: &Config) -> Kit {
+        Kit::with(cfg.palette(), &cfg.font)
+    }
+
+    pub fn with(p: Palette, font: &str) -> Kit {
+        let f = Font::new(font);
+        Kit {
+            card: p.surface0.mix(p.base, 0.55),
+            quiet: p.overlay2,
+            quiet_lit: p.subtext0,
+            b: f.bold(),
+            s: f.sized(0.9),
+            sb: f.sized(0.9).bold(),
+            t: f.sized(1.111).bold(),
+            n: f.sized(1.667).bold(),
+            hero: f.sized(2.889).bold(),
+            i: f.sized(1.25),
+            ih: f.sized(1.35),
+            it: f.sized(1.9),
+            chips: RefCell::default(),
+            help: RefCell::default(),
+            f,
+            p,
+        }
+    }
+
+    /// Text on a row: quiet, but readable on the lit fill.
+    pub fn quiet_on(&self, st: RowState) -> Rgb {
+        if st.lit() {
+            self.quiet_lit
+        } else {
+            self.quiet
+        }
+    }
+
+    // ------------------------------------------------------------ the frame
+
+    /// Fill and outline of a popup.
+    pub fn frame(&self, cr: &Context, w: f64, h: f64) {
+        self.frame_in(cr, w, h, self.p.lavender);
+    }
+
+    /// The same with an outline of another colour (peach: it asks something).
+    pub fn frame_in(&self, cr: &Context, w: f64, h: f64, c: Rgb) {
+        x::set(cr, self.p.base);
+        let _ = cr.paint();
+        x::set(cr, c.mix(self.p.base, 0.35));
+        cr.set_line_width(1.5);
+        x::rounded(cr, 0.75, 0.75, w - 1.5, h - 1.5, RADIUS - 0.75);
+        let _ = cr.stroke();
+    }
+
+    /// A circle in a soft tint of `c` with an icon in it. `bg`: what it lies on.
+    pub fn circle(&self, cr: &Context, (cx, cy, r): (f64, f64, f64), icon: &str, c: Rgb, bg: Rgb) {
+        x::set(cr, c.mix(bg, if bg == self.p.base { 0.8 } else { 0.78 }));
+        cr.arc(cx, cy, r, 0.0, TAU);
+        let _ = cr.fill();
+        let f = if r >= 21.0 {
+            &self.it
+        } else if r >= 18.0 {
+            &self.ih
+        } else {
+            &self.i
+        };
+        f.draw_centered(cr, icon, cx, cy, c);
+    }
+
+    /// The same circle with a letter (your name, a login without an icon).
+    pub fn letter(&self, cr: &Context, (cx, cy, r): (f64, f64, f64), of: &str, c: Rgb, bg: Rgb) {
+        x::set(cr, c.mix(bg, if bg == self.p.base { 0.8 } else { 0.78 }));
+        cr.arc(cx, cy, r, 0.0, TAU);
+        let _ = cr.fill();
+        let l: String = of.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+        (if r >= 18.0 { &self.t } else { &self.b }).draw_centered(cr, &l, cx, cy, c);
+    }
+
+    /// The header: an icon, the title, a quiet line, one fact at the right.
+    pub fn head(&self, cr: &Context, w: f64, icon: &str, c: Rgb, title: &str, sub: &str, right: &str) {
+        self.circle(cr, (40.0, 38.0, 20.0), icon, c, self.p.base);
+        self.head_text(cr, w, title, sub, right);
+    }
+
+    /// The header's words alone (the popup draws its own circle).
+    pub fn head_text(&self, cr: &Context, w: f64, title: &str, sub: &str, right: &str) {
+        let mut max = w - 72.0 - EDGE;
+        if !right.is_empty() {
+            max -= self.right(cr, right, w - EDGE, 29.0, self.quiet) + 12.0;
+        }
+        self.t.draw_clipped(cr, title, 72.0, 29.0, max, self.p.text);
+        self.s.draw_clipped(cr, sub, 72.0, 49.0, w - 72.0 - EDGE, self.quiet);
+    }
+
+    /// Small text ending at `x`. Returns its width.
+    pub fn right(&self, cr: &Context, t: &str, x: f64, cy: f64, c: Rgb) -> f64 {
+        let (tw, _) = self.s.measure(cr, t);
+        self.s.draw(cr, t, x - tw, cy, c);
+        tw
+    }
+
+    /// `t` in the middle of `cx`.
+    pub fn centred(&self, cr: &Context, f: &Font, t: &str, cx: f64, cy: f64, c: Rgb) {
+        let (tw, _) = f.measure(cr, t);
+        f.draw(cr, t, cx - tw / 2.0, cy, c);
+    }
+
+    // ------------------------------------------------------------ the key line
+
+    /// A key as it looks everywhere. Returns its width.
+    pub fn key(&self, cr: &Context, x: f64, cy: f64, t: &str) -> f64 {
+        let w = self.key_w(cr, t);
+        fill_rounded(cr, x, cy - 9.0, w, 18.0, 5.0, self.p.surface1);
+        if t == "⏎" {
+            self.f.draw_centered(cr, G_ENTER, x + w / 2.0, cy, self.p.text);
+        } else {
+            let (tw, _) = self.s.measure(cr, t);
+            self.s.draw(cr, t, x + (w - tw) / 2.0, cy, self.p.text);
+        }
+        w
+    }
+
+    pub fn key_w(&self, cr: &Context, t: &str) -> f64 {
+        if t == "⏎" {
+            18.0
+        } else {
+            (self.s.measure(cr, t).0 + 10.0).max(16.0)
+        }
+    }
+
+    /// The key line: what will happen at the left, the keys at the right. A long message
+    /// pushes keys out, the last one (`?`, or the way back) stays.
+    pub fn foot(&self, cr: &Context, w: f64, h: f64, left: &str, c: Rgb, keys: &[(&str, &str)]) {
+        self.foot_bar(cr, 0.0, w, h);
+        self.foot_row(cr, EDGE, w, h, left, c, keys);
+    }
+
+    /// The same with a mode badge in front (NORMAL, SEARCH).
+    pub fn foot_mode(&self, cr: &Context, w: f64, h: f64, (mode, mc): (&str, Rgb), left: &str, keys: &[(&str, &str)]) {
+        self.foot_bar(cr, 0.0, w, h);
+        let bw = self.badge(cr, EDGE, h - FOOT / 2.0, mode, mc);
+        self.foot_row(cr, EDGE + bw + 12.0, w, h, left, self.p.subtext0, keys);
+    }
+
+    /// The strip itself, from `x` to the right edge.
+    pub fn foot_bar(&self, cr: &Context, x0: f64, w: f64, h: f64) {
+        self.chips.borrow_mut().clear();
+        let (o, r) = (1.5, RADIUS - 1.5);
+        let l = if x0 == 0.0 { o } else { x0 };
+        x::set(cr, self.card);
+        cr.new_path();
+        cr.move_to(l, h - FOOT);
+        cr.line_to(w - o, h - FOOT);
+        cr.arc(w - o - r, h - o - r, r, 0.0, PI / 2.0);
+        if x0 == 0.0 {
+            cr.arc(o + r, h - o - r, r, PI / 2.0, PI);
+        } else {
+            cr.line_to(l, h - o);
+        }
+        cr.close_path();
+        let _ = cr.fill();
+    }
+
+    /// Forget the keys drawn so far: an app window draws its key lines anew each frame.
+    pub fn no_keys(&self) {
+        self.chips.borrow_mut().clear();
+    }
+
+    pub fn foot_row(&self, cr: &Context, x: f64, w: f64, h: f64, left: &str, c: Rgb, keys: &[(&str, &str)]) {
+        let cy = h - FOOT / 2.0;
+        let wide = |k: &(&str, &str)| self.key_w(cr, k.0) + if k.1.is_empty() { 0.0 } else { 6.0 + self.s.measure(cr, k.1).0 };
+        let f = if c == self.p.subtext0 || c == self.quiet { &self.s } else { &self.sb };
+        let room = w - EDGE - x;
+        let lw = f.measure(cr, left).0;
+        let mut shown: Vec<&(&str, &str)> = keys.iter().collect();
+        let total = |s: &[&(&str, &str)]| s.iter().map(|k| wide(k) + 12.0).sum::<f64>();
+        while shown.len() > 1 && lw + total(&shown) > room {
+            shown.remove(shown.len() - 2);
+        }
+        if shown.len() == 1 && lw + total(&shown) > room + 40.0 {
+            shown.clear();
+        }
+        let mut kx = w - EDGE;
+        for k in shown.iter().rev() {
+            kx -= wide(k);
+            let kw = self.key(cr, kx, cy, k.0);
+            self.s.draw(cr, k.1, kx + kw + 6.0, cy, self.p.subtext0);
+            self.chips.borrow_mut().push((kx - 4.0, cy, wide(k) + 8.0, k.0.to_string()));
+            kx -= 12.0;
+        }
+        f.draw_clipped(cr, left, x, cy, (kx - x).max(0.0), c);
+    }
+
+    /// A click on a key of the key line becomes that key press; anything else stays as it is.
+    pub fn clicks(&self, keymap: &Keymap, ev: Event) -> Event {
+        let Event::ButtonPress(b) = &ev else { return ev };
+        if b.detail != 1 {
+            return ev;
+        }
+        let (x, y) = (b.event_x as f64, b.event_y as f64);
+        let chips = self.chips.borrow();
+        let Some((.., name)) = chips.iter().find(|(cx, cy, w, _)| x >= *cx && x < cx + w && (y - cy).abs() < FOOT / 2.0) else { return ev };
+        let Some((code, state)) = keymap.code_of(name) else { return ev };
+        Event::KeyPress(KeyPressEvent { response_type: KEY_PRESS_EVENT, detail: code, sequence: b.sequence, time: b.time, root: b.root, event: b.event, child: b.child, root_x: b.root_x, root_y: b.root_y, event_x: b.event_x, event_y: b.event_y, state: state.into(), same_screen: b.same_screen })
+    }
+
+    /// Every event of a popup goes through here first: clicks on the key line become keys, and
+    /// while "all keys" is open it takes everything. None: nothing left for the popup to do.
+    pub fn event(&self, xc: &Xc, keymap: &Keymap, ev: Event) -> Option<Event> {
+        let Some(help) = self.help.borrow_mut().take() else { return Some(self.clicks(keymap, ev)) };
+        let back = match &ev {
+            Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {
+                (Key::Escape | Key::Char('?' | 'q'), _) => None,
+                (k, ctrl) if help.groups.iter().flat_map(|g| g.1).any(|(name, _)| names(name, k, ctrl)) => Some(ev),
+                _ => {
+                    self.help.replace(Some(help));
+                    return None;
+                }
+            },
+            Event::ButtonPress(_) => None,
+            Event::Expose(e) if e.window == help.win => {
+                let _ = self.show_help(xc, &help);
+                self.help.replace(Some(help));
+                return None;
+            }
+            // the popup behind it goes on living (it may have to redraw)
+            Event::Expose(_) => {
+                self.help.replace(Some(help));
+                return Some(ev);
+            }
+            _ => {
+                self.help.replace(Some(help));
+                return None;
+            }
+        };
+        // the keyboard goes back to the popup before this window goes
+        let _ = xc.try_grab(help.of);
+        let _ = xc.conn.destroy_window(help.win);
+        let _ = xc.conn.flush();
+        back
+    }
+
+    /// NORMAL, SEARCH, INSERT. Returns its width.
+    pub fn badge(&self, cr: &Context, x: f64, cy: f64, t: &str, c: Rgb) -> f64 {
+        let (tw, _) = self.sb.measure(cr, t);
+        fill_rounded(cr, x, cy - 10.0, tw + 14.0, 20.0, 6.0, c);
+        self.sb.draw(cr, t, x + 7.0, cy, self.p.crust);
+        tw + 14.0
+    }
+
+    // ------------------------------------------------------------ rows and cards
+
+    pub fn card(&self, cr: &Context, x: f64, y: f64, w: f64, h: f64) {
+        fill_rounded(cr, x, y, w, h, 8.0, self.card);
+    }
+
+    /// What's behind a row: nothing, a hint under the pointer, or the lit fill with its
+    /// accent bar. Returns the colour its contents lie on.
+    pub fn row(&self, cr: &Context, x: f64, y: f64, w: f64, h: f64, st: RowState) -> Rgb {
+        match st {
+            RowState::Rest => self.p.base,
+            RowState::Hover => {
+                fill_rounded(cr, x, y, w, h, 8.0, self.card);
+                self.card
+            }
+            RowState::Lit => {
+                fill_rounded(cr, x, y, w, h, 8.0, self.p.surface0);
+                fill_rounded(cr, x, y + h / 2.0 - 9.0, 3.0, 18.0, 1.5, self.p.accent);
+                self.p.surface0
+            }
+        }
+    }
+
+    /// Two lines of a row, from `x`, at most `max` wide.
+    pub fn two(&self, cr: &Context, x: f64, cy: f64, max: f64, title: &str, sub: &str, st: RowState) {
+        self.b.draw_clipped(cr, title, x, cy - 8.0, max, self.p.text);
+        self.s.draw_clipped(cr, sub, x, cy + 9.0, max, self.quiet_on(st));
+    }
+
+    /// The title of a one-line row (bold when lit).
+    pub fn one(&self, cr: &Context, x: f64, cy: f64, max: f64, title: &str, st: RowState) {
+        (if st.lit() { &self.b } else { &self.f }).draw_clipped(cr, title, x, cy, max, if st.lit() { self.p.text } else { self.p.subtext1 });
+    }
+
+    /// A group's name, in capitals.
+    pub fn caption(&self, cr: &Context, x: f64, cy: f64, t: &str) {
+        self.sb.draw(cr, &t.to_uppercase(), x, cy, self.quiet);
+    }
+
+    /// A group's name with something at the right.
+    pub fn caption_right(&self, cr: &Context, w: f64, cy: f64, t: &str, right: &str) {
+        self.caption(cr, EDGE, cy, t);
+        self.right(cr, right, w - EDGE, cy, self.quiet);
+    }
+
+    pub fn line(&self, cr: &Context, x: f64, y: f64, w: f64) {
+        x::set(cr, self.p.surface0);
+        cr.rectangle(x, y.round(), w, 1.0);
+        let _ = cr.fill();
+    }
+
+    /// The scrollbar of a list of `total` rows showing `view` from `first` (nothing when it fits).
+    pub fn scroll(&self, cr: &Context, w: f64, y: f64, h: f64, first: usize, view: usize, total: usize) {
+        if total <= view || view == 0 {
+            return;
+        }
+        let th = (h * view as f64 / total as f64).max(24.0);
+        let ty = y + (h - th) * first as f64 / (total - view) as f64;
+        fill_rounded(cr, w - 6.0, ty, 3.0, th, 1.5, self.p.surface2);
+    }
+
+    /// The same for a list that scrolls by pixels: `at` of `content`, its bar ending at `right`.
+    pub fn scroll_px(&self, cr: &Context, right: f64, y: f64, h: f64, at: f64, content: f64) {
+        if content > h + 0.5 {
+            let th = (h * h / content).max(24.0);
+            let ty = y + (h - th) * (at / (content - h)).clamp(0.0, 1.0);
+            fill_rounded(cr, right - 6.0, ty, 3.0, th, 1.5, self.p.surface2);
+        }
+    }
+
+    // ------------------------------------------------------------ controls
+
+    pub fn btn(&self, cr: &Context, (x, y, w, h): (f64, f64, f64, f64), label: &str, kind: BtnKind, hover: bool, focus: bool) {
+        let p = &self.p;
+        let solid = |c: Rgb| if hover { c.mix(p.text, 0.15) } else { c };
+        let (bg, fg) = match kind {
+            BtnKind::Main => (solid(p.accent), p.crust),
+            BtnKind::Careful => (solid(p.peach), p.crust),
+            BtnKind::Danger => (solid(p.red), p.crust),
+            BtnKind::Plain => (if hover { p.surface1 } else { p.surface0 }, p.text),
+            BtnKind::Off => (self.card, self.quiet),
+        };
+        fill_rounded(cr, x, y, w, h, 8.0, bg);
+        if focus {
+            self.ring(cr, x, y, w, h, 8.0);
+        }
+        let f = if fg == p.crust { &self.b } else { &self.f };
+        let (tw, _) = f.measure(cr, label);
+        f.draw_clipped(cr, label, x + ((w - tw) / 2.0).max(6.0), y + h / 2.0, w - 12.0, fg);
+    }
+
+    /// The focus ring, 2 px outside.
+    pub fn ring(&self, cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+        self.edge(cr, x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, self.p.lavender, 2.0);
+    }
+
+    /// An edge drawn inside the shape.
+    #[allow(clippy::too_many_arguments)]
+    pub fn edge(&self, cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, c: Rgb, lw: f64) {
+        x::set(cr, c);
+        cr.set_line_width(lw);
+        x::rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, (r - lw / 2.0).max(0.0));
+        let _ = cr.stroke();
+    }
+
+    /// The empty field: its shape, its edge, its icon. Text starts at `x + 38`.
+    pub fn field_box(&self, cr: &Context, x: f64, y: f64, w: f64, icon: &str, st: FieldState) {
+        let p = &self.p;
+        fill_rounded(cr, x, y, w, FIELD, FIELD / 2.0, p.crust);
+        let (c, lw) = match st {
+            FieldState::Rest => (p.overlay0, 1.0),
+            FieldState::Typing => (p.accent, 2.0),
+            FieldState::Checking => (p.yellow, 2.0),
+            FieldState::Wrong => (p.red, 2.0),
+        };
+        self.edge(cr, x, y, w, FIELD, FIELD / 2.0, c, lw);
+        if !icon.is_empty() {
+            self.i.draw_centered(cr, icon, x + 20.0, y + FIELD / 2.0, if st == FieldState::Typing { p.accent } else { self.quiet });
+        }
+    }
+
+    /// A text field. At rest the `/` at its right says how to get in.
+    pub fn field(&self, cr: &Context, x: f64, y: f64, w: f64, icon: &str, text: &str, hint: &str, st: FieldState) {
+        self.field_box(cr, x, y, w, icon, st);
+        let tx = x + if icon.is_empty() { 18.0 } else { 38.0 };
+        let (cy, rest) = (y + FIELD / 2.0, st == FieldState::Rest);
+        let max = w - (tx - x) - 18.0 - if rest && icon == G_SEARCH { 22.0 } else { 0.0 };
+        if text.is_empty() {
+            self.f.draw_clipped(cr, hint, tx + if rest { 0.0 } else { 4.0 }, cy, max, self.quiet);
+            if !rest {
+                self.caret(cr, tx, cy);
+            }
+        } else {
+            // the end of a long text is what you're typing: keep it in sight
+            let mut t = text;
+            while self.f.measure(cr, t).0 > max && t.chars().count() > 1 {
+                t = &t[t.chars().next().map_or(0, char::len_utf8)..];
+            }
+            let tw = self.f.draw(cr, t, tx, cy, self.p.text);
+            if !rest {
+                self.caret(cr, tx + tw + 1.0, cy);
+            }
+        }
+        if rest && icon == G_SEARCH {
+            let kw = self.key_w(cr, "/");
+            self.key(cr, x + w - 14.0 - kw, cy, "/");
+        }
+    }
+
+    pub fn caret(&self, cr: &Context, x: f64, cy: f64) {
+        fill_rounded(cr, x, cy - 9.0, 2.0, 18.0, 1.0, self.p.accent);
+    }
+
+    /// A password field's dots. Returns where they end.
+    pub fn dots(&self, cr: &Context, x: f64, cy: f64, n: usize, max: f64) -> f64 {
+        let n = n.min((max / 13.0) as usize);
+        x::set(cr, self.p.text);
+        for i in 0..n {
+            cr.arc(x + 4.0 + i as f64 * 13.0, cy, 3.6, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        x + n as f64 * 13.0
+    }
+
+    /// Tabs: one strip, equal parts. Each is (name, count or "").
+    pub fn tabs(&self, cr: &Context, x: f64, y: f64, w: f64, items: &[(&str, String)], on: usize, hover: Option<usize>) {
+        fill_rounded(cr, x, y, w, TABS, 8.0, self.card);
+        let tw = (w - 4.0) / items.len().max(1) as f64;
+        for (i, (name, n)) in items.iter().enumerate() {
+            let tx = x + 2.0 + i as f64 * tw;
+            let lit = i == on;
+            if lit || hover == Some(i) {
+                fill_rounded(cr, tx, y + 2.0, tw, TABS - 4.0, 6.0, if lit { self.p.surface1 } else { self.p.surface0 });
+            }
+            let f = if lit { &self.b } else { &self.f };
+            let (lw, _) = f.measure(cr, name);
+            let nw = if n.is_empty() { 0.0 } else { self.s.measure(cr, n).0 + 7.0 };
+            let lx = tx + (tw - lw - nw) / 2.0;
+            f.draw(cr, name, lx, y + TABS / 2.0, if lit { self.p.text } else { self.p.subtext0 });
+            if nw > 0.0 {
+                self.s.draw(cr, n, lx + lw + 7.0, y + TABS / 2.0, if lit { self.quiet_lit } else { self.quiet });
+            }
+        }
+    }
+
+    /// Which tab is at (px, py).
+    pub fn tab_at(x: f64, y: f64, w: f64, n: usize, px: f64, py: f64) -> Option<usize> {
+        if !(y..y + TABS).contains(&py) || !(x..x + w).contains(&px) {
+            return None;
+        }
+        Some((((px - x - 2.0).max(0.0) / ((w - 4.0) / n as f64)) as usize).min(n.saturating_sub(1)))
+    }
+
+    /// One of the big tiles (Screenshot, Power). `ask`: it waits for the second press.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tile(&self, cr: &Context, (x, y, w, h): (f64, f64, f64, f64), icon: &str, label: &str, key: &str, c: Rgb, lit: bool, ask: bool) {
+        let p = &self.p;
+        let bg = if ask {
+            c.mix(p.base, 0.72)
+        } else if lit {
+            p.surface0
+        } else {
+            self.card
+        };
+        fill_rounded(cr, x, y, w, h, RADIUS, bg);
+        if lit || ask {
+            self.edge(cr, x, y, w, h, RADIUS, c, 2.0);
+        }
+        let (cx, cy) = (x + w / 2.0, y + 38.0);
+        self.circle(cr, (cx, cy, 22.0), icon, c, bg);
+        let on = lit || ask;
+        self.centred(cr, if on { &self.b } else { &self.f }, label, cx, y + h - 19.0, if on { p.text } else { p.subtext1 });
+        self.right(cr, key, x + w - 8.0, y + 13.0, if on { self.quiet_lit } else { self.quiet });
+    }
+
+    /// A 36 × 20 switch with its left top corner at (x, y).
+    pub fn switch(&self, cr: &Context, x: f64, y: f64, on: bool) {
+        fill_rounded(cr, x, y, 36.0, 20.0, 10.0, if on { self.p.accent } else { self.card });
+        if !on {
+            self.edge(cr, x, y, 36.0, 20.0, 10.0, self.p.overlay0, 1.0);
+        }
+        x::set(cr, if on { self.p.crust } else { self.quiet });
+        cr.arc(x + if on { 26.0 } else { 10.0 }, y + 10.0, if on { 7.0 } else { 6.0 }, 0.0, TAU);
+        let _ = cr.fill();
+    }
+
+    /// An 18 × 18 tick box.
+    pub fn tick(&self, cr: &Context, x: f64, y: f64, on: bool) {
+        if on {
+            fill_rounded(cr, x, y, 18.0, 18.0, 5.0, self.p.accent);
+            self.f.draw_centered(cr, G_CHECK, x + 9.0, y + 9.0, self.p.crust);
+        } else {
+            self.edge(cr, x, y, 18.0, 18.0, 5.0, self.p.overlay0, 1.0);
+        }
+    }
+
+    /// A level: the track, how full it is (0–1), and a knob when you can move it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn level(&self, cr: &Context, x: f64, cy: f64, w: f64, v: f64, c: Rgb, knob: bool) {
+        let v = v.clamp(0.0, 1.0);
+        fill_rounded(cr, x, cy - 3.0, w, 6.0, 3.0, self.p.surface1);
+        if v > 0.0 {
+            fill_rounded(cr, x, cy - 3.0, (w * v).max(6.0), 6.0, 3.0, c);
+        }
+        if knob {
+            x::set(cr, self.p.base);
+            cr.arc(x + w * v, cy, 9.0, 0.0, TAU);
+            let _ = cr.fill();
+            x::set(cr, c);
+            cr.arc(x + w * v, cy, 7.0, 0.0, TAU);
+            let _ = cr.fill();
+        }
+    }
+
+    /// Nothing to show: an icon, what's up, why; the button with the next step (when there is
+    /// one) goes at `empty_btn`. `cy` is the middle of the space it has.
+    pub fn empty(&self, cr: &Context, w: f64, cy: f64, icon: &str, title: &str, sub: &str) {
+        let (cx, y) = (w / 2.0, cy - 40.0);
+        x::set(cr, self.card);
+        cr.arc(cx, y, 28.0, 0.0, TAU);
+        let _ = cr.fill();
+        self.it.draw_centered(cr, icon, cx, y, self.quiet);
+        self.centred(cr, &self.t, title, cx, y + 50.0, self.p.text);
+        for (i, l) in sub.lines().enumerate() {
+            self.centred(cr, &self.s, l, cx, y + 72.0 + i as f64 * 17.0, self.quiet);
+        }
+    }
+
+    pub fn empty_btn(w: f64, cy: f64) -> (f64, f64, f64, f64) {
+        (w / 2.0 - 80.0, cy + 56.0, 160.0, BTN)
+    }
+
+    // ------------------------------------------------------------ all keys
+
+    /// The `?` popup over `win`: every key of the popup it's opened from, in up to three
+    /// columns. From then on `event` runs it; pressing a listed key closes it and does it.
+    pub fn open_help(&self, xc: &Xc, win: u32, name: &'static str, groups: &'static [Keys<'static>]) -> Res<()> {
+        let cols = groups.len().max(1) as f64;
+        let rows = groups.iter().map(|g| g.1.len()).max().unwrap_or(0) as f64;
+        let w = (EDGE * 2.0 + cols * 232.0).min(960.0);
+        let h = TOP + 30.0 + rows * 28.0 + 12.0 + FOOT;
+        let mon = xc.primary_monitor();
+        let rect = Rect { x: mon.x + ((mon.w as f64 - w) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.6) as i16, w: w as u16, h: h as u16 };
+        let (pop, gc) = xc.popup(rect, "dusk keys of this popup")?;
+        let help = Help { win: pop, gc, of: win, name, groups, w, h };
+        self.show_help(xc, &help)?;
+        self.help.replace(Some(help));
+        Ok(())
+    }
+
+    fn show_help(&self, xc: &Xc, v: &Help) -> Res<()> {
+        let surf = x::new_surface(v.w as u16, v.h as u16);
+        let chips = self.chips.take();
+        self.draw_help(&Context::new(&surf)?, v.w, v.h, v.name, v.groups);
+        self.chips.replace(chips);
+        xc.put_surface(v.win, v.gc, &surf, 0, 0)?;
+        xc.conn.flush()?;
+        Ok(())
+    }
+
+    pub fn draw_help(&self, cr: &Context, w: f64, h: f64, of: &str, groups: &[Keys]) {
+        self.frame(cr, w, h);
+        self.head(cr, w, G_KEYS, self.p.accent, &format!("Keys in {of}"), "The same moves work in every popup", "");
+        let cw = (w - EDGE * 2.0) / groups.len().max(1) as f64;
+        for (g, (name, keys)) in groups.iter().enumerate() {
+            let x = EDGE + g as f64 * cw;
+            self.caption(cr, x, TOP + 12.0, name);
+            for (i, (k, what)) in keys.iter().enumerate() {
+                let cy = TOP + 44.0 + i as f64 * 28.0;
+                let kw = self.key(cr, x, cy, k);
+                let tx = x + (kw + 10.0).max(52.0);
+                self.f.draw_clipped(cr, what, tx, cy, x + cw - tx - 8.0, self.p.subtext1);
+            }
+        }
+        self.foot(cr, w, h, "Press a key to do it", self.p.subtext0, &[("Esc", "back")]);
+    }
+}
+
+/// "thumbs up" → "Thumbs up"
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Does the chip `name` ("j/k", "⏎", "Ctrl+D", "1-9") stand for this key press?
+fn names(name: &str, k: Key, ctrl: bool) -> bool {
+    if let Some(c) = name.strip_prefix("Ctrl+") {
+        return ctrl && matches!(k, Key::Char(x) if c.eq_ignore_ascii_case(&x.to_string()));
+    }
+    if ctrl {
+        return false;
+    }
+    match k {
+        Key::Enter => name == "⏎",
+        Key::Tab => name == "Tab",
+        Key::Char(' ') => name == "Space",
+        Key::Char('/') => name == "/",
+        Key::Char(c @ '1'..='9') if name.len() == 3 && name.contains('-') => name.starts_with('1') && c <= name.chars().last().unwrap_or('9'),
+        Key::Char(c) => name == c.to_string() || (name.len() > 1 && name.split('/').any(|p| p.len() == 1 && p == c.to_string())),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chips_name_keys() {
+        assert!(names("j/k", Key::Char('k'), false));
+        assert!(names("⏎", Key::Enter, false));
+        assert!(names("1-5", Key::Char('5'), false));
+        assert!(!names("1-5", Key::Char('6'), false));
+        assert!(names("Ctrl+D", Key::Char('d'), true));
+        assert!(!names("d", Key::Char('d'), true));
+        assert!(!names("Esc", Key::Char('E'), false));
+        assert!(names("/", Key::Char('/'), false));
+    }
+
+    #[test]
+    fn tabs_are_found() {
+        assert_eq!(Kit::tab_at(20.0, 76.0, 400.0, 3, 25.0, 80.0), Some(0));
+        assert_eq!(Kit::tab_at(20.0, 76.0, 400.0, 3, 419.0, 80.0), Some(2));
+        assert_eq!(Kit::tab_at(20.0, 76.0, 400.0, 3, 25.0, 60.0), None);
+    }
+
+    /// Quiet text has to be readable on everything it lies on, in both themes.
+    #[test]
+    fn contrast_holds() {
+        fn lum(c: Rgb) -> f64 {
+            let f = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            let (r, g, b) = c.f();
+            0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+        }
+        fn ratio(a: Rgb, b: Rgb) -> f64 {
+            let (a, b) = (lum(a), lum(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        for (id, darken) in [("manhattan", 0.6), ("manhattan", 0.0), ("mocha", 0.3), ("mocha", 0.0)] {
+            let k = Kit::with(Palette::theme(id, darken), "monospace 9");
+            assert!(ratio(k.quiet, k.p.base) >= 4.5, "{id} {darken}: quiet on base");
+            assert!(ratio(k.quiet, k.card) >= 4.5, "{id} {darken}: quiet on card");
+            assert!(ratio(k.quiet_lit, k.p.surface0) >= 4.5, "{id} {darken}: quiet on a lit row");
+            assert!(ratio(k.p.text, k.p.surface1) >= 4.5, "{id} {darken}: keys");
+        }
+    }
+}

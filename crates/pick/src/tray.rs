@@ -9,24 +9,28 @@ use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{Config, Palette};
+use dusk_core::ui::{self, Kit, RowState, EDGE, FOOT, INSET, ROW, TOP};
+use dusk_core::x::{self, Key, Keymap, Rect, Res, Xc};
+use dusk_core::Config;
 use dusk_tray::{Entry, Item};
 
-const W: f64 = 340.0;
-const PAD: f64 = 12.0;
-const HEAD: f64 = 58.0;
-const ROW: f64 = 50.0;
-const MROW: f64 = 34.0;
-const SEP: f64 = 11.0;
-const FOOT: f64 = 30.0;
+const W: f64 = 356.0;
+const HEAD: f64 = TOP;
+const MROW: f64 = ui::ROW1;
+const SEP: f64 = 16.0;
+const PAD: f64 = 8.0;
 const ICON: u32 = 26;
 
 const G_LAYERS: &str = "\u{f0328}";
 const G_CHECK: &str = "\u{f012c}";
 const G_RADIO: &str = "\u{f0765}";
-const G_MORE: &str = "\u{f0142}";
 const G_BACK: &str = "\u{f0141}";
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("1-9", "that app")]),
+    ("App", &[("⏎", "open it"), ("m/l", "its menu"), ("x", "quit it (twice)")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 /// Inside an app's menu: the app, the path into submenus, the rows shown, the cursor.
 struct MenuView {
@@ -86,18 +90,10 @@ fn place_right(xc: &Xc, cfg: &Config, h: f64) -> Rect {
     Rect { x: x as i16, y: y as i16, w: W as u16, h: h as u16 }
 }
 
-struct Ui {
-    p: Palette,
-    font: Font,
-    bold: Font,
-    small: Font,
-    glyph: Font,
-}
-
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let conn = dusk_tray::zbus::blocking::Connection::session()?;
     let apps: Vec<Item> = dusk_tray::all(&conn, ICON).into_iter().filter(Item::shown).collect();
-    let ui = Ui { p: cfg.palette(), font: Font::new(&cfg.font), bold: Font::new(&cfg.font).bold(), small: Font::new(&cfg.font).sized(0.88), glyph: Font::new(&cfg.font).sized(1.15) };
+    let k = Kit::new(cfg);
 
     let mut h = list_h(apps.len());
     // from the bar: under its icon (kept inside the screen); from the keyboard: top right
@@ -113,114 +109,97 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut note: Option<String> = None;
 
     let draw = |sel: usize, hover: Option<usize>, menu: &Option<MenuView>, armed: Option<usize>, note: &Option<String>, h: f64| -> Res<()> {
-        let p = &ui.p;
+        let p = &k.p;
         let surf = x::new_surface(W as u16, h as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, h, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-
-            // ---- header: the layers icon (or the app, in its menu), title, a line under it
-            let (ix, iy) = (PAD + 20.0, PAD + 20.0);
+            k.frame(&cr, W, h);
             match menu {
                 Some(m) => {
                     let a = &apps[m.app];
-                    app_icon(&cr, &ui, a, ix, iy)?;
-                    ui.bold.draw_clipped(&cr, &a.title, ix + 32.0, iy - 8.0, W - ix - 32.0 - PAD, p.text);
+                    x::set(&cr, k.card);
+                    cr.arc(40.0, 38.0, 20.0, 0.0, std::f64::consts::TAU);
+                    cr.fill()?;
+                    app_icon(&cr, &k, a, 40.0, 38.0)?;
                     let sub = if m.path.len() > 1 { m.path.last().map(|e| e.label.clone()).unwrap_or_default() } else { "Menu".into() };
-                    ui.small.draw_clipped(&cr, &sub, ix + 32.0, iy + 10.0, W - ix - 32.0 - PAD, p.overlay1);
+                    k.head_text(&cr, W, &a.title, &sub, "");
                 }
                 None => {
-                    x::set(&cr, p.lavender.mix(p.base, 0.8));
-                    cr.arc(ix, iy, 18.0, 0.0, std::f64::consts::TAU);
-                    cr.fill()?;
-                    ui.glyph.draw_centered(&cr, G_LAYERS, ix, iy, p.lavender);
-                    ui.bold.draw(&cr, "Running in the background", ix + 32.0, iy - 8.0, p.text);
                     let n = apps.len();
-                    ui.small.draw(&cr, &format!("{n} app{}", if n == 1 { "" } else { "s" }), ix + 32.0, iy + 10.0, p.overlay1);
+                    k.head(&cr, W, G_LAYERS, p.accent, "Background apps", &format!("{n} running"), "");
                 }
             }
-            x::set(&cr, p.surface0);
-            cr.rectangle(PAD, HEAD - 6.0, W - PAD * 2.0, 1.0);
-            cr.fill()?;
 
             match menu {
                 None => {
                     if apps.is_empty() {
-                        let t = "Nothing running in the background";
-                        let (tw, _) = ui.font.measure(&cr, t);
-                        ui.font.draw(&cr, t, (W - tw) / 2.0, HEAD + ROW / 2.0, p.overlay1);
+                        k.centred(&cr, &k.f, "Nothing is running in the background", W / 2.0, HEAD + ROW / 2.0, k.quiet);
                     }
                     for (i, a) in apps.iter().enumerate() {
                         let y = HEAD + i as f64 * ROW;
-                        let on = i == sel || hover == Some(i);
-                        if on {
-                            fill_rounded(&cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, ROW - 4.0, 10.0, if i == sel { p.surface0 } else { p.surface0.mix(p.base, 0.5) });
-                        }
+                        let st = RowState::of(i == sel, hover == Some(i));
+                        k.row(&cr, INSET, y, W - INSET * 2.0, ROW, st);
                         let cy = y + ROW / 2.0;
-                        app_icon(&cr, &ui, a, PAD + 18.0, cy)?;
-                        let tx = PAD + 44.0;
-                        ui.bold.draw_clipped(&cr, &a.title, tx, cy - 8.0, W - tx - PAD - 4.0, p.text);
+                        app_icon(&cr, &k, a, EDGE + 16.0, cy)?;
                         let (sub, c) = if armed == Some(i) {
-                            ("Press x again to quit".to_string(), p.red)
+                            (format!("Quit {}?", a.title), p.red)
                         } else if a.status == "NeedsAttention" {
                             ("Wants your attention".to_string(), p.peach)
                         } else {
-                            (if a.id.is_empty() || a.id == a.title || !a.id.chars().any(|c| c.is_alphabetic()) { "Running".to_string() } else { a.id.clone() }, p.overlay1)
+                            (if a.id.is_empty() || a.id == a.title || !a.id.chars().any(|c| c.is_alphabetic()) { "Running".to_string() } else { a.id.clone() }, k.quiet_on(st))
                         };
-                        ui.small.draw_clipped(&cr, &sub, tx, cy + 10.0, W - tx - PAD - 24.0, c);
-                        if on {
-                            ui.font.draw_centered(&cr, G_MORE, W - PAD - 8.0, cy, p.overlay1);
+                        k.b.draw_clipped(&cr, &a.title, 64.0, cy - 8.0, W - 64.0 - EDGE - 20.0, p.text);
+                        k.s.draw_clipped(&cr, &sub, 64.0, cy + 9.0, W - 64.0 - EDGE - 20.0, c);
+                        if st != RowState::Rest {
+                            k.f.draw_centered(&cr, ui::G_MORE, W - EDGE - 4.0, cy, k.quiet_on(st));
                         }
                     }
                 }
                 Some(m) => {
                     let mut y = HEAD;
                     if m.path.len() > 1 {
-                        ui.glyph.draw_centered(&cr, G_BACK, PAD + 12.0, y + MROW / 2.0, p.overlay1);
-                        ui.font.draw(&cr, "Back", PAD + 30.0, y + MROW / 2.0, p.subtext1);
+                        k.i.draw_centered(&cr, G_BACK, EDGE + 8.0, y + MROW / 2.0, k.quiet);
+                        k.f.draw(&cr, "Back", 48.0, y + MROW / 2.0, p.subtext1);
                         y += MROW;
                     }
                     if m.rows.is_empty() {
-                        ui.font.draw(&cr, "Its menu is empty", PAD + 30.0, y + MROW / 2.0, p.overlay1);
+                        k.f.draw(&cr, "Its menu is empty", EDGE, y + MROW / 2.0, k.quiet);
                     }
                     for (i, r) in m.rows.iter().enumerate() {
                         if r.separator {
-                            x::set(&cr, p.surface0);
-                            cr.rectangle(PAD + 8.0, y + SEP / 2.0, W - PAD * 2.0 - 16.0, 1.0);
-                            cr.fill()?;
                             y += SEP;
                             continue;
                         }
-                        let on = i == m.sel && r.enabled;
-                        if on {
-                            fill_rounded(&cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, MROW - 4.0, 8.0, p.surface0);
-                        }
+                        let st = RowState::of(i == m.sel && r.enabled, false);
+                        k.row(&cr, INSET, y, W - INSET * 2.0, MROW, st);
                         let cy = y + MROW / 2.0;
                         if r.checked {
-                            ui.glyph.draw_centered(&cr, if r.toggle == "radio" { G_RADIO } else { G_CHECK }, PAD + 12.0, cy, p.accent);
+                            k.i.draw_centered(&cr, if r.toggle == "radio" { G_RADIO } else { G_CHECK }, EDGE + 8.0, cy, p.accent);
                         }
-                        let fg = if !r.enabled { p.overlay0 } else if on { p.text } else { p.subtext1 };
-                        ui.font.draw_clipped(&cr, &r.label, PAD + 30.0, cy, W - PAD * 2.0 - 50.0, fg);
+                        let max = W - 48.0 - EDGE - 24.0;
+                        if r.enabled {
+                            k.one(&cr, 48.0, cy, max, &r.label, st);
+                        } else {
+                            k.f.draw_clipped(&cr, &r.label, 48.0, cy, max, p.overlay1);
+                        }
                         if !r.children.is_empty() {
-                            ui.font.draw_centered(&cr, G_MORE, W - PAD - 8.0, cy, p.overlay1);
+                            k.f.draw_centered(&cr, ui::G_MORE, W - EDGE - 4.0, cy, k.quiet_on(st));
+                        } else if r.checked {
+                            k.right(&cr, "on", W - EDGE, cy, k.quiet_on(st));
                         }
                         y += MROW;
                     }
                 }
             }
 
-            // ---- footer: what the keys do (or what just happened)
-            let (line, c) = match (note, menu) {
-                (Some(n), _) => (n.clone(), p.peach),
-                (None, None) => ("⏎ open · m menu · x quit · q close".to_string(), p.overlay0),
-                (None, Some(_)) => ("j/k · ⏎ choose · h back · Esc".to_string(), p.overlay0),
-            };
-            let (lw, _) = ui.small.measure(&cr, &line);
-            ui.small.draw(&cr, &line, (W - lw) / 2.0, h - FOOT / 2.0 - 2.0, c);
+            // what the keys do (or what just happened)
+            match (note, menu) {
+                (Some(n), _) => k.foot(&cr, W, h, n, p.peach, &[("m", "menu")]),
+                (None, None) if armed.is_some() => k.foot(&cr, W, h, "Press again", p.red, &[("x", "quit"), ("Esc", "keep")]),
+                (None, None) if apps.is_empty() => k.foot(&cr, W, h, "", p.accent, &[("q", "close")]),
+                (None, None) => k.foot(&cr, W, h, "", p.accent, &[("⏎", "open"), ("m", "menu"), ("x", "quit"), ("?", "all keys")]),
+                (None, Some(_)) => k.foot(&cr, W, h, "", p.accent, &[("⏎", "choose"), ("h", "back")]),
+            }
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -235,8 +214,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     let mut after: Option<After> = None;
     draw(sel, hover, &menu, armed, &note, h)?;
+    let kit = &k;
     loop {
-        let ev = xc.conn.wait_for_event()?;
+        let Some(ev) = kit.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
         let before_h = h;
         let mut open_menu: Option<usize> = None;
         note = None;
@@ -281,10 +261,14 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                 } else {
                     let last = apps.len().saturating_sub(1);
+                    let was = armed;
                     if !matches!(k, Key::Char('x')) {
                         armed = None;
                     }
                     match k {
+                        // Esc keeps the app that was about to quit
+                        Key::Escape if was.is_some() => {}
+                        Key::Char('?') => kit.open_help(&xc, win, "Background apps", KEYS)?,
                         Key::Escape | Key::Char('q') => break,
                         Key::Char('c' | '[') if ctrl => break,
                         Key::Down | Key::Char('j') | Key::Tab => sel = (sel + 1).min(last),
@@ -305,7 +289,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                                     }
                                     None => {
                                         armed = None;
-                                        note = Some("It has no Quit: look in its menu (m)".into());
+                                        note = Some("It has no Quit of its own".into());
                                     }
                                 }
                             } else {
@@ -429,18 +413,14 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 }
 
 /// The app's icon (or its first letter) at (cx, cy).
-fn app_icon(cr: &cairo::Context, ui: &Ui, a: &Item, cx: f64, cy: f64) -> Res<()> {
+fn app_icon(cr: &cairo::Context, k: &Kit, a: &Item, cx: f64, cy: f64) -> Res<()> {
     match a.icon.as_ref().and_then(|p| p.surface()) {
         Some(s) => {
             cr.set_source_surface(&s, (cx - ICON as f64 / 2.0).round(), (cy - ICON as f64 / 2.0).round())?;
             cr.paint()?;
         }
         None => {
-            x::set(cr, ui.p.surface1);
-            cr.arc(cx, cy, ICON as f64 / 2.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            let l: String = a.title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-            ui.bold.draw_centered(cr, &l, cx, cy, ui.p.subtext0);
+            k.letter(cr, (cx, cy, 16.0), &a.title, k.p.mauve, k.p.base);
         }
     }
     Ok(())

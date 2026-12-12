@@ -30,7 +30,7 @@
 - **Clipboard history** (`mod+Shift+v`): the last 50 things you copied, text and images, newest
   first, as cards (with a thumbnail for images and how long ago you copied it), and the
   highlighted one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G`
-  first and last; Enter or Space copies it back. `x`, `dd` or Delete forgets one. `/` searches
+  first and last; Enter or Space copies it back. `x`, `dd` or Delete forgets one and `u` brings it back. `/` searches
   (every word must match; "image" finds pictures); Enter keeps the results, Esc clears. `q` or
   Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
   secret are never kept. Turn it off in Settings → Night & power.
@@ -38,7 +38,7 @@
   kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
   one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
   last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`
-  copies. `x`, `dd` or Delete dismisses one, `D` twice clears them all. `/` searches; Enter keeps
+  copies. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
   the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
   apps can opt out of history by marking a notification transient. Turn it off in Settings →
   Panels & alerts.

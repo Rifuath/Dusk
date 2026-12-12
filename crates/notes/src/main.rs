@@ -10,6 +10,7 @@
 
 use cairo::{Context, Format, ImageSurface};
 use dusk_core::notebook::{self, Dated, Note};
+use dusk_core::ui::{BtnKind, FieldState, Keys, Kit, RowState, ANYWHERE, BTN, G_ALERT, G_CHECK, G_SEARCH};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, Config, Palette, Rgb};
 use dusk_notes::claude::{self, Scope};
@@ -26,22 +27,29 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
 
-const SIDE: f64 = 330.0;
-const ROW: f64 = 50.0;
-/// A row of the All tab's tree.
-const TREE_ROW: f64 = 30.0;
-const STATUS: f64 = 30.0;
+const SIDE: f64 = 320.0;
+/// A row of two lines (tags, dates, the class), and of one (the All tab's tree).
+const ROW: f64 = 48.0;
+const TREE_ROW: f64 = 36.0;
+/// The key line along the bottom.
+const STATUS: f64 = dusk_core::ui::FOOT;
+/// The text is this many characters wide at most: longer lines are hard to read.
+const MEASURE: f64 = 72.0;
+
+const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
+const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
+const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
+const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
+const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
 
 const I_NOTES: &str = "\u{f082e}";
 const I_TAG: &str = "\u{f0423}";
 const I_DATE: &str = "\u{f00ed}";
 const I_CLAUDE: &str = "\u{f0674}";
 const I_NOTE: &str = "\u{f0219}";
-const I_SEARCH: &str = "\u{f0349}";
 const I_CARDS: &str = "\u{f0474}";
 const I_FOLDER: &str = "\u{f024b}";
 const I_FOLDER_OPEN: &str = "\u{f0770}";
-const I_SESSION: &str = "\u{f0474}";
 
 enum Msg {
     X(Event),
@@ -111,6 +119,8 @@ enum Hit {
     RevKnew,
     RevAgain,
     RevNote,
+    /// Write a note (the button while none is open).
+    New,
 }
 
 /// A line drawn in the editor, for clicks.
@@ -164,8 +174,12 @@ struct App {
     alpha: f64,
     /// Claude working for someone else (the session menu): shown the same way.
     outside: Option<notebook::Progress>,
-    /// The note `x` (or `:delete`) was pressed on once: the next press moves it to the bin.
-    armed: Option<PathBuf>,
+    /// The note moved to the bin last: (where it was, where it is now, its title). u brings it back.
+    binned: Option<(PathBuf, PathBuf, String)>,
+    /// ? was pressed (or :help typed).
+    want_help: bool,
+    /// The parts shared with the popups.
+    k: Kit,
 }
 
 // ------------------------------------------------------------------ the notes and their list
@@ -193,10 +207,11 @@ fn fold_key(context: &str, session: &str) -> String {
 }
 
 impl App {
-    fn new(pal: Palette, font: Font, notes: dusk_core::config::NotesConfig) -> App {
+    fn new(pal: Palette, font: &str, notes: dusk_core::config::NotesConfig) -> App {
         App {
+            k: Kit::with(pal.clone(), font),
             pal,
-            font,
+            font: Font::new(font),
             notes,
             all: vec![],
             texts: HashMap::new(),
@@ -217,7 +232,8 @@ impl App {
             drawn: vec![],
             mouse: (0.0, 0.0),
             quit: false,
-            armed: None,
+            binned: None,
+            want_help: false,
             outside: None,
             draft: None,
             side: true,
@@ -616,7 +632,7 @@ impl App {
                         self.open = None;
                         self.focus = Focus::List;
                     } else {
-                        self.delete(&path, &title, ":delete");
+                        self.delete(&path, &title);
                     }
                 }
                 None => self.say("Open the note first", false),
@@ -631,6 +647,7 @@ impl App {
             },
             "shots" | "pics" => self.insert_shots(),
             "new" => self.new_note(),
+            "help" | "keys" => self.want_help = true,
             "revise" | "rev" => self.start_revise(),
             "e" | "edit" if !arg.is_empty() => {
                 let p = expand(arg, self.open.as_ref().map(|o| o.path.as_path()));
@@ -712,12 +729,11 @@ impl App {
 
     fn key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
         self.note = None;
-        // any other key disarms a delete
-        let deleting = matches!(key, Key::Char('x') | Key::Char(':') | Key::Enter) || self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Command);
-        if !deleting {
-            self.armed = None;
-        }
         if self.rev.is_some() {
+            if key == Key::Char('?') {
+                self.want_help = true;
+                return;
+            }
             self.rev_key(key);
             return;
         }
@@ -850,9 +866,6 @@ impl App {
             (Key::Char('['), true) | (Key::Char('c'), true) => Key::Escape,
             (k, _) => k,
         };
-        if self.quit_armed(&k) {
-            return;
-        }
         match k {
             Key::Char('j') | Key::Down => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
             Key::Char('k') | Key::Up => self.sel = self.sel.saturating_sub(1),
@@ -884,6 +897,8 @@ impl App {
                 self.searching = true;
             }
             Key::Char('n') => self.new_note(),
+            Key::Char('u') => self.undelete(),
+            Key::Char('?') => self.want_help = true,
             Key::Char('t') => self.set_view(if self.view == View::Tags { self.home_view() } else { View::Tags }),
             Key::Char('d') => self.set_view(if self.view == View::Dates { self.home_view() } else { View::Dates }),
             // a: this class or everything
@@ -894,7 +909,7 @@ impl App {
                     _ => None,
                 };
                 if let Some((path, title)) = lit {
-                    self.delete(&path, &title, "x");
+                    self.delete(&path, &title);
                 }
             }
             // Backspace in the list works like in the search box: a letter, then the #tag
@@ -936,31 +951,49 @@ impl App {
         }
     }
 
-    /// `x` / `:delete`: the first press asks, the second moves the note to the bin.
-    fn delete(&mut self, path: &Path, title: &str, again: &str) {
-        if self.armed.as_deref() != Some(path) {
-            self.armed = Some(path.to_path_buf());
-            self.say(format!("Press {again} again to move “{title}” to the bin"), true);
-            return;
-        }
-        self.armed = None;
+    /// `x` / `:delete`: the note goes to the bin, and `u` brings it back.
+    fn delete(&mut self, path: &Path, title: &str) {
         // the open one isn't saved again after it's gone
         if self.open.as_ref().is_some_and(|o| o.path == path) {
+            self.save();
             self.open = None;
             self.focus = Focus::List;
         }
         match trash(path) {
-            Ok(()) => {
+            Ok(to) => {
+                self.binned = Some((path.to_path_buf(), to, title.to_string()));
                 self.reload();
-                self.say(format!("“{title}” is in the bin (Files › Trash to get it back)"), false);
+                self.say(format!("“{title}” is in the bin. u brings it back"), false);
             }
             Err(e) => self.say(format!("Couldn't delete it: {e}"), true),
         }
     }
 
-    /// Nothing destructive here, so `q` just quits; kept as a hook for the footer.
-    fn quit_armed(&mut self, _k: &Key) -> bool {
-        false
+    /// `u`: the note deleted last, back where it was.
+    fn undelete(&mut self) {
+        let Some((path, from, title)) = self.binned.take() else {
+            self.say("Nothing to bring back", false);
+            return;
+        };
+        if path.exists() {
+            self.say(format!("There's a new note in its place; “{title}” stays in the bin"), true);
+            return;
+        }
+        match std::fs::rename(&from, &path) {
+            Ok(()) => {
+                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if let Some(bin) = from.parent().and_then(Path::parent) {
+                    let _ = std::fs::remove_file(bin.join("info").join(format!("{name}.trashinfo")));
+                }
+                self.reload();
+                self.reveal(&path);
+                if let Some(i) = self.rows().iter().position(|r| matches!(r, Row::Note(n) if n.path == path)) {
+                    self.sel = i;
+                }
+                self.say(format!("“{title}” is back"), false);
+            }
+            Err(e) => self.say(format!("Couldn't bring it back: {e}"), true),
+        }
     }
 
     /// Shown again: if the session changed since Notes last looked, go with it (the new class
@@ -1166,6 +1199,7 @@ impl App {
             Some(Hit::RevKnew) => self.rev_answer(true),
             Some(Hit::RevAgain) => self.rev_answer(false),
             Some(Hit::RevNote) => self.rev_open_note(),
+            Some(Hit::New) => self.new_note(),
             Some(Hit::ClearTag) => {
                 self.tag = None;
                 self.sel = 0;
@@ -1254,7 +1288,7 @@ fn percent_decode(s: &str) -> String {
 
 /// Move a file to the bin (the freedesktop Trash that file managers show, with where it came
 /// from, so “Restore” puts it back).
-fn trash(path: &Path) -> std::io::Result<()> {
+fn trash(path: &Path) -> std::io::Result<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/share")).join("Trash");
     let (files, info) = (base.join("files"), base.join("info"));
     std::fs::create_dir_all(&files)?;
@@ -1280,7 +1314,7 @@ fn trash(path: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(info.join(format!("{pick}.trashinfo")));
         return Err(e);
     }
-    Ok(())
+    Ok(files.join(&pick))
 }
 
 fn sh_quote(s: &str) -> String {
@@ -1403,7 +1437,8 @@ fn byte_of(line: &str, col: usize) -> usize {
 fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>) -> (pango::Layout, md::Kind) {
     let p = &app.pal;
     let l = pangocairo::functions::create_layout(cr);
-    l.set_font_description(Some(&app.font.desc));
+    l.set_font_description(Some(&app.font.sized(1.111).desc));
+    l.set_spacing(9 * pango::SCALE);
     l.set_width((width * pango::SCALE as f64) as i32);
     l.set_wrap(pango::WrapMode::WordChar);
     let shown = if text.is_empty() { " " } else { text };
@@ -1423,7 +1458,7 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
             a.set_end_index(all as u32);
             list.insert(a);
             weight(&list, pango::Weight::Bold, 0, all);
-            fg(&list, if n == 1 { p.accent } else { p.text }, 0, all);
+            fg(&list, p.text, 0, all);
         }
         md::Kind::Quote => {
             fg(&list, p.subtext0, 0, all);
@@ -1434,7 +1469,7 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
         md::Kind::Text => fg(&list, p.subtext1, 0, all),
     }
     if kind == md::Kind::Code && text.trim_start().starts_with("```") {
-        fg(&list, p.overlay0, 0, all);
+        fg(&list, p.overlay1, 0, all);
     }
     for s in spans {
         let (a, b) = (s.start, s.end.min(text.len()));
@@ -1442,7 +1477,7 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
             continue;
         }
         match s.style {
-            md::Style::Mark => fg(&list, p.overlay0, a, b),
+            md::Style::Mark => fg(&list, p.overlay1, a, b),
             md::Style::Bold => {
                 weight(&list, pango::Weight::Bold, a, b);
                 fg(&list, p.text, a, b);
@@ -1464,7 +1499,7 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
                 bg(&list, p.accent.mix(p.base, 0.82), a, b);
             }
             md::Style::Done => {
-                fg(&list, p.overlay1, a, b);
+                fg(&list, p.overlay2, a, b);
                 strike(&list, a, b);
             }
             md::Style::Todo => {
@@ -1488,18 +1523,14 @@ fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
     let p = app.pal.clone();
     app.hits.clear();
     app.drawn.clear();
+    app.k.no_keys();
     fill_bg(cr, p.base, app.alpha, 0.0, 0.0, w, h);
     if app.shows_side() {
         draw_side(cr, app, h);
     }
     draw_editor(cr, app, w, h);
     draw_job(cr, app, w, h);
-    // the list's thin edge
-    if app.shows_side() {
-        x::set(cr, p.surface0);
-        cr.rectangle(SIDE, 0.0, 1.0, h);
-        let _ = cr.fill();
-    }
+    draw_status(cr, app, w, h);
 }
 
 /// A background: replaces what's there, at the window's opacity (so it's see-through when set).
@@ -1513,93 +1544,86 @@ fn fill_bg(cr: &Context, c: Rgb, alpha: f64, x0: f64, y0: f64, w: f64, h: f64) {
     cr.restore().ok();
 }
 
+/// A row of the list (which is a card already, so a hover is a little lighter than it).
+fn side_row(cr: &Context, k: &Kit, y: f64, h: f64, st: RowState, active: bool) {
+    let p = &k.p;
+    let soft = p.surface0.mix(k.card, 0.5);
+    match st {
+        RowState::Rest => {}
+        RowState::Hover => x::fill_rounded(cr, 8.0, y, SIDE - 16.0, h, 8.0, soft),
+        RowState::Lit => {
+            x::fill_rounded(cr, 8.0, y, SIDE - 16.0, h, 8.0, if active { p.surface0 } else { soft });
+            x::fill_rounded(cr, 8.0, y + 9.0, 3.0, h - 18.0, 1.5, if active { p.accent } else { p.overlay0 });
+        }
+    }
+}
+
 fn draw_side(cr: &Context, app: &mut App, h: f64) {
+    let k = &app.k;
     let p = app.pal.clone();
-    let f = &app.font;
-    let small = f.sized(0.88);
-    let bold = f.bold();
-    let active = app.focus == Focus::List;
-    fill_bg(cr, p.mantle, app.alpha, 0.0, 0.0, SIDE, h);
+    let active = app.focus == Focus::List && app.rev.is_none();
+    let h = h - STATUS;
+    fill_bg(cr, k.card, app.alpha, 0.0, 0.0, SIDE, h);
 
     // header: icon, title, where
-    let (cx, cy) = (34.0, 32.0);
-    x::set(cr, p.accent.mix(p.mantle, 0.8));
-    cr.arc(cx, cy, 18.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
-    f.sized(1.3).draw_centered(cr, I_NOTES, cx, cy, p.accent);
-    bold.draw(cr, "Notes", 62.0, 24.0, p.text);
+    k.circle(cr, (40.0, 38.0, 20.0), I_NOTES, p.accent, p.accent.mix(k.card, 0.8));
     let n = app.shown_notes().len();
-    let sub = format!("{} note{} · {}", n, if n == 1 { "" } else { "s" }, app.scope_label());
-    small.draw_clipped(cr, &sub, 62.0, 42.0, SIDE - 80.0, p.overlay1);
+    k.t.draw(cr, "Notes", 72.0, 29.0, p.text);
+    k.s.draw_clipped(cr, &format!("{} note{} · {}", n, if n == 1 { "" } else { "s" }, app.scope_label()), 72.0, 49.0, SIDE - 92.0, k.quiet);
 
-    // tabs
-    let mut tx = 14.0;
-    let ty = 62.0;
-    let class = app.followed.as_ref().map(|(_, s)| if s.chars().count() > 12 { format!("{}…", s.chars().take(11).collect::<String>()) } else { s.clone() }).unwrap_or_default();
-    let tabs: Vec<(View, String, &str)> = app
-        .tabs()
-        .into_iter()
-        .map(|v| match v {
-            View::Class => (v, class.clone(), I_SESSION),
-            View::Notes => (v, "All".to_string(), I_FOLDER),
-            View::Tags => (v, "Tags".to_string(), I_TAG),
-            View::Dates => (v, "Coming up".to_string(), I_DATE),
-        })
-        .collect();
-    // icons when they fit
-    let with_icons = tabs.iter().map(|(_, l, i)| small.measure(cr, &format!("{i}  {l}")).0 + 28.0).sum::<f64>() <= SIDE - 22.0;
-    for (v, label, icon) in tabs {
-        let v = v;
-        let text = if with_icons { format!("{icon}  {label}") } else { label.clone() };
-        let (tw, _) = small.measure(cr, &text);
-        let bw = tw + 22.0;
+    // tabs: as wide as each other
+    let tabs = app.tabs();
+    let (tx, ty, tw) = (20.0, 76.0, SIDE - 40.0);
+    let one = (tw - 4.0) / tabs.len() as f64;
+    x::fill_rounded(cr, tx, ty, tw, 32.0, 8.0, p.base);
+    let mut hits = vec![];
+    for (i, v) in tabs.into_iter().enumerate() {
+        let x0 = tx + 2.0 + i as f64 * one;
         let on = app.view == v;
-        let hover = app.mouse.0 >= tx && app.mouse.0 < tx + bw && app.mouse.1 >= ty && app.mouse.1 < ty + 26.0;
+        let hover = app.mouse.0 >= x0 && app.mouse.0 < x0 + one && app.mouse.1 >= ty && app.mouse.1 < ty + 32.0;
         if on || hover {
-            x::fill_rounded(cr, tx, ty, bw, 26.0, 9.0, if on { p.surface0 } else { p.surface0.mix(p.mantle, 0.5) });
+            x::fill_rounded(cr, x0, ty + 2.0, one, 28.0, 6.0, if on { p.surface1 } else { p.surface0 });
         }
-        let font = if on { small.bold() } else { small.sized(1.0) };
-        font.draw(cr, &text, tx + 11.0, ty + 13.0, if on { p.text } else { p.overlay1 });
-        app.hits.push((tx, ty, bw, 26.0, Hit::Tab(v)));
-        tx += bw + 6.0;
+        let label = match v {
+            View::Class => app.followed.as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
+            View::Notes => "All".into(),
+            View::Tags => "Tags".into(),
+            View::Dates => "Dates".into(),
+        };
+        let f = if on { &k.b } else { &k.f };
+        let lw = f.measure(cr, &label).0.min(one - 12.0);
+        f.draw_clipped(cr, &label, x0 + (one - lw) / 2.0, ty + 16.0, one - 12.0, if on { p.text } else { p.subtext0 });
+        hits.push((x0, ty, one, 32.0, Hit::Tab(v)));
     }
 
     // search and filters
-    let mut y = 98.0;
+    let mut y = 120.0;
     if app.searching || !app.query.is_empty() || app.tag.is_some() {
-        let fw = SIDE - 28.0;
-        x::fill_rounded(cr, 14.0, y, fw, 28.0, 14.0, p.base);
-        x::set(cr, if app.searching { p.accent } else { p.surface1 });
-        cr.set_line_width(1.0);
-        x::rounded(cr, 14.5, y + 0.5, fw - 1.0, 27.0, 13.5);
-        let _ = cr.stroke();
-        f.draw_centered(cr, I_SEARCH, 30.0, y + 14.0, p.overlay1);
-        let mut qx = 44.0;
+        k.field_box(cr, 20.0, y, SIDE - 40.0, G_SEARCH, if app.searching { FieldState::Typing } else { FieldState::Rest });
+        let cy = y + 18.0;
+        let mut qx = 58.0;
         if let Some(t) = &app.tag {
             let chip = format!("#{t}  ×");
-            let (cw, _) = small.measure(cr, &chip);
-            x::fill_rounded(cr, qx, y + 4.0, cw + 14.0, 20.0, 10.0, p.accent.mix(p.base, 0.78));
-            small.draw(cr, &chip, qx + 7.0, y + 14.0, p.accent);
-            app.hits.push((qx, y + 4.0, cw + 14.0, 20.0, Hit::ClearTag));
+            let cw = k.s.measure(cr, &chip).0;
+            x::fill_rounded(cr, qx, cy - 10.0, cw + 14.0, 20.0, 10.0, p.accent.mix(p.base, 0.78));
+            k.s.draw(cr, &chip, qx + 7.0, cy, p.accent);
+            hits.push((qx, cy - 12.0, cw + 14.0, 24.0, Hit::ClearTag));
             qx += cw + 20.0;
         }
-        if app.query.is_empty() && !app.searching {
-        } else if app.query.is_empty() {
-            small.draw(cr, "Search notes…", qx, y + 14.0, p.overlay0);
+        let room = SIDE - 20.0 - 16.0 - qx;
+        if app.query.is_empty() && app.searching {
+            k.f.draw_clipped(cr, "Find in every note", qx + 5.0, cy, room, k.quiet);
         } else {
-            qx += f.draw_clipped(cr, &app.query, qx, y + 14.0, 14.0 + fw - qx - 12.0, p.text);
+            qx += k.f.draw_clipped(cr, &app.query, qx, cy, room, p.text).min(room);
         }
         if app.searching {
-            x::set(cr, p.accent);
-            cr.rectangle(qx + 1.0, y + 7.0, 2.0, 14.0);
-            let _ = cr.fill();
+            k.caret(cr, qx + 1.0, cy);
         }
-        y += 36.0;
+        y += 44.0;
     }
 
     // rows
-    let foot = 50.0;
-    let list_h = h - y - foot;
+    let list_h = h - y - 8.0;
     let rows_len = app.rows().len();
     // the All tab is a compact tree: one line a folder or note
     let tree = app.view == View::Notes;
@@ -1619,185 +1643,120 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     }
     let today = chrono::Local::now().date_naive();
     let open_path = app.open.as_ref().map(|o| o.path.clone());
-    let mut hits = vec![];
+    let k = &app.k;
     if rows_len == 0 {
-        let (msg, hint) = match app.view {
-            View::Notes | View::Class if !app.query.is_empty() || app.tag.is_some() => ("Nothing matches", "Esc clears the search"),
-            View::Class => ("No notes for this class yet", "n writes today's"),
-            View::Notes => ("No notes yet", if app.notes.claude { "n writes one · c asks Claude" } else { "n writes one" }),
-            View::Tags => ("No #tags yet", "Write #anything in a note"),
-            View::Dates => ("Nothing coming up", "Dates in notes show here (2026-12-20)"),
+        let (icon, msg, hint) = match app.view {
+            View::Notes | View::Class if !app.query.is_empty() || app.tag.is_some() => (G_SEARCH, "Nothing matches", "Esc clears the search"),
+            View::Class => (I_NOTE, "No notes for this class yet", "Press n to write today's"),
+            View::Notes => (I_NOTE, "No notes yet", "Press n to write one"),
+            View::Tags => (I_TAG, "No tags yet", "Write #anything in a note"),
+            View::Dates => (I_DATE, "Nothing coming up", "Write a date in a note,\nlike 2026-12-20"),
         };
-        f.sized(2.0).draw_centered(cr, I_NOTES, SIDE / 2.0, y + 60.0, p.surface2);
-        bold.draw_centered(cr, msg, SIDE / 2.0, y + 98.0, p.subtext1);
-        small.draw_centered(cr, hint, SIDE / 2.0, y + 120.0, p.overlay1);
+        k.empty(cr, SIDE, y + list_h * 0.4, icon, msg, hint);
     }
     let rows = app.rows();
     for (i, row) in rows.iter().enumerate().skip(app.list_top).take(fits) {
         let ry = y + (i - app.list_top) as f64 * row_h;
-        let (rx, rw) = (8.0, SIDE - 16.0);
-        let selected = i == app.sel;
-        let bh = row_h - if tree { 2.0 } else { 4.0 };
-        let hover = app.mouse.0 >= rx && app.mouse.0 < rx + rw && app.mouse.1 >= ry && app.mouse.1 < ry + bh;
-        if selected && active {
-            x::fill_rounded(cr, rx, ry, rw, bh, if tree { 7.0 } else { 10.0 }, p.surface0);
-        } else if selected || hover {
-            x::fill_rounded(cr, rx, ry, rw, bh, if tree { 7.0 } else { 10.0 }, p.surface0.mix(p.mantle, 0.5));
-        }
-        hits.push((rx, ry, rw, bh, Hit::Row(i)));
-        let ccy = ry + bh / 2.0;
-        // the tree: ▸/▾ and a folder, or a note's icon; the name; the count or the day
+        let hover = app.mouse.0 >= 8.0 && app.mouse.0 < SIDE - 8.0 && app.mouse.1 >= ry && app.mouse.1 < ry + row_h;
+        let lit = i == app.sel;
+        let st = RowState::of(lit, hover);
+        side_row(cr, k, ry, row_h, st, active);
+        hits.push((8.0, ry, SIDE - 16.0, row_h, Hit::Row(i)));
+        let cy = ry + row_h / 2.0;
+        let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
+        let is_claude = |n: &Note| n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md");
+        let edited = |n: &Note| chrono::DateTime::from_timestamp(n.modified, 0).map(|t| t.with_timezone(&chrono::Local).date_naive());
+        // the tree: a folder or a note's icon, the name; how many, or the day
         if tree {
-            let (ind, glyph, colour, label, right, strong) = match row {
-                Row::Folder(fo) => {
-                    let colour = if fo.depth == 0 { p.yellow } else { p.blue };
-                    let glyph = if fo.open { I_FOLDER_OPEN } else { I_FOLDER };
-                    (fo.depth as f64 * 14.0, glyph, colour, fo.label.clone(), fo.count.to_string(), fo.depth == 0)
-                }
+            let (depth, glyph, colour, label, right, strong) = match row {
+                Row::Folder(fo) => (fo.depth, if fo.open { I_FOLDER_OPEN } else { I_FOLDER }, if fo.depth == 0 { p.yellow } else { p.blue }, fo.label.clone(), fo.count.to_string(), fo.depth == 0),
                 Row::Note(n) => {
-                    let claude = n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md");
-                    let day = n.day.map(|d| d.format("%-d %b").to_string()).or_else(|| chrono::DateTime::from_timestamp(n.modified, 0).map(|t| t.with_timezone(&chrono::Local).format("%-d %b").to_string())).unwrap_or_default();
-                    let depth = if n.context.is_empty() { 1.0 } else { 2.0 };
-                    (depth * 14.0 + 14.0, if claude { I_CLAUDE } else { I_NOTE }, if claude { p.peach } else { p.blue }, n.title.clone(), day, false)
+                    let day = n.day.or_else(|| edited(n)).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+                    let (g, c) = if is_claude(n) { (I_CLAUDE, p.peach) } else { (I_NOTE, p.blue) };
+                    (if n.session.is_empty() { 1 } else { 2 }, g, c, n.title.clone(), day, false)
                 }
                 _ => continue,
             };
-            if let Row::Folder(fo) = row {
-                small.draw_centered(cr, if fo.open { "\u{f0140}" } else { "\u{f0142}" }, rx + 12.0 + ind, ccy, p.overlay1);
-            }
-            let ix = rx + 30.0 + ind;
-            f.draw_centered(cr, glyph, ix, ccy, if selected { colour } else { colour.mix(p.overlay2, 0.25) });
-            let rw2 = small.measure(cr, &right).0;
-            small.draw(cr, &right, rx + rw - rw2 - 10.0, ccy, p.overlay0);
-            let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
-            let font = if strong || selected || open_here { bold.sized(1.0) } else { f.sized(1.0) };
-            font.draw_clipped(cr, &label, ix + 14.0, ccy, rx + rw - rw2 - 20.0 - (ix + 14.0), if selected || open_here { p.text } else { p.subtext1 });
-            if open_here {
-                x::set(cr, p.accent);
-                x::rounded(cr, rx + 1.0, ccy - 7.0, 3.0, 14.0, 1.5);
-                let _ = cr.fill();
-            }
+            let ind = depth as f64 * 18.0;
+            k.i.draw_centered(cr, glyph, 28.0 + ind, cy, colour);
+            let rw = k.right(cr, &right, SIDE - 20.0, cy, k.quiet_on(st));
+            let tx = 44.0 + ind;
+            let f = if strong || lit || open_here { &k.b } else { &k.f };
+            f.draw_clipped(cr, &label, tx, cy, SIDE - 20.0 - rw - 10.0 - tx, if strong || lit || open_here { p.text } else { p.subtext1 });
             continue;
         }
-        let (icon, colour, title, line2, right): (&str, Rgb, String, String, String) = match row {
+        let (icon, colour, title, line2) = match row {
             Row::Folder(_) => unreachable!(),
             Row::Note(n) => {
                 let tags = n.tags.iter().take(3).map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ");
-                // under a folder (or in the Class tab) where it is goes without saying: the day
-                let edited = || chrono::DateTime::from_timestamp(n.modified, 0).map(|t| t.with_timezone(&chrono::Local).format("%a %-d %b %Y").to_string()).unwrap_or_default();
-                let at = if !app.listing() {
-                    n.place()
-                } else {
-                    n.day.map(|d| d.format("%a %-d %b %Y").to_string()).unwrap_or_else(edited)
-                };
+                let at = n.day.or_else(|| edited(n)).map(|d| d.format("%a %-d %b %Y").to_string()).unwrap_or_default();
                 let l2 = if tags.is_empty() { at } else { format!("{at} · {tags}") };
-                let (icon, colour) = if n.claude || n.path.file_name().is_some_and(|f| f == "Overview.md") { (I_CLAUDE, p.peach) } else { (I_NOTE, p.blue) };
-                (icon, colour, n.title.clone(), l2, String::new())
+                let (icon, colour) = if is_claude(n) { (I_CLAUDE, p.peach) } else { (I_NOTE, p.blue) };
+                (icon, colour, n.title.clone(), l2)
             }
-            Row::Tag(t, c) => (I_TAG, p.accent, format!("#{t}"), format!("{c} note{}", if *c == 1 { "" } else { "s" }), String::new()),
+            Row::Tag(t, c) => (I_TAG, p.accent, format!("#{t}"), format!("{c} note{}", if *c == 1 { "" } else { "s" })),
             Row::Date(d) => {
                 let place = app.all.iter().find(|n| n.path == d.note).map(|n| n.place()).unwrap_or_default();
                 let soon = (d.date - today).num_days() <= 7;
-                (I_DATE, if soon { p.peach } else { p.yellow }, d.text.clone(), format!("{} · {place}", notebook::until(d.date, today)), String::new())
+                (I_DATE, if soon { p.peach } else { p.yellow }, d.text.clone(), format!("{} · {place}", dusk_core::ui::capital(&notebook::until(d.date, today))))
             }
         };
-        let open_here = matches!(row, Row::Note(n) if Some(&n.path) == open_path.as_ref());
-        x::set(cr, colour.mix(p.mantle, if selected { 0.78 } else { 0.85 }));
-        cr.arc(rx + 22.0, ccy, 15.0, 0.0, std::f64::consts::TAU);
-        let _ = cr.fill();
-        f.sized(1.1).draw_centered(cr, icon, rx + 22.0, ccy, if selected { colour } else { colour.mix(p.overlay2, 0.35) });
-        let tx = rx + 46.0;
-        let mut tw = rw - 54.0;
-        if !right.is_empty() {
-            let rw2 = small.measure(cr, &right).0;
-            small.draw(cr, &right, rx + rw - rw2 - 10.0, ccy - 9.0, if matches!(row, Row::Date(d) if (d.date - today).num_days() <= 7) { p.peach } else { p.overlay1 });
-            tw -= rw2 + 10.0;
-        }
-        let tf = if selected || open_here { bold.sized(1.0) } else { f.sized(1.0) };
-        tf.draw_clipped(cr, &title, tx, ccy - 9.0, tw, if selected { p.text } else { p.subtext1 });
-        small.draw_clipped(cr, &line2, tx, ccy + 10.0, rw - 54.0, p.overlay1);
-        if open_here {
-            x::set(cr, p.accent);
-            x::rounded(cr, rx + 1.0, ccy - 9.0, 3.0, 18.0, 1.5);
-            let _ = cr.fill();
-        }
-
+        k.i.draw_centered(cr, icon, 28.0, cy, colour);
+        k.two(cr, 48.0, cy, SIDE - 68.0, &title, &line2, st);
     }
+    k.scroll(cr, SIDE, y, list_h, app.list_top, fits, rows_len);
     app.hits.extend(hits);
-    // scrollbar
-    if rows_len > fits {
-        let bh = (list_h * fits as f64 / rows_len as f64).max(24.0);
-        let by = y + (list_h - bh) * app.list_top as f64 / (rows_len - fits) as f64;
-        x::fill_rounded(cr, SIDE - 6.0, by, 3.0, bh, 1.5, p.surface2);
-    }
-
-    // footer: the keys for now
-    let (l1, l2) = if app.searching {
-        ("type to search", "⏎ done · Esc clear")
-    } else if !active {
-        ("Tab: the list", "")
-    } else {
-        match app.view {
-            View::Class => ("jk move · hl tabs · ⏎ open · n new · / find", if app.notes.claude { "R revise · x delete · c Claude · Tab writing" } else { "R revise · x delete · Tab writing" }),
-            View::Notes => ("jk move · hl tabs · ⏎ open / fold · / find", if app.notes.claude { "n new · R revise · x delete · c Claude" } else { "n new · R revise · x delete · Tab writing" }),
-            View::Tags => ("jk move · hl tabs · ⏎ notes with this tag", "Tab back to writing"),
-            View::Dates => ("jk move · hl tabs · ⏎ open where it's written", "Tab back to writing"),
-        }
-    };
-    // how many cards wait in what R would revise
-    let due = if active && app.listing() && !app.searching { app.due_count() } else { 0 };
-    let l2 = if due > 0 { l2.replacen("R revise", &format!("R revise ({due})"), 1) } else { l2.to_string() };
-    let l2 = l2.as_str();
-    x::set(cr, p.surface0);
-    cr.rectangle(0.0, h - foot, SIDE, 1.0);
-    let _ = cr.fill();
-    small.draw_clipped(cr, l1, 14.0, h - foot + 16.0, SIDE - 24.0, p.overlay0);
-    small.draw_clipped(cr, l2, 14.0, h - foot + 34.0, SIDE - 24.0, p.overlay0);
 }
 
 fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     let p = app.pal.clone();
-    let f = app.font.sized(1.0);
-    let small = f.sized(0.88);
-    let x0 = if app.shows_side() { SIDE + 1.0 } else { 0.0 };
+    let x0 = if app.shows_side() { SIDE } else { 0.0 };
     let ew = w - x0;
     if app.rev.is_some() {
         draw_rev(cr, app, x0, w, h);
         return;
     }
-    app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
+    let k = &app.k;
     let Some(path) = app.open.as_ref().map(|o| o.path.clone()) else {
-        let cx = x0 + ew / 2.0;
-        f.sized(2.4).draw_centered(cr, I_NOTES, cx, h / 2.0 - 50.0, p.surface2);
-        f.bold().draw_centered(cr, "Pick a note on the left, or press n to write one", cx, h / 2.0, p.subtext1);
-        if app.notes.claude {
-            small.draw_centered(cr, "c asks Claude to sum up the class it's from · O an overview of everything", cx, h / 2.0 + 24.0, p.overlay1);
+        // too narrow for it next to the list: the list has the keys
+        if ew >= 320.0 {
+            let cy = (h - STATUS) / 2.0 - 20.0;
+            let _ = cr.save();
+            cr.translate(x0, 0.0);
+            let hint = if app.notes.claude { "Or press c and Claude sums up a class" } else { "It's saved as you type" };
+            k.empty(cr, ew, cy, I_NOTES, "Pick a note, or write one", hint);
+            let (bx, by, bw, bh) = Kit::empty_btn(ew, cy);
+            let (mx, my) = (app.mouse.0 - x0, app.mouse.1);
+            k.btn(cr, (bx, by, bw, bh), "New note", BtnKind::Main, mx >= bx && mx < bx + bw && my >= by && my < by + bh, false);
+            let _ = cr.restore();
+            app.hits.push((x0 + bx, by, bw, bh, Hit::New));
         }
-        draw_status(cr, app, x0, w, h);
         return;
     };
 
-    // the title strip: where this note is
+    // the text: wide margins when there's room
+    let pad = if ew >= 560.0 { 64.0 } else { 28.0 };
+    let text_x = x0 + pad;
+    let tf = app.font.sized(1.111);
+    let em = tf.measure(cr, "mmmmmmmmmm").0 / 10.0;
+    let text_w = (ew - pad - 28.0).min(em * MEASURE + 2.0).max(100.0);
+
+    // the strip over it: where this note is, and whether it's saved
     let place = app.open_note().map(|n| n.place()).or_else(|| scope_of_path(&path).map(|s| s.label())).unwrap_or_else(|| short_path(path.parent().unwrap_or(&path)));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let is_claude = name == notebook::CLAUDE || name == "Overview.md";
-    let top_h = 40.0;
-    let mut tx = x0 + 24.0;
+    let top_h = 48.0;
+    let dirty = app.open.as_ref().is_some_and(|o| o.ed.text() != o.saved && !(o.saved.is_empty() && o.ed.text().trim().is_empty()));
+    let sw = k.right(cr, if dirty { "not saved yet" } else { "saved" }, w - 24.0, 30.0, if dirty { p.peach } else { k.quiet });
+    let mut tx = text_x;
     if is_claude {
-        f.sized(1.1).draw_centered(cr, I_CLAUDE, tx + 6.0, top_h / 2.0, p.peach);
-        tx += 20.0;
+        k.i.draw_centered(cr, I_CLAUDE, tx + 7.0, 30.0, p.peach);
+        tx += 22.0;
     }
-    tx += small.bold().draw(cr, &name, tx, top_h / 2.0, p.subtext0);
-    small.draw_clipped(cr, &format!("  ·  {place}"), tx, top_h / 2.0, w - tx - 20.0, p.overlay1);
-    x::set(cr, p.surface0);
-    cr.rectangle(x0, top_h, ew, 1.0);
-    let _ = cr.fill();
+    k.s.draw_clipped(cr, &format!("{place} › {name}"), tx, 30.0, w - 24.0 - sw - 16.0 - tx, k.quiet);
+    app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
 
-    // the text
-    let pad = 28.0;
-    let text_x = x0 + pad;
-    let text_w = (ew - pad * 2.0).max(100.0);
-    let body_y = top_h + 12.0;
+    let body_y = top_h + 8.0;
     let body_h = h - STATUS - body_y - 6.0;
     let focused = app.focus == Focus::Editor;
 
@@ -1824,7 +1783,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
             Some((s, e))
         });
         let (l, kind) = line_layout(cr, app, &lines[r], fences[r], text_w, sel_r);
-        let mut hh = l.pixel_size().1 as f64 + if matches!(kind, md::Kind::Heading(_)) { 8.0 } else { 3.0 };
+        let mut hh = l.pixel_size().1 as f64 + if matches!(kind, md::Kind::Heading(_)) { 14.0 } else { 10.0 };
         let img = md::image(&lines[r]).and_then(|t| {
             let p = expand(t, Some(&note_dir.join("x")));
             app.images.entry((p.clone(), img_w)).or_insert_with(|| load_image(&p, img_w, 360)).clone()
@@ -1853,7 +1812,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     }
 
     cr.save().ok();
-    cr.rectangle(x0, top_h + 1.0, ew, h - STATUS - top_h - 1.0);
+    cr.rectangle(x0, top_h, ew, h - STATUS - top_h);
     cr.clip();
     let mut y = body_y;
     let mut r = top;
@@ -1863,14 +1822,12 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let (kind, _) = md::line(&lines[r], fences[r]);
         // code blocks get a sunken band; a rule a line
         if kind == md::Kind::Code {
-            x::set(cr, p.mantle);
-            cr.rectangle(text_x - 10.0, y - 1.5, text_w + 20.0, hh);
+            x::set(cr, p.crust);
+            cr.rectangle(text_x - 12.0, y - 5.0, text_w + 24.0, hh + 0.5);
             let _ = cr.fill();
         }
         if kind == md::Kind::Quote {
-            x::set(cr, p.accent.mix(p.base, 0.5));
-            cr.rectangle(text_x - 12.0, y, 3.0, l.pixel_size().1 as f64);
-            let _ = cr.fill();
+            x::fill_rounded(cr, text_x - 14.0, y - 4.0, 3.0, l.pixel_size().1 as f64 + 8.0, 1.5, p.accent);
         }
         if kind == md::Kind::Rule {
             x::set(cr, p.surface1);
@@ -1883,7 +1840,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
             let pos = l.index_to_pos(b as i32);
             let s = pango::SCALE as f64;
             let (cx, cy, ch) = (text_x + pos.x() as f64 / s, y + pos.y() as f64 / s, (pos.height() as f64 / s).max(14.0));
-            let cw = if pos.width() > 0 { pos.width() as f64 / s } else { f.measure(cr, "m").0 };
+            let cw = if pos.width() > 0 { pos.width() as f64 / s } else { em };
             match mode {
                 Mode::Insert => {
                     x::set(cr, p.accent);
@@ -1915,7 +1872,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
             let _ = cr.paint();
             cr.restore().ok();
         } else if md::image(&lines[r]).is_some() {
-            small.draw(cr, "picture not found", text_x, y + lh + 6.0, p.overlay0);
+            app.k.s.draw(cr, "This picture isn't there any more", text_x, y + lh + 4.0, p.overlay2);
         }
         y += hh;
         r += 1;
@@ -1925,97 +1882,66 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     if let Some(o) = &mut app.open {
         o.ed.page = shown.max(4);
     }
-    // scrollbar
-    if top > 0 || r < lines.len() {
-        let n = lines.len() as f64;
-        let bh = (body_h * shown as f64 / n).max(24.0);
-        let by = body_y + (body_h - bh) * top as f64 / (n - shown as f64).max(1.0);
-        x::fill_rounded(cr, w - 10.0, by, 3.0, bh, 1.5, p.surface2);
-    }
-    draw_status(cr, app, x0, w, h);
+    app.k.scroll(cr, w, body_y, body_h, top, shown, lines.len());
 }
 
 /// While Claude works: a card above the status line with what it has done and what it's on.
 fn draw_job(cr: &Context, app: &App, w: f64, h: f64) {
     let Some(j) = app.job.as_ref().map(|j| &j.prog).or(app.outside.as_ref().filter(|o| o.working())) else { return };
-    let p = &app.pal;
-    let f = &app.font;
-    let small = f.sized(0.9);
-    let shown = 6;
+    let (k, p) = (&app.k, &app.pal);
     let n = j.steps.len();
-    let first = n.saturating_sub(shown);
-    let rows = n - first;
-    let cw = 400.0;
-    let ch = 62.0 + rows as f64 * 22.0 + 34.0;
-    let (cx, cy) = (w - cw - 16.0, h - STATUS - ch - 14.0);
-    // a soft shadow, then the card
-    x::fill_rounded(cr, cx - 1.0, cy + 2.0, cw + 2.0, ch + 2.0, 13.0, p.crust);
-    x::fill_rounded(cr, cx, cy, cw, ch, 12.0, p.mantle);
-    x::set(cr, p.peach.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, cx + 0.75, cy + 0.75, cw - 1.5, ch - 1.5, 11.25);
-    let _ = cr.stroke();
-    // header: icon, what, the clock
-    x::set(cr, p.peach.mix(p.mantle, 0.8));
-    cr.arc(cx + 30.0, cy + 30.0, 16.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
-    f.sized(1.15).draw_centered(cr, I_CLAUDE, cx + 30.0, cy + 30.0, p.peach);
+    let first = n.saturating_sub(6);
+    let cw = 400.0f64.min(w - 32.0);
+    let ch = 76.0 + (n - first) as f64 * 24.0 + 12.0 + STATUS;
+    let _ = cr.save();
+    cr.translate(w - cw - 16.0, h - STATUS - ch - 16.0);
+    // (the frame paints all it can reach)
+    x::rounded(cr, 0.0, 0.0, cw, ch, 12.0);
+    cr.clip();
+    k.frame_in(cr, cw, ch, p.peach.mix(p.base, 0.35));
     let what = if j.ask.is_empty() { format!("Notes on {}", j.label) } else { format!("Answering “{}”", j.ask) };
-    f.bold().draw_clipped(cr, &what, cx + 56.0, cy + 22.0, cw - 130.0, p.text);
-    let reads = j.files;
-    let sub = format!("{reads} file{} read so far", if reads == 1 { "" } else { "s" });
-    small.draw(cr, &sub, cx + 56.0, cy + 40.0, p.overlay1);
-    let s = j.seconds();
-    let clock = j.clock();
-    let tw = small.measure(cr, &clock).0;
-    small.bold().draw(cr, &clock, cx + cw - tw - 16.0, cy + 22.0, p.peach);
+    k.head(cr, cw, I_CLAUDE, p.peach, &what, &format!("{} file{} read so far", j.files, if j.files == 1 { "" } else { "s" }), &j.clock());
     // the steps: done ones ticked, the last one going
-    let mut y = cy + 62.0;
     for (i, text) in j.steps.iter().enumerate().skip(first) {
         let now = i + 1 == n;
-        let ry = y + 11.0;
+        let cy = 88.0 + (i - first) as f64 * 24.0;
         if now {
             // a dot that breathes with the seconds
-            let r = if s % 2 == 0 { 4.0 } else { 3.0 };
             x::set(cr, p.peach);
-            cr.arc(cx + 30.0, ry, r, 0.0, std::f64::consts::TAU);
+            cr.new_path();
+            cr.arc(30.0, cy, if j.seconds() % 2 == 0 { 4.0 } else { 3.0 }, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
         } else {
-            small.draw_centered(cr, "\u{f012c}", cx + 30.0, ry, p.green.mix(p.mantle, 0.3));
+            k.f.draw_centered(cr, G_CHECK, 30.0, cy, p.green);
         }
-        let font = if now { small.bold() } else { small.sized(1.0) };
-        font.draw_clipped(cr, text, cx + 44.0, ry, cw - 60.0, if now { p.text } else { p.overlay1 });
-        y += 22.0;
+        (if now { &k.b } else { &k.f }).draw_clipped(cr, text, 48.0, cy, cw - 68.0, if now { p.text } else { k.quiet });
     }
-    let foot = if app.job.is_some() { ":stop stops it · you can keep writing" } else { "started from the session menu · you can keep writing" };
-    small.draw(cr, foot, cx + 18.0, cy + ch - 18.0, p.overlay0);
+    let keys: &[(&str, &str)] = if app.job.is_some() { &[(":stop", "stop it")] } else { &[] };
+    k.foot_bar(cr, 0.0, cw, ch);
+    k.foot_row(cr, 20.0, cw, ch, "You can keep writing", p.subtext0, keys);
+    // (its keys aren't at their own place in the window: the key line's are drawn last)
+    let _ = cr.restore();
 }
 
 /// Revising: a card in the middle, the question, then (Space) the answer, and h / l.
 fn draw_rev(cr: &Context, app: &mut App, x0: f64, w: f64, h: f64) {
     let p = app.pal.clone();
-    let f = app.font.sized(1.0);
-    let small = f.sized(0.88);
-    let bold = f.bold();
+    let k = &app.k;
     let Some(r) = &app.rev else { return };
     let ew = w - x0;
     let cx = x0 + ew / 2.0;
     let mut hits = vec![];
     // header: what's revised, how far
-    let done_n = r.knew + r.again.min(r.total.saturating_sub(r.knew));
     let left = r.queue.len();
-    bold.draw(cr, &format!("{I_CARDS}  Revise · {}", r.title), x0 + 24.0, 22.0, p.text);
-    let count = if left == 0 { "done".to_string() } else { format!("{left} to go") };
-    let tw = small.measure(cr, &count).0;
-    small.draw(cr, &count, w - tw - 24.0, 22.0, p.overlay1);
-    // progress
-    let (px, pw) = (x0 + 24.0, ew - 48.0);
-    x::fill_rounded(cr, px, 42.0, pw, 4.0, 2.0, p.surface0);
     let frac = if r.total == 0 { 1.0 } else { (r.total - left.min(r.total)) as f64 / r.total as f64 };
-    let _ = done_n;
-    x::fill_rounded(cr, px, 42.0, (pw * frac).max(4.0), 4.0, 2.0, p.accent);
+    let _ = cr.save();
+    cr.translate(x0, 0.0);
+    let sub = if left == 0 { "All done".to_string() } else { format!("{left} card{} to go", if left == 1 { "" } else { "s" }) };
+    k.head(cr, ew, I_CARDS, p.peach, &format!("Revise {}", r.title), &sub, "");
+    k.level(cr, 20.0, 78.0, ew - 40.0, frac, p.accent, false);
+    let _ = cr.restore();
 
-    let cw = (ew - 80.0).min(680.0);
+    let cw = (ew - 80.0).min(680.0).max(200.0);
     let body_h = h - STATUS;
     let measure = |font: &Font, text: &str, mw: f64| -> f64 {
         let s = ImageSurface::create(Format::ARgb32, 1, 1).ok();
@@ -2024,39 +1950,29 @@ fn draw_rev(cr: &Context, app: &mut App, x0: f64, w: f64, h: f64) {
     let Some(card) = r.queue.front() else {
         // the end of the round
         let cy = body_h / 2.0;
-        x::set(cr, p.green.mix(p.base, 0.8));
-        cr.arc(cx, cy - 70.0, 32.0, 0.0, std::f64::consts::TAU);
-        let _ = cr.fill();
-        f.sized(1.8).draw_centered(cr, "\u{f012c}", cx, cy - 70.0, p.green);
-        f.sized(1.3).bold().draw_centered(cr, "Done for now", cx, cy - 16.0, p.text);
-        let sum = format!("{} knew · {} again", r.knew, r.again);
-        f.draw_centered(cr, &sum, cx, cy + 14.0, p.subtext1);
-        let today = chrono::Local::now().date_naive();
-        let next = app.deck.next_due(&r.all, today);
-        let comes = next.map(|d| {
-            let n = r.all.iter().filter(|c| app.deck.seen.get(&c.id()).is_some_and(|s| s.due == d)).count();
-            format!("Next: {} card{} {}", n, if n == 1 { "" } else { "s" }, notebook::until(d, today))
-        });
-        if let Some(t) = comes {
-            small.draw_centered(cr, &t, cx, cy + 40.0, p.overlay1);
+        k.circle(cr, (cx, cy - 60.0, 28.0), G_CHECK, p.green, p.green.mix(p.base, 0.8));
+        k.centred(cr, &k.t, "Done for now", cx, cy - 10.0, p.text);
+        let mut sum = format!("You knew {}, and {} come{} again", r.knew, r.again, if r.again == 1 { "s" } else { "" });
+        if r.again == 0 {
+            sum = format!("You knew {}", if r.knew == 1 { "it".into() } else { format!("all {}", r.knew) });
         }
-        small.draw_centered(cr, "Enter or Esc: back to your notes", cx, cy + 74.0, p.overlay0);
-        draw_status(cr, app, x0, w, h);
+        k.centred(cr, &k.f, &sum, cx, cy + 14.0, p.subtext1);
+        let today = chrono::Local::now().date_naive();
+        if let Some(d) = app.deck.next_due(&r.all, today) {
+            let n = r.all.iter().filter(|c| app.deck.seen.get(&c.id()).is_some_and(|s| s.due == d)).count();
+            k.centred(cr, &k.s, &format!("Next: {} card{} {}", n, if n == 1 { "" } else { "s" }, notebook::until(d, today)), cx, cy + 36.0, k.quiet);
+        }
         return;
     };
     // the card
-    let inner = cw - 64.0;
-    let qf = f.sized(1.25).bold();
+    let inner = cw - 48.0;
+    let qf = k.f.sized(1.333).bold();
+    let af = k.f.sized(1.111);
     let qh = measure(&qf, &card.question, inner);
-    let ah = if r.shown { measure(&f.sized(1.05), &card.answer, inner) + 44.0 } else { 0.0 };
-    let ch = (96.0 + qh + ah).max(200.0);
-    let (cx0, cy0) = (cx - cw / 2.0, ((body_h - ch) / 2.0 - 30.0).max(64.0));
-    x::fill_rounded(cr, cx0 - 1.0, cy0 + 3.0, cw + 2.0, ch, 18.0, p.crust);
-    x::fill_rounded(cr, cx0, cy0, cw, ch, 16.0, p.mantle);
-    x::set(cr, if r.shown { p.green.mix(p.mantle, 0.55) } else { p.surface1 });
-    cr.set_line_width(1.5);
-    x::rounded(cr, cx0 + 0.75, cy0 + 0.75, cw - 1.5, ch - 1.5, 15.25);
-    let _ = cr.stroke();
+    let ah = if r.shown { measure(&af, &card.answer, inner) + 44.0 } else { 0.0 };
+    let ch = (84.0 + qh + ah).max(180.0);
+    let (cx0, cy0) = (cx - cw / 2.0, ((body_h - ch) / 2.0 - 10.0).max(100.0));
+    x::fill_rounded(cr, cx0, cy0, cw, ch, 12.0, k.card);
     // where it's from (click: open it)
     let from = app
         .all
@@ -2064,79 +1980,88 @@ fn draw_rev(cr: &Context, app: &mut App, x0: f64, w: f64, h: f64) {
         .find(|n| n.path == card.note)
         .map(|n| match (n.context.is_empty(), n.claude) {
             (true, _) => n.title.clone(),
-            (false, true) => format!("{} · Claude's notes", n.place()),
-            (false, false) => format!("{} · {}", n.place(), n.title),
+            (false, true) => format!("{}, by Claude", n.place()),
+            (false, false) => format!("{} › {}", n.place(), n.title),
         })
         .unwrap_or_default();
     let new = app.deck.is_new(card);
     let lab = if new { "New card" } else { "Question" };
-    small.bold().draw(cr, lab, cx0 + 32.0, cy0 + 30.0, if new { p.peach } else { p.accent });
-    let lw = small.bold().measure(cr, lab).0;
-    small.draw_clipped(cr, &format!("·  {from}"), cx0 + 40.0 + lw, cy0 + 30.0, inner - lw - 10.0, p.overlay1);
-    hits.push((cx0 + 32.0, cy0 + 18.0, inner, 24.0, Hit::RevNote));
-    qf.draw_wrapped(cr, &card.question, (cx0 + 32.0, cy0 + 56.0), (inner, qh + 4.0), p.text);
+    let lw = k.sb.draw(cr, lab, cx0 + 24.0, cy0 + 26.0, if new { p.peach } else { p.accent });
+    k.s.draw_clipped(cr, &from, cx0 + 24.0 + lw + 12.0, cy0 + 26.0, inner - lw - 12.0, k.quiet);
+    qf.draw_wrapped(cr, &card.question, (cx0 + 24.0, cy0 + 48.0), (inner, qh + 4.0), p.text);
     if r.shown {
-        let ly = cy0 + 56.0 + qh + 18.0;
-        x::set(cr, p.surface0);
-        cr.rectangle(cx0 + 32.0, ly, inner, 1.0);
-        let _ = cr.fill();
-        f.sized(1.05).draw_wrapped(cr, &card.answer, (cx0 + 32.0, ly + 18.0), (inner, ah), p.subtext1);
+        let ly = cy0 + 48.0 + qh + 18.0;
+        k.line(cr, cx0 + 24.0, ly, inner);
+        af.draw_wrapped(cr, &card.answer, (cx0 + 24.0, ly + 18.0), (inner, ah), p.subtext1);
     } else {
         hits.push((cx0, cy0, cw, ch, Hit::RevShow));
     }
+    hits.push((cx0 + 24.0, cy0 + 14.0, inner, 24.0, Hit::RevNote));
     // under the card: turn it over, or how it went
-    let by = cy0 + ch + 34.0;
+    let by = cy0 + ch + 20.0;
+    let over = |x: f64, w: f64| app.mouse.0 >= x && app.mouse.0 < x + w && app.mouse.1 >= by && app.mouse.1 < by + BTN;
     if !r.shown {
-        let t = "Space shows the answer";
-        let bw = small.measure(cr, t).0 + 36.0;
-        x::fill_rounded(cr, cx - bw / 2.0, by - 17.0, bw, 34.0, 17.0, p.surface0);
-        small.bold().draw_centered(cr, t, cx, by, p.text);
-        hits.push((cx - bw / 2.0, by - 17.0, bw, 34.0, Hit::RevShow));
+        let (bx, bw) = (cx - 80.0, 160.0);
+        k.btn(cr, (bx, by, bw, BTN), "Show the answer", BtnKind::Main, over(bx, bw), false);
+        hits.push((bx, by, bw, BTN, Hit::RevShow));
     } else {
-        let bw = 170.0;
-        for (i, (text, key, c, hit)) in [("Again", "h", p.red, Hit::RevAgain), ("Knew it", "l", p.green, Hit::RevKnew)].into_iter().enumerate() {
-            let bx = if i == 0 { cx - bw - 8.0 } else { cx + 8.0 };
-            let hover = app.mouse.0 >= bx && app.mouse.0 < bx + bw && app.mouse.1 >= by - 20.0 && app.mouse.1 < by + 20.0;
-            x::fill_rounded(cr, bx, by - 20.0, bw, 40.0, 20.0, c.mix(p.base, if hover { 0.6 } else { 0.78 }));
-            let label = format!("{key}   {text}");
-            small.bold().draw_centered(cr, &label, bx + bw / 2.0, by, c);
-            hits.push((bx, by - 20.0, bw, 40.0, hit));
+        for (bx, label, kind, hit) in [(cx - 164.0, "Again", BtnKind::Plain, Hit::RevAgain), (cx + 4.0, "Knew it", BtnKind::Main, Hit::RevKnew)] {
+            k.btn(cr, (bx, by, 160.0, BTN), label, kind, over(bx, 160.0), false);
+            hits.push((bx, by, 160.0, BTN, hit));
         }
-        let when = if new { "Knew it: tomorrow · Again: once more now, and tomorrow" } else { "Knew it: later than last time · Again: once more now, and tomorrow" };
-        small.draw_centered(cr, when, cx, by + 40.0, p.overlay0);
+        let when = if new { "Knew it: back tomorrow. Again: once more now, and tomorrow" } else { "Knew it: back later than last time. Again: once more now, and tomorrow" };
+        k.centred(cr, &k.s, when, cx, by + BTN + 20.0, k.quiet);
     }
     app.hits.extend(hits);
-    draw_status(cr, app, x0, w, h);
 }
 
-fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
-    let p = &app.pal;
-    let f = &app.font;
-    let small = f.sized(0.9);
+/// The key line, along the whole window: the mode, what's going on, the keys for now.
+fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
+    let (k, p) = (&app.k, &app.pal);
     let y = h - STATUS;
-    fill_bg(cr, p.mantle, app.alpha, x0, y, w - x0, STATUS);
     let cy = y + STATUS / 2.0;
-    let mut x = x0 + 12.0;
-    if app.rev.is_some() {
-        let bf = small.bold();
-        let (lw, _) = bf.measure(cr, "REVISE");
-        x::fill_rounded(cr, x, cy - 11.0, lw + 16.0, 22.0, 11.0, p.peach);
-        bf.draw(cr, "REVISE", x + 8.0, cy, p.crust);
-        small.draw(cr, "Space answer · l knew it · h again · e open the note · Esc stop", x + lw + 28.0, cy, p.overlay0);
+    // Claude's card is over the note: only this line's keys can be clicked
+    k.no_keys();
+    fill_bg(cr, k.card, app.alpha, 0.0, y, w, STATUS);
+    let x0 = if app.shows_side() && w - SIDE >= 420.0 { SIDE } else { 0.0 };
+    let x = x0 + 12.0;
+    // Claude at work, or a message, before anything else
+    let busy = app.job.as_ref().map(|j| &j.prog).or(app.outside.as_ref().filter(|o| o.working())).map(|j| (format!("Claude: {}, {}", j.now(), j.clock()), p.peach));
+    let news = app.note.as_ref().map(|(m, bad)| (m.clone(), if *bad { p.red } else { p.green })).or(busy);
+    let line = |x: f64, left: String, keys: &[(&str, &str)]| {
+        let (left, c) = news.clone().unwrap_or((left, p.subtext0));
+        if c == p.red {
+            k.f.draw_centered(cr, G_ALERT, x + 6.0, cy, c);
+        }
+        k.foot_row(cr, if c == p.red { x + 20.0 } else { x }, w, h, &left, c, keys);
+    };
+    if let Some(r) = &app.rev {
+        let x = x + k.badge(cr, x, cy, "REVISE", p.peach) + 14.0;
+        let left = format!("{} knew, {} again", r.knew, r.again);
+        match (r.queue.is_empty(), r.shown) {
+            (true, _) => line(x, left, &[("⏎", "back to your notes")]),
+            (_, false) => line(x, left, &[("Space", "answer"), ("e", "its note"), ("Esc", "stop")]),
+            (_, true) => line(x, left, &[("l", "knew it"), ("h", "again"), ("e", "its note"), ("Esc", "stop")]),
+        }
         return;
     }
-    if let Some(o) = &app.open {
+    if app.focus == Focus::Editor || app.searching {
+        if app.searching {
+            let n = app.shown_notes().len();
+            let left = if app.query.is_empty() { String::new() } else { format!("{n} found") };
+            line(x + 8.0, left, &[("⏎", "done"), ("Esc", "clear")]);
+            return;
+        }
+    }
+    if let Some(o) = app.open.as_ref().filter(|_| app.focus == Focus::Editor) {
         // : and / typing take the whole line
         if matches!(o.ed.mode, Mode::Command | Mode::Search) {
             let lead = if o.ed.mode == Mode::Command { ":" } else { "/" };
-            let t = format!("{lead}{}", o.ed.cmdline);
-            let tw = f.draw(cr, &t, x, cy, p.text);
-            x::set(cr, p.accent);
-            cr.rectangle(x + tw + 1.0, cy - 7.0, 2.0, 14.0);
-            let _ = cr.fill();
+            let tw = k.b.draw(cr, &format!("{lead}{}", o.ed.cmdline), x + 8.0, cy, p.text);
+            k.caret(cr, x + 9.0 + tw, cy);
             if o.ed.mode == Mode::Command && o.ed.cmdline.is_empty() {
-                let cmds = if app.notes.claude { "   sum · course · overview · ask <question> · shots · delete · stop · w · q" } else { "   shots · new · folder · delete · w · q" };
-                small.draw(cr, cmds, x + tw + 8.0, cy, p.overlay0);
+                let cmds = if app.notes.claude { "sum   course   ask …   shots   delete   w   q   help" } else { "shots   new   folder   delete   w   q   help" };
+                k.s.draw_clipped(cr, cmds, x + 28.0 + tw, cy, w - x - tw - 48.0, k.quiet);
             }
             return;
         }
@@ -2146,39 +2071,38 @@ fn draw_status(cr: &Context, app: &App, x0: f64, w: f64, h: f64) {
             Mode::VisualLine => ("V-LINE", p.mauve),
             _ => ("NORMAL", p.accent),
         };
-        let bf = small.bold();
-        let (lw, _) = bf.measure(cr, label);
-        let active = app.focus == Focus::Editor;
-        x::fill_rounded(cr, x, cy - 10.0, lw + 16.0, 20.0, 10.0, if active { colour } else { p.surface1 });
-        bf.draw(cr, label, x + 8.0, cy, if active { p.crust } else { p.overlay1 });
-        x += lw + 28.0;
-        let dirty = o.ed.text() != o.saved && !(o.saved.is_empty() && o.ed.text().trim().is_empty());
-        let (st, sc) = if dirty { ("● not saved yet", p.peach) } else { ("saved", p.overlay0) };
-        x += small.draw(cr, st, x, cy, sc) + 14.0;
+        let x = x + k.badge(cr, x, cy, label, colour) + 14.0;
         let pend = o.ed.pending();
-        if !pend.is_empty() {
-            x += small.draw(cr, &pend, x, cy, p.yellow) + 14.0;
+        let left = if pend.is_empty() { format!("line {}", o.ed.row + 1) } else { format!("line {}   {pend}", o.ed.row + 1) };
+        let sum = (":sum", "ask Claude");
+        match (o.ed.mode, app.notes.claude) {
+            (Mode::Insert, _) => line(x, left, &[("Ctrl+V", "picture"), ("Esc", "back to moving")]),
+            (_, true) => line(x, left, &[("Tab", "list"), sum, ("gx", "open link"), (":help", "all keys")]),
+            (_, false) => line(x, left, &[("Tab", "list"), ("gx", "open link"), (":help", "all keys")]),
         }
-        let pos = format!("{}:{}", o.ed.row + 1, o.ed.col + 1);
-        let pw = small.measure(cr, &pos).0;
-        small.draw(cr, &pos, w - pw - 14.0, cy, p.overlay1);
+        return;
     }
-    // Claude at work, or a message
-    let right_end = w - 80.0;
-    if let Some(j) = app.job.as_ref().map(|j| &j.prog).or(app.outside.as_ref().filter(|o| o.working())) {
-        let t = format!("{I_CLAUDE}  {}… · {}", j.now(), j.clock());
-        small.draw_clipped(cr, &t, x, cy, right_end - x, p.peach);
-    } else if let Some((m, bad)) = &app.note {
-        small.draw_clipped(cr, m, x, cy, right_end - x, if *bad { p.red } else { p.green });
-    } else if app.open.is_some() && app.focus == Focus::Editor {
-        let hint = match (app.notes.claude, app.shows_side()) {
-            (true, true) => "Tab list · :sum Claude · :ask … · Ctrl+V picture · gx link",
-            (true, false) => "Tab shows the list · :sum Claude · :ask … · Ctrl+V picture · gx link",
-            (false, true) => "Tab list · Ctrl+V picture · :shots · gx link",
-            (false, false) => "Tab shows the list · Ctrl+V picture · :shots · gx link",
-        };
-        small.draw_clipped(cr, hint, x, cy, right_end - x, p.overlay0);
+    // the list: what Enter does there
+    let rows = app.rows();
+    let (left, act) = match rows.get(app.sel) {
+        Some(Row::Note(n)) => (format!("Opens {}", n.title), "open"),
+        Some(Row::Folder(f)) => (format!("{} {}", if f.open { "Closes" } else { "Opens" }, f.label), if f.open { "close" } else { "open" }),
+        Some(Row::Tag(t, _)) => (format!("Every note with #{t}"), "show"),
+        Some(Row::Date(_)) => ("Opens the line it's written on".into(), "open"),
+        None => (String::new(), ""),
+    };
+    let due = if app.listing() { app.due_count() } else { 0 };
+    let cards = format!("revise {due}");
+    let mut keys: Vec<(&str, &str)> = vec![];
+    if !act.is_empty() {
+        keys.push(("⏎", act));
     }
+    keys.push(("n", "new"));
+    if due > 0 {
+        keys.push(("R", &cards));
+    }
+    keys.extend([("/", "find"), ("?", "all keys")]);
+    line(x + 8.0, left, &keys);
 }
 
 // ------------------------------------------------------------------ the window
@@ -2438,7 +2362,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
         }
     }
 
-    let mut app = App::new(pal, Font::new(&cfg.font), cfg.notes.clone());
+    let mut app = App::new(pal, &cfg.font, cfg.notes.clone());
     let see_through = |o: f64| if argb.is_some() && xc.compositor_running() { o.clamp(0.5, 1.0) } else { 1.0 };
     app.alpha = see_through(cfg.notes.opacity);
     app.side = load_side(&cfg.notes.place);
@@ -2512,6 +2436,14 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
             batch.push(m);
         }
         for msg in batch {
+            // "all keys" first, while it's open; and a click on a key of the key line presses it
+            let msg = match msg {
+                Msg::X(e) => match app.k.event(&xc, &keymap, e) {
+                    Some(e) => Msg::X(e),
+                    None => continue,
+                },
+                m => m,
+            };
             match msg {
                 Msg::X(Event::Expose(e)) => redraw |= e.count == 0,
                 Msg::X(Event::ConfigureNotify(e)) => {
@@ -2558,6 +2490,9 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                     let (key, ctrl) = keymap.lookup(e.detail, e.state);
                     if key != Key::Other {
                         app.key(key, ctrl, &tx);
+                        if std::mem::take(&mut app.want_help) {
+                            app.k.open_help(&xc, win, "Notes", if app.notes.claude { KEYS_CLAUDE } else { KEYS })?;
+                        }
                         redraw = true;
                     }
                 }
@@ -2631,7 +2566,7 @@ mod tests {
         std::fs::write(home.join("Context/Notes/Ideas.md"), "# Things to try\n#ideas\n- a reading list for January\n").unwrap();
 
         let pal = Config::default().palette();
-        let mut app = App::new(pal, Font::new("JetBrainsMono Nerd Font 10"), Default::default());
+        let mut app = App::new(pal, "JetBrainsMono Nerd Font 9", Default::default());
         app.reload();
         let shot = |app: &mut App, name: &str| {
             let surf = x::new_surface(1180, 760);
@@ -2644,6 +2579,18 @@ mod tests {
         };
         let (tx, _rx) = channel::<Msg>();
         shot(&mut app, "1-list");
+        // x moves a note to the bin at once, u brings it back
+        std::env::set_var("XDG_DATA_HOME", home.join("share"));
+        let before = app.all.len();
+        app.sel = app.rows().iter().position(|r| matches!(r, Row::Note(_))).unwrap();
+        app.key(Key::Char('x'), false, &tx);
+        assert_eq!(app.all.len(), before - 1);
+        shot(&mut app, "1a-binned");
+        app.key(Key::Char('u'), false, &tx);
+        assert_eq!(app.all.len(), before);
+        assert!(app.binned.is_none() && std::fs::read_dir(home.join("share/Trash/info")).unwrap().next().is_none());
+        app.note = None;
+        app.sel = 0;
         // today's note not written yet: it's listed first and lit, not Claude's
         let today = home.join("Context/College/Physics/08_Dec_2026/Notes2.md");
         app.open_path(&day.join("Claude.md"), None);

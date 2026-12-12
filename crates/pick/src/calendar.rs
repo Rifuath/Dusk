@@ -6,15 +6,21 @@ use crate::{place, Args};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, Kit, EDGE, FOOT, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::Config;
 
-const PAD: f64 = 10.0;
-const HEAD: f64 = 26.0;
-const DOW: f64 = 20.0;
-const CW: f64 = 32.0;
-const CH: f64 = 26.0;
-const FOOT: f64 = 24.0;
+const PAD: f64 = EDGE;
+const DOW: f64 = 24.0;
+const CW: f64 = 40.0;
+const CH: f64 = 34.0;
+const GRID_Y: f64 = TOP - 8.0 + DOW;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/l", "a day back, on"), ("j/k", "a week on, back"), ("H/L", "a month back, on"), ("t", "today")]),
+    ("Calendar", &[("⏎", "copy the date")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 pub(crate) fn add_months(d: NaiveDate, m: i32) -> NaiveDate {
     let total = d.year() * 12 + d.month0() as i32 + m;
@@ -34,12 +40,10 @@ pub(crate) fn grid_start(d: NaiveDate) -> NaiveDate {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.85);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let w = (PAD * 2.0 + CW * 7.0) as u16;
-    let h = (PAD * 2.0 + HEAD + DOW + CH * 6.0 + FOOT) as u16;
+    let h = (GRID_Y + CH * 6.0 + 12.0 + FOOT) as u16;
     let rect = place(&xc, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk calendar")?;
     let keymap = Keymap::load(&xc)?;
@@ -52,53 +56,53 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         {
             let cr = cairo::Context::new(&surf)?;
             let (fw, fh) = (w as f64, h as f64);
-            x::panel_bg(&cr, fw, fh, p.base, p.surface1);
-
-            let hy = PAD + HEAD / 2.0;
-            let title = sel.format("%B %Y").to_string();
-            let (tw, _) = bold.measure(&cr, &title);
-            bold.draw(&cr, &title, (fw - tw) / 2.0, hy, p.text);
-            font.draw(&cr, "\u{f0141}", PAD + 4.0, hy, p.accent);
-            let (aw, _) = font.measure(&cr, "\u{f0142}");
-            font.draw(&cr, "\u{f0142}", fw - PAD - 4.0 - aw, hy, p.accent);
-
-            let dy = PAD + HEAD + DOW / 2.0;
+            k.frame(&cr, fw, fh);
+            k.t.draw(&cr, &sel.format("%B %Y").to_string(), PAD, 29.0, p.text);
+            let away = (sel - today).num_days();
+            let when = match away {
+                0 => "Today".to_string(),
+                1 => "Tomorrow".to_string(),
+                -1 => "Yesterday".to_string(),
+                n if n > 0 => format!("In {n} days"),
+                n => format!("{} days ago", -n),
+            };
+            k.s.draw(&cr, &format!("{when} · week {}", sel.iso_week().week()), PAD, 49.0, k.quiet);
+            for (x, g) in [(fw - PAD - 44.0, "\u{f0141}"), (fw - PAD - 8.0, ui::G_MORE)] {
+                fill_rounded(&cr, x - 14.0, 24.0, 28.0, 28.0, 8.0, k.card);
+                k.i.draw_centered(&cr, g, x, 38.0, p.subtext1);
+            }
             for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-                let (dw, _) = small.measure(&cr, d);
-                let c = if i >= 5 { p.overlay2 } else { p.overlay1 };
-                small.draw(&cr, d, PAD + CW * i as f64 + (CW - dw) / 2.0, dy, c);
+                k.centred(&cr, &k.sb, d, PAD + CW * (i as f64 + 0.5), GRID_Y - DOW / 2.0, k.quiet);
             }
 
             let start = grid_start(sel);
-            let gy = PAD + HEAD + DOW;
+            let gy = GRID_Y;
             for r in 0..6 {
                 for c in 0..7 {
                     let d = start + Duration::days(r * 7 + c);
                     let (cx, cy) = (PAD + CW * c as f64, gy + CH * r as f64);
                     let label = d.day().to_string();
                     let in_month = d.month() == sel.month();
-                    let mut fg = if in_month { if c >= 5 { p.subtext0 } else { p.text } } else { p.surface2 };
+                    let mut fg = if in_month { p.text } else { p.overlay0 };
+                    let b = (cx + (CW - 32.0) / 2.0, cy + 1.0, 32.0, CH - 2.0);
                     if d == today {
-                        fill_rounded(&cr, cx + 3.0, cy + 2.0, CW - 6.0, CH - 4.0, 6.0, p.accent);
+                        fill_rounded(&cr, b.0, b.1, b.2, b.3, 8.0, p.accent);
                         fg = p.crust;
-                    } else if Some(d) == hover {
-                        fill_rounded(&cr, cx + 3.0, cy + 2.0, CW - 6.0, CH - 4.0, 6.0, p.surface0);
+                    } else if d == sel || Some(d) == hover {
+                        fill_rounded(&cr, b.0, b.1, b.2, b.3, 8.0, if d == sel { p.surface0 } else { k.card });
                     }
-                    if d == sel && d != today {
-                        x::set(&cr, p.lavender);
-                        cr.set_line_width(1.5);
-                        x::rounded(&cr, cx + 3.5, cy + 2.5, CW - 7.0, CH - 5.0, 6.0);
-                        cr.stroke()?;
+                    if d == sel {
+                        if d == today {
+                            k.ring(&cr, b.0, b.1, b.2, b.3, 8.0);
+                        } else {
+                            k.edge(&cr, b.0, b.1, b.2, b.3, 8.0, p.accent, 2.0);
+                        }
                     }
-                    let (lw, _) = font.measure(&cr, &label);
-                    font.draw(&cr, &label, cx + (CW - lw) / 2.0, cy + CH / 2.0, fg);
+                    k.centred(&cr, if d == sel || d == today { &k.b } else { &k.f }, &label, cx + CW / 2.0, cy + CH / 2.0, fg);
                 }
             }
 
-            let foot = format!("{}  ·  week {}", sel.format("%A, %-d %B"), sel.iso_week().week());
-            let fy = fh - PAD - FOOT / 2.0 + 2.0;
-            let (ftw, _) = small.measure(&cr, &foot);
-            small.draw(&cr, &foot, (fw - ftw) / 2.0, fy, p.subtext0);
+            k.foot(&cr, fw, fh, &sel.format("%a %-d %b").to_string(), p.subtext0, &[("⏎", "copy"), ("t", "today"), ("?", "all keys")]);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -106,7 +110,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     };
 
     let cell_at = |sel: NaiveDate, x: f64, y: f64| -> Option<NaiveDate> {
-        let gy = PAD + HEAD + DOW;
+        let gy = GRID_Y;
         if x < PAD || y < gy {
             return None;
         }
@@ -117,7 +121,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(sel, hover)?;
     let mut chosen = None;
     loop {
-        let ev = xc.conn.wait_for_event()?;
+        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
         let before = (sel, hover);
         match ev {
             Event::Expose(_) => draw(sel, hover)?,
@@ -130,6 +134,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 Key::PageUp | Key::Char('H') => sel = add_months(sel, -1),
                 Key::PageDown | Key::Char('L') => sel = add_months(sel, 1),
                 Key::Home | Key::Char('t') => sel = today,
+                Key::Char('?') => k.open_help(&xc, win, "Calendar", KEYS)?,
                 Key::Enter => {
                     chosen = Some(sel);
                     break;
@@ -144,9 +149,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 match e.detail {
                     4 => sel = add_months(sel, -1),
                     5 => sel = add_months(sel, 1),
-                    1 if y < PAD + HEAD && x < PAD + 30.0 => sel = add_months(sel, -1),
-                    1 if y < PAD + HEAD && x > w as f64 - PAD - 30.0 => sel = add_months(sel, 1),
-                    1 if y < PAD + HEAD => sel = today,
+                    1 if y < TOP - 8.0 && x > w as f64 - PAD - 22.0 => sel = add_months(sel, 1),
+                    1 if y < TOP - 8.0 && x > w as f64 - PAD - 60.0 => sel = add_months(sel, -1),
+                    1 if y < TOP - 8.0 => sel = today,
                     1 => {
                         if let Some(d) = cell_at(sel, x, y) {
                             if d == sel {

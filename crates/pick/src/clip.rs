@@ -4,7 +4,8 @@
 //!   dusk-pick clip
 //!
 //! Vim keys: j / k (or arrows) move, Ctrl+d / Ctrl+u half a page, g / G first and last.
-//! Enter or Space copies it back and closes. x, Delete or dd forgets one. `/` searches (every
+//! Enter or Space copies it back and closes. x, Delete or dd forgets one, u brings it back (as
+//! long as this is open). `/` searches (every
 //! word must be in the text; "image" finds pictures); Enter keeps the results, Esc drops them.
 //! q or Esc closes. Clicks and the wheel work too.
 //!
@@ -14,27 +15,61 @@ use crate::clipdata::{self as data, Entry, Kind};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
+use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{sys, Config, Palette};
+use dusk_core::{sys, Config, Palette, Rgb};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const W: f64 = 780.0;
-const H: f64 = 500.0;
-const PAD: f64 = 14.0;
-const SEARCH_H: f64 = 36.0;
-const LIST_Y: f64 = PAD + SEARCH_H + 10.0;
-const LIST_W: f64 = 340.0;
-const LIST_H: f64 = H - LIST_Y - PAD;
-const CARD_H: f64 = 56.0;
-const CARD_GAP: f64 = 6.0;
-const STEP: f64 = CARD_H + CARD_GAP;
-const THUMB_W: f64 = 64.0;
-const THUMB_H: f64 = 40.0;
-const PREV_X: f64 = PAD + LIST_W + 12.0;
-const PREV_W: f64 = W - PREV_X - PAD;
+const H: f64 = 520.0;
+/// The rows' fill; their text is 12 px inside it.
+const PAD: f64 = INSET;
+const LIST_Y: f64 = TOP + FIELD + 12.0;
+const LIST_W: f64 = 356.0;
+const LIST_H: f64 = ROW * 7.0;
+const CARD_H: f64 = ROW;
+const STEP: f64 = ROW;
+const PREV_X: f64 = 380.0;
+const PREV_W: f64 = W - PREV_X - INSET;
+const PREV_Y: f64 = TOP;
+const PREV_H: f64 = H - FOOT - 16.0 - PREV_Y;
+
+const G_CLIP: &str = "\u{f0147}";
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Ctrl+D", "half a page down"), ("Ctrl+U", "half a page up")]),
+    ("Clipboard", &[("⏎", "copy it again"), ("x", "forget it"), ("u", "undo forgetting"), ("/", "search")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+
+/// What a copied thing is, its icon and its colour.
+fn look(e: &Entry, p: &Palette) -> (&'static str, &'static str, Rgb) {
+    if e.kind == Kind::Image {
+        return ("Picture", "\u{f02e9}", p.pink);
+    }
+    let t = e.text.trim();
+    let one = !t.contains('\n');
+    let first = t.split_whitespace().next().unwrap_or("");
+    if one && t.starts_with('#') {
+        if let Some(c) = Rgb::parse_hex(t) {
+            return ("Colour", "\u{f03d8}", c);
+        }
+    }
+    if one && first == t && (t.starts_with("http://") || t.starts_with("https://")) {
+        return ("Link", "\u{f059f}", p.blue);
+    }
+    const TOOLS: [&str; 18] = ["cargo", "git", "sudo", "cd", "ls", "pacman", "yay", "systemctl", "ssh", "npm", "python", "python3", "curl", "docker", "make", "cp", "mv", "nvim"];
+    if one && (first == "$" || (TOOLS.contains(&first) && t.contains(' '))) {
+        return ("Command", "\u{f018d}", p.green);
+    }
+    if !one && ["{", "};", "();", "):", "=>", "->", "</", "#include"].iter().any(|m| t.contains(m)) {
+        return ("Code", "\u{f0174}", p.mauve);
+    }
+    ("Text", "\u{f09a8}", p.sky)
+}
 
 pub fn dir() -> PathBuf {
     sys::cache_dir().join("clip")
@@ -51,6 +86,9 @@ struct State {
     hover: Option<usize>,
     /// First `d` of `dd`.
     pending_d: bool,
+    /// Forgotten since this opened, with where each was and its file: u brings the last back.
+    gone: Vec<(usize, Entry, Vec<u8>)>,
+    note: Option<(String, bool)>,
 }
 
 impl State {
@@ -62,7 +100,7 @@ impl State {
     }
 
     fn max_scroll(&self) -> f64 {
-        (self.shown.len() as f64 * STEP - CARD_GAP - LIST_H).max(0.0)
+        (self.shown.len() as f64 * STEP - LIST_H).max(0.0)
     }
 
     fn reveal(&mut self) {
@@ -99,12 +137,29 @@ impl State {
 
     fn forget(&mut self) {
         let Some(&i) = self.shown.get(self.sel) else { return };
-        let path = self.all[i].path.clone();
-        if path.starts_with(dir()) {
-            let _ = std::fs::remove_file(&path);
+        let e = self.all.remove(i);
+        if e.path.starts_with(dir()) {
+            let bytes = std::fs::read(&e.path).unwrap_or_default();
+            let _ = std::fs::remove_file(&e.path);
+            self.note = Some((format!("Forgot “{}”", data::one_line(&e.summary(60), 24)), false));
+            self.gone.push((i, e, bytes));
         }
-        self.all.remove(i);
         self.refilter();
+    }
+
+    fn undo(&mut self) {
+        let Some((i, e, bytes)) = self.gone.pop() else { return };
+        if std::fs::write(&e.path, bytes).is_err() {
+            self.note = Some(("Couldn't bring it back".into(), true));
+            return;
+        }
+        let i = i.min(self.all.len());
+        self.all.insert(i, e);
+        self.refilter();
+        if let Some(n) = self.shown.iter().position(|&x| x == i) {
+            self.go(n as isize);
+        }
+        self.note = Some(("It's back".into(), false));
     }
 }
 
@@ -142,19 +197,10 @@ impl Images {
     }
 }
 
-struct Fonts {
-    text: Font,
-    bold: Font,
-    small: Font,
-    mono: Font,
-    big: Font,
-}
-
 pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
-    let p = cfg.palette();
-    let base = Font::new(&cfg.font);
-    let f = Fonts { text: base.sized(1.0), bold: base.bold(), small: base.sized(0.88), mono: Font::new("monospace 10"), big: base.sized(2.6) };
-    let mut st = State { all: data::load(&dir()), shown: vec![], sel: 0, scroll: 0.0, query: String::new(), searching: false, hover: None, pending_d: false };
+    let k = Kit::new(cfg);
+    let mono = Font::new("monospace 10");
+    let mut st = State { all: data::load(&dir()), shown: vec![], sel: 0, scroll: 0.0, query: String::new(), searching: false, hover: None, pending_d: false, gone: vec![], note: None };
     st.refilter();
     let enabled = cfg.panels.clipboard;
 
@@ -177,7 +223,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         {
             let cr = cairo::Context::new(&surf)?;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-            paint(&cr, &f, &p, st, &mut images.borrow_mut(), now, enabled)?;
+            paint(&cr, &k, &mono, st, &mut images.borrow_mut(), now, enabled)?;
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -187,22 +233,24 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     draw(&st)?;
     let half = (LIST_H / STEP / 2.0).max(1.0) as isize;
     let chosen = loop {
-        let before = (st.sel, st.scroll, st.query.clone(), st.searching, st.hover, st.all.len());
-        match xc.conn.wait_for_event()? {
+        let before = (st.sel, st.scroll, st.query.clone(), st.searching, st.hover, st.all.len(), st.note.clone());
+        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        match ev {
             Event::Expose(e) if e.count == 0 => draw(&st)?,
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                st.note = None;
                 let sel = st.sel as isize;
                 st.hover = None;
                 let was_d = std::mem::take(&mut st.pending_d);
-                match (k, ctrl) {
+                match (key, ctrl) {
                     (Key::Down, _) => st.go(sel + 1),
                     (Key::Up, _) => st.go(sel - 1),
                     (Key::PageDown, _) | (Key::Char('d'), true) => st.go(sel + half),
                     (Key::PageUp, _) => st.go(sel - half),
                     (Key::Char('u'), true) if !st.searching => st.go(sel - half),
                     (Key::Delete, _) if !st.searching => st.forget(),
-                    _ if st.searching => match (k, ctrl) {
+                    _ if st.searching => match (key, ctrl) {
                         (Key::Escape, _) | (Key::Char('['), true) => {
                             st.query.clear();
                             st.searching = false;
@@ -227,6 +275,8 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
                         _ => {}
                     },
                     (Key::Char('/'), false) => st.searching = true,
+                    (Key::Char('?'), false) => k.open_help(&xc, win, "Clipboard", KEYS)?,
+                    (Key::Char('u'), false) => st.undo(),
                     (Key::Char('j'), false) => st.go(sel + 1),
                     (Key::Char('k'), false) => st.go(sel - 1),
                     (Key::Char('g'), false) | (Key::Home, _) => st.go(0),
@@ -268,7 +318,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
             }
             _ => {}
         }
-        if (st.sel, st.scroll, st.query.clone(), st.searching, st.hover, st.all.len()) != before {
+        if (st.sel, st.scroll, st.query.clone(), st.searching, st.hover, st.all.len(), st.note.clone()) != before {
             draw(&st)?;
         }
     };
@@ -290,120 +340,113 @@ fn copy_back(e: &Entry) {
     }
 }
 
-fn paint(cr: &cairo::Context, f: &Fonts, p: &Palette, st: &State, img: &mut Images, now: u64, enabled: bool) -> Res<()> {
-    x::panel_bg(cr, W, H, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-    cr.stroke()?;
-
-    // search
-    let sw = W - PAD * 2.0;
-    fill_rounded(cr, PAD, PAD, sw, SEARCH_H, 6.0, if st.searching { p.surface1 } else { p.surface0 });
-    let cy = PAD + SEARCH_H / 2.0;
-    if st.searching {
-        x::set(cr, p.accent);
-        cr.set_line_width(1.5);
-        x::rounded(cr, PAD + 0.75, PAD + 0.75, sw - 1.5, SEARCH_H - 1.5, 6.0);
-        cr.stroke()?;
-        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), PAD + 12.0, cy, sw - 30.0, p.text);
-        cr.rectangle(PAD + 14.0 + tw, PAD + 10.0, 1.5, SEARCH_H - 20.0);
-        cr.fill()?;
-    } else if !st.query.is_empty() {
-        let tw = f.text.draw_clipped(cr, &format!("/{}", st.query), PAD + 12.0, cy, sw - 110.0, p.text);
-        f.small.draw(cr, "Esc clears", PAD + 24.0 + tw, cy, p.overlay0);
-    } else {
-        f.small.draw_clipped(cr, "/ search   j k move   Enter copy   x forget   q close", PAD + 12.0, cy, sw - 180.0, p.subtext0);
-    }
-    // count on the right of the search bar
+fn paint(cr: &cairo::Context, k: &Kit, mono: &Font, st: &State, img: &mut Images, now: u64, enabled: bool) -> Res<()> {
+    let p = &k.p;
+    k.frame(cr, W, H);
     let count = if st.query.is_empty() { format!("{} item{}", st.all.len(), if st.all.len() == 1 { "" } else { "s" }) } else { format!("{} of {}", st.shown.len(), st.all.len()) };
-    let (cw, _) = f.small.measure(cr, &count);
-    f.small.draw(cr, &count, W - PAD - 12.0 - cw, cy, p.overlay1);
+    k.head(cr, W, G_CLIP, p.accent, "Clipboard", "Text and pictures you copied", &count);
+
+    // the key line: what just happened, or what Enter will do
+    let cur = st.current().map(|e| look(e, p));
+    let undo = !st.gone.is_empty();
+    match (&st.note, st.searching, cur) {
+        (Some((n, bad)), _, _) if undo => k.foot(cr, W, H, n, if *bad { p.red } else { p.peach }, &[("u", "undo"), ("⏎", "copy"), ("x", "forget"), ("?", "all keys")]),
+        (Some((n, bad)), _, _) => k.foot(cr, W, H, n, if *bad { p.red } else { p.green }, &[("⏎", "copy"), ("x", "forget"), ("?", "all keys")]),
+        (_, true, _) => k.foot(cr, W, H, &format!("{} found", st.shown.len()), p.subtext0, &[("⏎", "keep results"), ("Esc", "clear")]),
+        (_, _, Some((kind, _, c))) => k.foot(cr, W, H, &format!("Copies this {}", kind.to_lowercase()), if kind == "Colour" { p.accent } else { c }, &[("⏎", "copy"), ("x", "forget"), ("?", "all keys")]),
+        _ => k.foot(cr, W, H, "", p.accent, &[("?", "all keys"), ("q", "close")]),
+    }
 
     if st.all.is_empty() {
-        f.big.draw_centered(cr, "\u{f014c}", W / 2.0, LIST_Y + LIST_H / 2.0 - 40.0, p.overlay0);
-        f.bold.draw_centered(cr, "Nothing copied yet", W / 2.0, LIST_Y + LIST_H / 2.0 + 10.0, p.subtext1);
-        let why = if enabled { "Copy some text or an image and it shows up here" } else { "Clipboard history is off (Settings → Night & power)" };
-        f.small.draw_centered(cr, why, W / 2.0, LIST_Y + LIST_H / 2.0 + 34.0, p.subtext0);
+        let why = if enabled { "Copy some text or a picture and it shows up here" } else { "Clipboard history is off: Settings, Night and power" };
+        k.empty(cr, W, (TOP + H - FOOT) / 2.0, G_CLIP, if undo { "Nothing left" } else { "Nothing copied yet" }, why);
         return Ok(());
     }
+    k.field(cr, EDGE, TOP, LIST_W - 24.0, ui::G_SEARCH, &st.query, "Search", if st.searching { FieldState::Typing } else { FieldState::Rest });
 
-    // the cards
+    // the rows
     cr.save()?;
-    cr.rectangle(PAD - 2.0, LIST_Y, LIST_W + 4.0, LIST_H);
+    cr.rectangle(PAD, LIST_Y, LIST_W, LIST_H);
     cr.clip();
-    if st.shown.is_empty() {
-        f.text.draw_centered(cr, "Nothing matches", PAD + LIST_W / 2.0, LIST_Y + 40.0, p.subtext0);
-    }
     for (n, &i) in st.shown.iter().enumerate() {
         let y = LIST_Y + n as f64 * STEP - st.scroll;
-        if y + CARD_H < LIST_Y || y > LIST_Y + LIST_H {
+        if y + ROW < LIST_Y || y > LIST_Y + LIST_H {
             continue;
         }
         let e = &st.all[i];
-        let sel = n == st.sel;
-        let bg = if sel { p.accent.mix(p.base, 0.75) } else if st.hover == Some(n) { p.surface0 } else { p.surface0.mix(p.base, 0.45) };
-        fill_rounded(cr, PAD, y, LIST_W, CARD_H, 8.0, bg);
-        if sel {
-            x::set(cr, p.accent);
-            cr.set_line_width(1.5);
-            x::rounded(cr, PAD + 0.75, y + 0.75, LIST_W - 1.5, CARD_H - 1.5, 7.5);
-            cr.stroke()?;
-        }
-        let mut tx = PAD + 12.0;
-        if e.kind == Kind::Image {
-            let (bx, by) = (PAD + 8.0, y + (CARD_H - THUMB_H) / 2.0);
-            fill_rounded(cr, bx, by, THUMB_W, THUMB_H, 5.0, p.mantle);
-            if let Some(t) = img.fit(&e.path, THUMB_W, THUMB_H) {
-                cr.set_source_surface(&t, bx + (THUMB_W - t.width() as f64) / 2.0, by + (THUMB_H - t.height() as f64) / 2.0)?;
+        let s = RowState::of(n == st.sel, st.hover == Some(n));
+        let bg = k.row(cr, PAD, y, LIST_W, ROW, s);
+        let cy = y + ROW / 2.0;
+        let (kind, icon, c) = look(e, p);
+        match (e.kind == Kind::Image).then(|| img.fit(&e.path, 32.0, 32.0)).flatten() {
+            Some(t) => {
+                cr.set_source_surface(&t, (EDGE + (32.0 - t.width() as f64) / 2.0).round(), (cy - t.height() as f64 / 2.0).round())?;
                 cr.paint()?;
             }
-            tx = bx + THUMB_W + 10.0;
+            None => k.circle(cr, (EDGE + 16.0, cy, 16.0), icon, c, bg),
         }
-        let max = PAD + LIST_W - tx - 12.0;
-        f.text.draw_clipped(cr, &e.summary(200), tx, y + CARD_H / 2.0 - 9.0, max, if sel { p.text } else { p.subtext1 });
-        let meta = format!("{} · {}", data::ago(now, e.ms), e.detail());
-        f.small.draw_clipped(cr, &meta, tx, y + CARD_H / 2.0 + 11.0, max, p.overlay1);
+        let what = match (&e.kind, e.size, e.text.lines().count()) {
+            (Kind::Image, Some((w, h)), _) => format!("{w} × {h}"),
+            (Kind::Text, _, l) if l > 1 => format!("{kind} · {l} lines"),
+            _ => kind.to_string(),
+        };
+        k.two(cr, 64.0, cy, PAD + LIST_W - 12.0 - 64.0, &if e.kind == Kind::Image { "Picture".to_string() } else { e.summary(200) }, &format!("{what} · {}", data::ago(now, e.ms)), s);
     }
     cr.restore()?;
-    let content = st.shown.len() as f64 * STEP - CARD_GAP;
-    if content > LIST_H {
-        let thumb = (LIST_H * LIST_H / content).max(24.0);
-        let at = LIST_Y + (LIST_H - thumb) * (st.scroll / (content - LIST_H)).clamp(0.0, 1.0);
-        fill_rounded(cr, PAD + LIST_W + 3.0, at, 3.0, thumb, 1.5, p.overlay0);
+    k.scroll_px(cr, PREV_X - 3.0, LIST_Y, LIST_H, st.scroll, st.shown.len() as f64 * STEP);
+    if st.shown.is_empty() {
+        k.centred(cr, &k.b, "Nothing matches", PAD + LIST_W / 2.0, LIST_Y + 60.0, p.text);
+        k.centred(cr, &k.s, "“image” finds the pictures", PAD + LIST_W / 2.0, LIST_Y + 80.0, k.quiet);
     }
 
     // the preview (hover wins)
-    fill_rounded(cr, PREV_X, LIST_Y, PREV_W, LIST_H, 10.0, p.mantle);
+    k.card(cr, PREV_X, PREV_Y, PREV_W, PREV_H);
     let show = st.hover.or(Some(st.sel)).and_then(|n| st.shown.get(n)).map(|&i| &st.all[i]);
     if let Some(e) = show {
-        let ip = 14.0;
-        let meta = format!("{}  ·  {}", e.detail(), data::ago(now, e.ms));
-        f.small.draw_clipped(cr, &meta, PREV_X + ip, LIST_Y + ip + 6.0, PREV_W - ip * 2.0, p.overlay1);
-        let top = LIST_Y + ip + 22.0;
-        let (aw, ah) = (PREV_W - ip * 2.0, LIST_Y + LIST_H - ip - top);
+        let ip = 12.0;
+        k.s.draw(cr, &format!("{} · {}", look(e, p).0, e.detail()), PREV_X + ip, PREV_Y + 20.0, k.quiet);
+        k.right(cr, &data::ago(now, e.ms), PREV_X + PREV_W - ip, PREV_Y + 20.0, k.quiet);
+        let top = PREV_Y + 40.0;
+        let (aw, ah) = (PREV_W - ip * 2.0, PREV_Y + PREV_H - ip - top);
         match e.kind {
             Kind::Text => {
-                // tabs as spaces so they wrap sensibly
-                let t = e.text.replace('\t', "    ");
-                let t: String = t.chars().take(6000).collect();
-                f.mono.draw_wrapped(cr, t.trim_end(), (PREV_X + ip, top), (aw, ah), p.text);
+                if let ("Colour", _, c) = look(e, p) {
+                    // a colour is best shown as one
+                    fill_rounded(cr, PREV_X + ip, top, aw, 120.0, 8.0, c);
+                    mono.draw(cr, e.text.trim(), PREV_X + ip, top + 140.0, p.text);
+                } else {
+                    // tabs as spaces so they wrap sensibly
+                    let t: String = e.text.replace('\t', "    ").chars().take(6000).collect();
+                    mono.draw_wrapped(cr, t.trim_end(), (PREV_X + ip, top), (aw, ah), p.text);
+                }
             }
             Kind::Image => {
                 if let Some(big) = img.fit(&e.path, aw, ah) {
                     let (bw, bh) = (big.width() as f64, big.height() as f64);
-                    let (bx, by) = (PREV_X + ip + (aw - bw) / 2.0, top + (ah - bh) / 2.0);
-                    cr.set_source_surface(&big, bx, by)?;
+                    cr.set_source_surface(&big, PREV_X + ip + (aw - bw) / 2.0, top + (ah - bh) / 2.0)?;
                     cr.paint()?;
-                    x::set(cr, p.surface1);
-                    cr.set_line_width(1.0);
-                    cr.rectangle(bx - 0.5, by - 0.5, bw + 1.0, bh + 1.0);
-                    cr.stroke()?;
                 } else {
-                    f.text.draw_centered(cr, "Can't read this image", PREV_X + PREV_W / 2.0, top + ah / 2.0, p.subtext0);
+                    k.centred(cr, &k.f, "Can't read this picture", PREV_X + PREV_W / 2.0, top + ah / 2.0, k.quiet);
                 }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_things_get_a_name() {
+        let p = Palette::manhattan(0.6);
+        let kind = |t: &str| look(&Entry { path: PathBuf::new(), kind: Kind::Text, ms: 0, text: t.into(), size: None }, &p).0;
+        assert_eq!(kind("https://wiki.archlinux.org/title/Picom"), "Link");
+        assert_eq!(kind("#7aa9e6"), "Colour");
+        assert_eq!(kind("cargo test --locked"), "Command");
+        assert_eq!(kind("fn a() {\n  b();\n}"), "Code");
+        assert_eq!(kind("Meet at the library at 4"), "Text");
+        assert_eq!(kind("make"), "Text");
+    }
 }

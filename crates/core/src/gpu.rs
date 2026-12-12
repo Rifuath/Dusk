@@ -28,8 +28,8 @@ impl State {
     pub fn label(&self) -> &'static str {
         match self {
             State::None => "no NVIDIA card",
-            State::On { sleeping: true } => "on — asleep (wakes for prime-run)",
-            State::On { sleeping: false } => "on — awake",
+            State::On { sleeping: true } => "on, asleep (wakes for prime-run)",
+            State::On { sleeping: false } => "on, awake",
             State::OffPending => "off after you log out",
             State::Off => "off",
         }

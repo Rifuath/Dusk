@@ -13,14 +13,12 @@ use crate::Args;
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::ui::{BtnKind, FieldState, Kit, RowState, BTN, EDGE, FIELD, FOOT, INSET, ROW1, TOP};
+use dusk_core::x::{self, Font, Key, Keymap, Rect, Res, Xc};
 use dusk_core::Config;
 
 const W: f64 = 440.0;
-const PAD: f64 = 20.0;
-const ROW: f64 = 34.0;
 const BTN_W: f64 = 104.0;
-const BTN_H: f64 = 34.0;
 const G_ASK: &str = "\u{f02d7}";
 
 enum Kind {
@@ -49,11 +47,8 @@ fn wrap(cr: &cairo::Context, f: &Font, text: &str, width: f64) -> Vec<String> {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let small = font.sized(0.88);
-    let icon = font.sized(1.6);
+    let k = Kit::new(cfg);
+    let p = &k.p;
     let title = args.title.clone().unwrap_or_else(|| "A question".into());
     let text = args.text.clone().unwrap_or_default();
     let kind = match (&args.choices, args.input) {
@@ -63,16 +58,19 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     };
     // other Dusk popups (Packages) let go of the keyboard while this is up
     let _open = dusk_core::sys::prompt_open();
-    // measure the question to size the window
+    // a short question is the title itself; a longer one goes under the header, wrapped
     let probe = x::new_surface(10, 10);
-    let lines = wrap(&cairo::Context::new(&probe)?, &bold, &text, W - PAD * 2.0);
-    let body_y = PAD + 52.0 + lines.len() as f64 * 20.0 + 10.0;
+    let pcr = cairo::Context::new(&probe)?;
+    let short = k.t.measure(&pcr, &text).0 <= W - 72.0 - EDGE && !text.is_empty();
+    let lines = if short { vec![] } else { wrap(&pcr, &k.b, &text, W - EDGE * 2.0) };
+    let (head, sub) = if short { (text.clone(), format!("{title} · waiting for you")) } else { (title.clone(), "Waiting for you".to_string()) };
+    let body_y = TOP + if lines.is_empty() { 0.0 } else { lines.len() as f64 * 20.0 + 12.0 };
     let body_h = match &kind {
-        Kind::Choice(o) => o.len().min(8) as f64 * ROW,
-        Kind::Text => 44.0,
-        Kind::YesNo => 0.0,
+        Kind::Choice(o) => o.len().min(8) as f64 * ROW1 + 12.0,
+        Kind::Text => FIELD + 16.0,
+        Kind::YesNo => 8.0,
     };
-    let h = body_y + body_h + 16.0 + BTN_H + PAD + 18.0;
+    let h = body_y + body_h + BTN + 20.0 + FOOT;
     let mon = xc.primary_monitor();
     let rect = Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.6) as i16, w: W as u16, h: h as u16 };
     let (win, gc) = xc.popup(rect, "dusk question")?;
@@ -83,7 +81,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         _ => 1, // Yes/No: on Yes
     };
     let mut typed = String::new();
-    let btn = |i: usize| (W - PAD - BTN_W * (2 - i) as f64 - 8.0 * (1 - i) as f64, h - PAD - 18.0 - BTN_H, BTN_W, BTN_H);
+    let btn = |i: usize| (W - EDGE - BTN_W * (2 - i) as f64 - 8.0 * (1 - i) as f64, h - FOOT - 20.0 - BTN, BTN_W, BTN);
     let inside = |r: (f64, f64, f64, f64), x: f64, y: f64| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
     let ok_label = args.ok.clone().unwrap_or_else(|| match kind {
         Kind::YesNo => "Yes".into(),
@@ -91,85 +89,46 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     });
     let no_label = args.no.clone().unwrap_or_else(|| match kind {
         Kind::YesNo => "No".into(),
-        _ => "Cancel".into(),
+        _ => "Stop".into(),
     });
 
     let draw = |sel: usize, typed: &str| -> Res<()> {
         let surf = x::new_surface(W as u16, h as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, h, p.base, p.surface1);
-            x::set(&cr, p.peach.mix(p.base, 0.45));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-            // header: a question mark in a soft peach circle, the job it's from
-            let (ix, iy) = (PAD + 20.0, PAD + 20.0);
-            x::set(&cr, p.peach.mix(p.base, 0.8));
-            cr.arc(ix, iy, 20.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            icon.draw_centered(&cr, G_ASK, ix, iy, p.peach);
-            bold.draw_clipped(&cr, &title, ix + 32.0, iy - 9.0, W - ix - 32.0 - PAD, p.text);
-            small.draw(&cr, "needs an answer to go on", ix + 32.0, iy + 10.0, p.overlay1);
+            k.frame_in(&cr, W, h, p.peach);
+            k.head(&cr, W, G_ASK, p.peach, &head, &sub, "");
             for (i, l) in lines.iter().enumerate() {
-                bold.draw(&cr, l, PAD, PAD + 58.0 + i as f64 * 20.0, p.subtext1);
+                k.b.draw(&cr, l, EDGE, TOP + 10.0 + i as f64 * 20.0, p.text);
             }
             match &kind {
                 Kind::Choice(opts) => {
                     for (i, o) in opts.iter().take(8).enumerate() {
-                        let y = body_y + i as f64 * ROW;
-                        let on = i == sel;
-                        if on {
-                            fill_rounded(&cr, PAD - 4.0, y + 2.0, W - PAD * 2.0 + 8.0, ROW - 4.0, 8.0, p.surface0);
-                        }
-                        small.draw(&cr, &(i + 1).to_string(), PAD + 6.0, y + ROW / 2.0, p.overlay0);
-                        (if on { &bold } else { &font }).draw_clipped(&cr, o, PAD + 26.0, y + ROW / 2.0, W - PAD * 2.0 - 40.0, if on { p.text } else { p.subtext1 });
+                        let y = body_y + i as f64 * ROW1;
+                        let st = RowState::of(i == sel, false);
+                        k.row(&cr, INSET, y, W - INSET * 2.0, ROW1, st);
+                        let cy = y + ROW1 / 2.0;
+                        k.s.draw(&cr, &(i + 1).to_string(), EDGE, cy, k.quiet_on(st));
+                        let mut max = W - EDGE * 2.0 - 24.0;
                         if Some(i + 1) == args.default {
-                            let (dw, _) = small.measure(&cr, "default");
-                            small.draw(&cr, "default", W - PAD - dw, y + ROW / 2.0, p.overlay1);
+                            max -= k.right(&cr, "suggested", W - EDGE, cy, p.peach) + 12.0;
                         }
+                        k.one(&cr, EDGE + 24.0, cy, max, o, st);
                     }
                 }
-                Kind::Text => {
-                    let fh = 40.0;
-                    fill_rounded(&cr, PAD, body_y, W - PAD * 2.0, fh, fh / 2.0, p.mantle);
-                    x::set(&cr, p.accent);
-                    cr.set_line_width(1.5);
-                    x::rounded(&cr, PAD + 0.75, body_y + 0.75, W - PAD * 2.0 - 1.5, fh - 1.5, fh / 2.0 - 0.75);
-                    cr.stroke()?;
-                    let tw = font.draw_clipped(&cr, typed, PAD + 18.0, body_y + fh / 2.0, W - PAD * 2.0 - 40.0, p.text);
-                    fill_rounded(&cr, PAD + 19.0 + tw, body_y + fh / 2.0 - 9.0, 2.0, 18.0, 1.0, p.accent);
-                }
+                Kind::Text => k.field(&cr, EDGE, body_y, W - EDGE * 2.0, "", typed, "Your answer", FieldState::Typing),
                 Kind::YesNo => {}
             }
             // the buttons: [no] [yes / choose]
-            for (i, label) in [(0usize, no_label.as_str()), (1, ok_label.as_str())] {
-                let r = btn(i);
-                let focused = matches!(kind, Kind::YesNo) && sel == i;
-                let primary = i == 1;
-                let (bg, fg) = match (primary, focused || !matches!(kind, Kind::YesNo)) {
-                    (true, true) => (p.accent, p.crust),
-                    (true, false) => (p.accent.mix(p.base, 0.75), p.accent),
-                    (false, true) => (p.surface1, p.text),
-                    (false, false) => (p.surface0, p.subtext0),
-                };
-                fill_rounded(&cr, r.0, r.1, r.2, r.3, 10.0, bg);
-                if focused {
-                    x::set(&cr, if primary { p.accent } else { p.overlay1 });
-                    cr.set_line_width(1.5);
-                    x::rounded(&cr, r.0 - 3.0, r.1 - 3.0, r.2 + 6.0, r.3 + 6.0, 13.0);
-                    cr.stroke()?;
-                }
-                let f = if primary { &bold } else { &font };
-                let (lw, _) = f.measure(&cr, label);
-                f.draw(&cr, label, r.0 + (r.2 - lw) / 2.0, r.1 + r.3 / 2.0, fg);
+            let yes_no = matches!(kind, Kind::YesNo);
+            k.btn(&cr, btn(0), &no_label, BtnKind::Plain, false, yes_no && sel == 0);
+            k.btn(&cr, btn(1), &ok_label, BtnKind::Main, false, yes_no && sel == 1);
+            let (yes, no) = (ok_label.to_lowercase(), no_label.to_lowercase());
+            match &kind {
+                Kind::YesNo => k.foot(&cr, W, h, "", p.peach, &[("⏎", if sel == 1 { &yes } else { &no }), ("y/n", "answer"), ("Esc", &no)]),
+                Kind::Choice(o) => k.foot(&cr, W, h, o.get(sel).map(String::as_str).unwrap_or(""), p.peach, &[("1-9", "pick"), ("⏎", &yes), ("Esc", "stop the job")]),
+                Kind::Text => k.foot(&cr, W, h, "Enter alone takes its default", p.subtext0, &[("⏎", "send"), ("Esc", "stop")]),
             }
-            let keys = match kind {
-                Kind::YesNo => "y / n · h l move · ⏎ choose · Esc: no",
-                Kind::Choice(_) => "j k · 1–9 · ⏎ choose · Esc: stop the job",
-                Kind::Text => "type · ⏎ send · Esc close",
-            };
-            small.draw(&cr, keys, PAD, h - PAD - 4.0, p.overlay0);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -177,6 +136,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     };
 
     draw(sel, &typed)?;
+    let kit = &k;
     let mut answer: Option<String> = None;
     // another popup may hold the keyboard for a moment (it lets go when it sees the question)
     let mut grabbed = xc.try_grab(win).unwrap_or(false);
@@ -188,7 +148,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             std::thread::sleep(std::time::Duration::from_millis(30));
             continue;
         };
-        match ev {
+        match kit.clicks(&keymap, ev) {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
@@ -228,7 +188,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         Kind::Text => typed.clone(),
                     });
                 } else if let Kind::Choice(o) = &kind {
-                    let i = ((y - body_y) / ROW).floor();
+                    let i = ((y - body_y) / ROW1).floor();
                     if y >= body_y && (i as usize) < o.len().min(8) {
                         answer = Some((i as usize + 1).to_string());
                     }
@@ -239,7 +199,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
                 match &kind {
                     Kind::Choice(o) => {
-                        let i = ((y - body_y) / ROW).floor();
+                        let i = ((y - body_y) / ROW1).floor();
                         if y >= body_y && (i as usize) < o.len().min(8) {
                             sel = i as usize;
                         }

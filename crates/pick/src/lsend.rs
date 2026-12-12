@@ -7,6 +7,7 @@
 //!   j k / ↑ ↓   device        g G   first / last           ⏎ l / click   send to it
 //!   f           choose files  c     clipboard text         i             type a message
 //!   s *         favourite (kept at the top, even before it's seen)       x   clear   q Esc close
+//!   ?           every key
 //! Typing a message:  ⏎ send to the selected device · Esc stop typing · Ctrl+U clear · Ctrl+W word
 //! In the file chooser:  j k move · l / ⏎ open or pick · h / ⌫ up · Space pick · . hidden ·
 //!                       Tab / d done · Esc back
@@ -15,8 +16,9 @@ use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FIELD, FOOT, INSET, ROW, ROW1, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
+use dusk_core::Config;
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -25,16 +27,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 440.0;
-const H: f64 = 480.0;
-const PAD: f64 = 16.0;
-const WHAT_Y: f64 = 94.0;
-const WHAT_H: f64 = 64.0;
+const H: f64 = 436.0;
+const WHAT_Y: f64 = 102.0;
+const WHAT_H: f64 = 52.0;
 const DEV_Y: f64 = 194.0;
-const ROW_H: f64 = 52.0;
 const ROWS: usize = 4;
-const LIST_Y: f64 = 122.0;
-const LINE_H: f64 = 30.0;
-const FOOT: f64 = 40.0;
+/// The file chooser's rows, under the folder it's in.
+const LIST_Y: f64 = 124.0;
+
+const KEYS: &[ui::Keys] = &[
+    ("What", &[("f", "choose files"), ("c", "the clipboard's text"), ("i", "type a message"), ("x", "start over")]),
+    ("Who", &[("j/k", "down, up"), ("g/G", "first, last"), ("1-9", "send to that one"), ("⏎", "send"), ("s", "favourite, on top")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+const FILE_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("l", "into the folder"), ("h", "up a folder")]),
+    ("Files", &[("Space", "pick it"), (".", "hidden files"), ("Tab", "done")]),
+    ("Anywhere", &[("?", "this list"), ("Esc", "back")]),
+];
 
 const G_SEND: &str = "\u{f048a}";
 const G_PHONE: &str = "\u{f011c}";
@@ -44,7 +54,6 @@ const G_WEB: &str = "\u{f059f}";
 const G_FOLDER: &str = "\u{f024b}";
 const G_FILE: &str = "\u{f0214}";
 const G_CLIP: &str = "\u{f0147}";
-const G_CHECK: &str = "\u{f012c}";
 const G_STAR: &str = "\u{f04ce}";
 const G_STAR_O: &str = "\u{f04d2}";
 const G_TYPE: &str = "\u{f03eb}";
@@ -123,7 +132,7 @@ impl Browser {
     }
 
     fn visible() -> usize {
-        ((H - FOOT - LIST_Y) / LINE_H) as usize
+        ((H - FOOT - 8.0 - LIST_Y) / ROW1) as usize
     }
 
     fn follow(&mut self) {
@@ -235,32 +244,34 @@ fn short_path(p: &Path) -> String {
 
 /// Which visible device row is at (x, y) on the main view (0 = the top one shown).
 fn device_at(x: f64, y: f64, n: usize) -> Option<usize> {
-    if x < PAD || x > W - PAD || y < DEV_Y {
+    if !(INSET..W - INSET).contains(&x) || y < DEV_Y {
         return None;
     }
-    let i = ((y - DEV_Y) / ROW_H) as usize;
-    (i < n.min(ROWS) && (y - DEV_Y) - i as f64 * ROW_H < ROW_H - 6.0).then_some(i)
+    let i = ((y - DEV_Y) / ROW) as usize;
+    (i < n.min(ROWS)).then_some(i)
 }
 
-/// The star button of visible row `row`.
+/// The Send button of visible row `row`, and the star left of it.
+fn send_button(row: usize) -> (f64, f64, f64, f64) {
+    (W - EDGE - 80.0, DEV_Y + row as f64 * ROW + (ROW - BTN) / 2.0, 80.0, BTN)
+}
+
 fn star_button(row: usize) -> (f64, f64, f64, f64) {
-    let y = DEV_Y + row as f64 * ROW_H;
-    (W - PAD - 64.0 - 34.0, y + (ROW_H - 6.0 - 28.0) / 2.0, 28.0, 28.0)
+    let b = send_button(row);
+    (b.0 - 36.0, b.1, 32.0, BTN)
 }
 
-/// The three buttons in the empty "what" box: files, clipboard, type.
+/// The three ways to start: files, clipboard, type.
 fn what_buttons() -> [(f64, f64, f64, f64); 3] {
-    let bw = (W - PAD * 2.0 - 24.0 - 16.0) / 3.0;
-    let y = WHAT_Y + 10.0;
-    [0.0, 1.0, 2.0].map(|i| (PAD + 12.0 + i * (bw + 8.0), y, bw, WHAT_H - 20.0))
+    [0.0, 1.0, 2.0].map(|i| (EDGE + i * 136.0, WHAT_Y, 128.0, WHAT_H))
 }
 
 fn change_button() -> (f64, f64, f64, f64) {
-    (W - PAD - 12.0 - 76.0, WHAT_Y + (WHAT_H - 30.0) / 2.0, 76.0, 30.0)
+    (W - EDGE - 64.0, WHAT_Y, 72.0, WHAT_H)
 }
 
 fn done_button() -> (f64, f64, f64, f64) {
-    (W - PAD - 96.0, 84.0, 96.0, 28.0)
+    (W - EDGE - 104.0, TOP, 104.0, BTN)
 }
 
 fn inside(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
@@ -268,22 +279,14 @@ fn inside(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
 }
 
 struct Ui {
-    p: Palette,
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
+    k: Kit,
     alias: String,
     on: bool,
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let ui = Ui {
-        p: cfg.palette(),
-        font: Font::new(&cfg.font),
-        bold: Font::new(&cfg.font).bold(),
-        small: Font::new(&cfg.font).sized(0.88),
-        icon: Font::new(&cfg.font).sized(1.4),
+        k: Kit::new(cfg),
         alias: cfg.localsend.alias(),
         on: receiving(),
     };
@@ -334,6 +337,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let mut redraw = true;
+        let msg = match msg {
+            Msg::X(e) => match ui.k.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
+        };
         match msg {
             Msg::Tick => {
                 st.tick += 1;
@@ -357,6 +367,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                if k == Key::Char('?') && !st.typing {
+                    let keys = if st.browse.is_some() { FILE_KEYS } else { KEYS };
+                    ui.k.open_help(&xc, win, "Send", keys)?;
+                    continue;
+                }
                 if let Some(b) = st.browse.as_mut() {
                     match k {
                         Key::Escape | Key::Tab | Key::Char('d' | 'q') => st.browse = None,
@@ -468,9 +483,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         4 => b.top = b.top.saturating_sub(3),
                         5 => b.top = (b.top + 3).min(b.entries.len().saturating_sub(Browser::visible())),
                         1 if inside(done_button(), x, y) => st.browse = None,
-                        1 if (PAD..PAD + 30.0).contains(&x) && (84.0..112.0).contains(&y) => up(b),
-                        1 if (LIST_Y..H - FOOT).contains(&y) => {
-                            let i = b.top + ((y - LIST_Y) / LINE_H) as usize;
+                        1 if x < done_button().0 && (TOP..TOP + BTN).contains(&y) => up(b),
+                        1 if (LIST_Y..H - FOOT - 8.0).contains(&y) => {
+                            let i = b.top + ((y - LIST_Y) / ROW1) as usize;
                             if i < b.entries.len() {
                                 b.sel = i;
                                 if b.entries[i].dir {
@@ -594,7 +609,7 @@ fn try_send(st: &mut St, i: usize) -> Option<usize> {
         return None;
     }
     if !has_content(st) {
-        st.note = Some("Choose files (f), clipboard (c) or type a message (i) first".into());
+        st.note = Some("Pick what to send first".into());
         return None;
     }
     Some(i)
@@ -627,45 +642,21 @@ fn toggle_fav(st: &mut St, i: usize) {
     st.note = Some(if on { format!("★ {name} is a favourite") } else { format!("{name} is no longer a favourite") });
 }
 
-fn chip(cr: &cairo::Context, ui: &Ui, r: (f64, f64, f64, f64), glyph: &str, label: &str, bg: Rgb, fg: Rgb) {
-    fill_rounded(cr, r.0, r.1, r.2, r.3, 10.0, bg);
-    let (lw, _) = ui.font.measure(cr, label);
-    let gw = if glyph.is_empty() { 0.0 } else { 22.0 };
-    let x0 = r.0 + (r.2 - lw - gw) / 2.0;
-    if !glyph.is_empty() {
-        ui.font.sized(1.2).draw_centered(cr, glyph, x0 + 8.0, r.1 + r.3 / 2.0, fg);
-    }
-    ui.font.draw(cr, label, x0 + gw, r.1 + r.3 / 2.0, fg);
-}
-
 fn draw(xc: &Xc, win: u32, gc: u32, ui: &Ui, st: &St) -> Res<()> {
-    let p = &ui.p;
+    let k = &ui.k;
     let surf = x::new_surface(W as u16, H as u16);
     {
         let cr = cairo::Context::new(&surf)?;
-        x::panel_bg(&cr, W, H, p.base, p.surface1);
-        x::set(&cr, p.lavender.mix(p.base, 0.35));
-        cr.set_line_width(1.5);
-        x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-        cr.stroke()?;
-
-        // ---- header: send icon, title, who we are
-        let (ax, ay) = (PAD + 20.0, PAD + 22.0);
-        x::set(&cr, p.accent.mix(p.base, 0.78));
-        cr.arc(ax, ay, 20.0, 0.0, std::f64::consts::TAU);
-        cr.fill()?;
-        ui.icon.draw_centered(&cr, G_SEND, ax + 1.0, ay, p.accent);
-        ui.bold.draw(&cr, "Send with LocalSend", ax + 32.0, ay - 9.0, p.text);
-        let sub = format!("You're “{}”{}", ui.alias, if ui.on { " · receiving" } else { " · not receiving" });
-        ui.small.draw_clipped(&cr, &sub, ax + 32.0, ay + 10.0, W - ax - 32.0 - 80.0, p.overlay1);
-        let (kw, _) = ui.small.measure(&cr, "Esc");
-        let kx = W - PAD - kw - 10.0;
-        fill_rounded(&cr, kx, ay - 9.0, kw + 10.0, 18.0, 5.0, p.surface0);
-        ui.small.draw(&cr, "Esc", kx + 5.0, ay, p.subtext1);
-
+        k.frame(&cr, W, H);
         match &st.browse {
-            None => draw_main(&cr, ui, st)?,
-            Some(b) => draw_browser(&cr, ui, st, b)?,
+            None => {
+                k.head(&cr, W, G_SEND, k.p.accent, "Send with LocalSend", &format!("You're “{}” · {}", ui.alias, if ui.on { "receiving" } else { "not receiving" }), "");
+                draw_main(&cr, k, st)?;
+            }
+            Some(b) => {
+                k.head(&cr, W, G_FOLDER, k.p.blue, "Choose files", &short_path(&b.dir), "");
+                draw_browser(&cr, k, st, b)?;
+            }
         }
     }
     xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -673,62 +664,36 @@ fn draw(xc: &Xc, win: u32, gc: u32, ui: &Ui, st: &St) -> Res<()> {
     Ok(())
 }
 
-fn label(cr: &cairo::Context, ui: &Ui, text: &str, y: f64) {
-    ui.small.bold().draw(cr, text, PAD + 2.0, y, ui.p.overlay1);
+/// What's going, in a few words: "3 files", "your message".
+fn what(st: &St) -> String {
+    match (st.files.len(), &st.text) {
+        (_, Some(t)) if t.contains('\n') => "the text".into(),
+        (_, Some(_)) => "your message".into(),
+        (1, _) => st.files[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        (n, _) => format!("{n} files"),
+    }
 }
 
-fn draw_main(cr: &cairo::Context, ui: &Ui, st: &St) -> Res<()> {
-    let p = &ui.p;
+fn draw_main(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+    let p = &k.p;
     // ---- what
-    label(cr, ui, "SEND", WHAT_Y - 12.0);
-    fill_rounded(cr, PAD, WHAT_Y, W - PAD * 2.0, WHAT_H, 14.0, p.mantle);
+    k.caption(cr, EDGE, 88.0, "1  What");
+    let cy = WHAT_Y + WHAT_H / 2.0;
     if st.files.is_empty() && st.text.is_none() {
-        let [fb, cb, tb] = what_buttons();
-        chip(cr, ui, fb, G_FOLDER, "Files", p.surface0, p.text);
-        chip(cr, ui, cb, G_CLIP, "Clipboard", p.surface0, p.text);
-        chip(cr, ui, tb, G_TYPE, "Message", p.surface0, p.text);
+        for (r, (glyph, name)) in what_buttons().into_iter().zip([(G_FOLDER, "Files"), (G_CLIP, "Clipboard"), (G_TYPE, "Message")]) {
+            k.card(cr, r.0, r.1, r.2, r.3);
+            let tw = 24.0 + k.f.measure(cr, name).0;
+            let x0 = r.0 + (r.2 - tw) / 2.0;
+            k.i.draw_centered(cr, glyph, x0 + 7.0, cy, p.accent);
+            k.f.draw(cr, name, x0 + 24.0, cy, p.text);
+        }
     } else if let (Some(t), true) = (&st.text, st.typing || st.text.as_ref().is_some_and(|t| !t.contains('\n'))) {
         // the message, as a text field (editable while typing)
         let cb = change_button();
-        let f = (PAD + 12.0, WHAT_Y + 12.0, cb.0 - PAD - 22.0, WHAT_H - 24.0);
-        fill_rounded(cr, f.0, f.1, f.2, f.3, 10.0, p.base);
-        if st.typing {
-            x::set(cr, p.accent.mix(p.base, 0.25));
-            cr.set_line_width(1.5);
-            x::rounded(cr, f.0 + 0.75, f.1 + 0.75, f.2 - 1.5, f.3 - 1.5, 10.0);
-            cr.stroke()?;
-        }
-        let cy = f.1 + f.3 / 2.0;
-        ui.font.sized(1.15).draw_centered(cr, G_TYPE, f.0 + 18.0, cy, if st.typing { p.accent } else { p.overlay1 });
-        let (tx, tw) = (f.0 + 36.0, f.2 - 46.0);
-        if t.is_empty() {
-            ui.font.draw(cr, "Type a message…", tx, cy, p.overlay0);
-            if st.typing {
-                fill_rounded(cr, tx, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
-            }
-        } else {
-            // show the end of what's typed, so the cursor stays in view
-            let shown: String = {
-                let flat = t.replace('\n', " ⏎ ");
-                let mut v: Vec<char> = flat.chars().collect();
-                while v.len() > 1 && ui.font.measure(cr, &v.iter().collect::<String>()).0 > tw - 6.0 {
-                    v.remove(0);
-                }
-                v.into_iter().collect()
-            };
-            let w = ui.font.draw(cr, &shown, tx, cy, p.text);
-            if st.typing {
-                fill_rounded(cr, tx + w + 1.0, cy - 9.0, 2.0, 18.0, 1.0, p.accent);
-            }
-        }
-        chip(cr, ui, cb, "", "Clear", p.surface0, p.subtext1);
+        k.field(cr, EDGE, cy - FIELD / 2.0, cb.0 - EDGE - 8.0, G_TYPE, &t.replace('\n', " ⏎ "), "Type a message", if st.typing { FieldState::Typing } else { FieldState::Rest });
+        k.right(cr, "Clear", W - EDGE, cy, p.accent);
     } else {
-        let (icx, icy) = (PAD + 32.0, WHAT_Y + WHAT_H / 2.0);
-        x::set(cr, p.peach.mix(p.base, 0.8));
-        cr.arc(icx, icy, 18.0, 0.0, std::f64::consts::TAU);
-        cr.fill()?;
-        let tx = PAD + 60.0;
-        let tw = change_button().0 - tx - 10.0;
+        k.card(cr, INSET, WHAT_Y, W - INSET * 2.0, WHAT_H);
         let (glyph, title, sub) = match &st.text {
             Some(t) => {
                 let first: String = t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(120).collect();
@@ -744,143 +709,106 @@ fn draw_main(cr: &cairo::Context, ui: &Ui, st: &St) -> Res<()> {
                 }
             }
         };
-        ui.icon.sized(0.85).draw_centered(cr, glyph, icx, icy, p.peach);
-        ui.bold.draw_clipped(cr, &title, tx, icy - 9.0, tw, p.text);
-        ui.small.draw_clipped(cr, &sub, tx, icy + 10.0, tw, p.subtext0);
-        chip(cr, ui, change_button(), "", if st.text.is_some() { "Clear" } else { "Change" }, p.surface0, p.subtext1);
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), glyph, p.peach, k.card);
+        let rw = k.right(cr, if st.text.is_some() { "Clear" } else { "Change" }, W - EDGE, cy, p.accent);
+        k.two(cr, 64.0, cy, W - EDGE - rw - 64.0 - 14.0, &title, &sub, RowState::Rest);
     }
 
-    // ---- devices
-    label(cr, ui, "NEARBY", DEV_Y - 12.0);
-    if st.scanning {
-        let dots = ".".repeat(1 + (st.tick % 3) as usize);
-        let s = format!("looking{dots}");
-        let (sw, _) = ui.small.measure(cr, "looking...");
-        ui.small.draw(cr, &s, W - PAD - sw, DEV_Y - 12.0, p.overlay0);
-    }
+    // ---- who
+    let dots = ".".repeat(1 + (st.tick % 3) as usize);
+    let found = st.peers.iter().filter(|p| p.online).count();
+    let right = if st.scanning && found == 0 { format!("looking{dots}") } else { format!("{found} nearby") };
+    k.caption_right(cr, W, 180.0, "2  Who", &right);
     if st.peers.is_empty() {
-        let cy = DEV_Y + ROW_H * 2.0 - 10.0;
-        ui.icon.sized(1.3).draw_centered(cr, G_PHONE, W / 2.0, cy - 36.0, p.surface2);
         let t = if st.scanning { "Looking for devices…" } else { "No devices found" };
-        let (tw, _) = ui.bold.measure(cr, t);
-        ui.bold.draw(cr, t, (W - tw) / 2.0, cy, p.subtext1);
-        for (i, l) in ["Open LocalSend on your phone or computer.", "It has to be on the same Wi-Fi as this PC."].iter().enumerate() {
-            let (lw, _) = ui.small.measure(cr, l);
-            ui.small.draw(cr, l, (W - lw) / 2.0, cy + 22.0 + i as f64 * 17.0, p.overlay1);
-        }
+        k.empty(cr, W, (DEV_Y + H - FOOT) / 2.0 - 6.0, G_PHONE, t, "Open LocalSend on your phone or computer.\nIt has to be on the same Wi-Fi as this one.");
     }
     let colours = [p.blue, p.green, p.mauve, p.peach];
+    let ready = has_content(st);
     for (row, (i, d)) in st.peers.iter().enumerate().skip(st.top).take(ROWS).enumerate() {
-        let y = DEV_Y + row as f64 * ROW_H;
-        let h = ROW_H - 6.0;
-        let (sel, hot) = (i == st.sel, st.hover == Some(i));
-        let c = if d.online { colours[i % colours.len()] } else { p.overlay0 };
-        fill_rounded(cr, PAD, y, W - PAD * 2.0, h, 12.0, if sel || hot { p.surface0 } else { p.mantle });
-        if sel {
-            x::set(cr, p.accent.mix(p.base, 0.3));
-            cr.set_line_width(1.5);
-            x::rounded(cr, PAD + 0.75, y + 0.75, W - PAD * 2.0 - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-        }
-        let (icx, icy) = (PAD + 26.0, y + h / 2.0);
-        x::set(cr, c.mix(p.base, 0.8));
-        cr.arc(icx, icy, 16.0, 0.0, std::f64::consts::TAU);
-        cr.fill()?;
-        ui.font.sized(1.25).draw_centered(cr, d.glyph(), icx, icy, c);
-        let tx = PAD + 52.0;
-        let tw = star_button(row).0 - tx - 6.0;
-        ui.bold.draw_clipped(cr, &d.alias, tx, icy - 8.0, tw, if d.online { p.text } else { p.subtext0 });
+        let y = DEV_Y + row as f64 * ROW;
+        // nothing to send yet: the first step is above, so no row asks for attention
+        let s = RowState::of(i == st.sel && ready, st.hover == Some(i) || (i == st.sel && !ready));
+        let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, s);
+        let cy = y + ROW / 2.0;
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), d.glyph(), if d.online { colours[i % colours.len()] } else { k.quiet }, bg);
         let mut model = if d.device_model.is_empty() { d.ip.clone() } else { format!("{} · {}", d.device_model, d.ip) };
         if !d.online {
-            model = format!("not seen yet · {model}");
+            model = format!("Not seen yet · {}", d.ip);
         }
-        ui.small.draw_clipped(cr, &model, tx, icy + 9.0, tw, p.overlay1);
+        let mut right = W - EDGE;
+        if s.lit() {
+            k.btn(cr, send_button(row), "Send", BtnKind::Main, st.hover == Some(i), false);
+            right = send_button(row).0;
+        }
         // ★ for favourites (☆ to make one, on the row you're on)
-        let sb = star_button(row);
-        if d.fav || sel || hot {
-            let (g, sc) = if d.fav { (G_STAR, p.yellow) } else { (G_STAR_O, p.overlay1) };
-            ui.font.sized(1.25).draw_centered(cr, g, sb.0 + sb.2 / 2.0, sb.1 + sb.3 / 2.0, sc);
+        if d.fav || s != RowState::Rest {
+            let sb = star_button(row);
+            let cx = if s.lit() { sb.0 + sb.2 / 2.0 } else { W - EDGE - 9.0 };
+            let (g, sc) = if d.fav { (G_STAR, p.yellow) } else { (G_STAR_O, p.subtext0) };
+            k.i.draw_centered(cr, g, cx, cy, sc);
+            right = cx - 14.0;
         }
-        if sel || hot {
-            let r = (W - PAD - 64.0, y + (h - 26.0) / 2.0, 54.0, 26.0);
-            let ready = has_content(st);
-            chip(cr, ui, r, "", "Send", if ready { p.accent } else { p.surface1 }, if ready { p.crust } else { p.overlay1 });
-        }
+        k.two(cr, 64.0, cy, right - 64.0 - 8.0, &d.alias, &model, s);
     }
-    // more devices than fit: a thin scrollbar
-    if st.peers.len() > ROWS {
-        let track = ROWS as f64 * ROW_H - 6.0;
-        let bh = (track * ROWS as f64 / st.peers.len() as f64).max(20.0);
-        let by = DEV_Y + (track - bh) * st.top as f64 / (st.peers.len() - ROWS) as f64;
-        fill_rounded(cr, W - 7.0, by, 3.0, bh, 1.5, p.surface2);
-    }
+    k.scroll(cr, W, DEV_Y, ROWS as f64 * ROW, st.top, ROWS, st.peers.len());
 
-    // ---- footer
-    let (line, c) = match (&st.note, st.typing) {
-        (Some(n), _) => (n.clone(), p.peach),
-        (None, true) => (
-            match st.peers.get(st.sel) {
-                Some(d) => format!("⏎ send to {} · Esc stop typing · Ctrl+U clear", d.alias),
-                None => "Esc stop typing · Ctrl+U clear".to_string(),
-            },
-            p.overlay1,
-        ),
-        (None, false) => ("j/k · ⏎ send · f files · c clipboard · i type · s ★ · q".to_string(), p.overlay0),
-    };
-    let (lw, _) = ui.small.measure(cr, &line);
-    ui.small.draw(cr, &line, (W - lw) / 2.0, H - FOOT / 2.0 - 2.0, c);
+    // ---- the key line
+    let to = st.peers.get(st.sel).map(|d| d.alias.clone());
+    match (&st.note, st.typing) {
+        (Some(n), _) if !ready => k.foot(cr, W, H, n, p.peach, &[("f", "files"), ("c", "clipboard"), ("i", "type"), ("?", "all keys")]),
+        (Some(n), _) => k.foot(cr, W, H, n, p.peach, &[("⏎", "send"), ("?", "all keys")]),
+        (_, true) => match to {
+            Some(d) => k.foot(cr, W, H, &format!("To {d}"), p.accent, &[("⏎", "send"), ("Esc", "stop typing")]),
+            None => k.foot(cr, W, H, "", p.accent, &[("Esc", "stop typing")]),
+        },
+        _ if !ready => k.foot(cr, W, H, "Pick what to send first", p.subtext0, &[("f", "files"), ("c", "clipboard"), ("?", "all keys")]),
+        _ => match to {
+            Some(d) => k.foot(cr, W, H, &format!("{} to {d}", what(st)), p.accent, &[("⏎", "send"), ("s", "star"), ("?", "all keys")]),
+            None => k.foot(cr, W, H, "Waiting for a device", p.subtext0, &[("x", "start over"), ("?", "all keys")]),
+        },
+    }
     Ok(())
 }
 
-fn draw_browser(cr: &cairo::Context, ui: &Ui, st: &St, b: &Browser) -> Res<()> {
-    let p = &ui.p;
-    // ---- path bar: up, where, Done
-    fill_rounded(cr, PAD, 84.0, 28.0, 28.0, 8.0, p.surface0);
-    ui.bold.draw_centered(cr, "‹", PAD + 14.0, 97.0, p.subtext1);
-    let done = done_button();
-    ui.font.draw_clipped(cr, &short_path(&b.dir), PAD + 38.0, 98.0, done.0 - PAD - 48.0, p.subtext1);
+fn draw_browser(cr: &cairo::Context, k: &Kit, st: &St, b: &Browser) -> Res<()> {
+    let p = &k.p;
+    // ---- up, and done
+    let cy = TOP + BTN / 2.0;
+    k.i.draw_centered(cr, "\u{f0141}", EDGE + 5.0, cy, k.quiet);
     let n = st.files.len();
-    chip(cr, ui, done, "", &if n == 0 { "Back".to_string() } else { format!("Done ({n})") }, if n == 0 { p.surface0 } else { p.accent }, if n == 0 { p.subtext1 } else { p.crust });
+    k.f.draw(cr, "Up a folder", EDGE + 18.0, cy, p.subtext1);
+    k.btn(cr, done_button(), &if n == 0 { "Back".to_string() } else { format!("Done {n}") }, if n == 0 { BtnKind::Plain } else { BtnKind::Main }, false, false);
 
     // ---- the list
     if b.entries.is_empty() {
-        let t = "Nothing here";
-        let (tw, _) = ui.font.measure(cr, t);
-        ui.font.draw(cr, t, (W - tw) / 2.0, LIST_Y + 40.0, p.overlay1);
+        k.empty(cr, W, (LIST_Y + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
     }
     for (row, i) in (b.top..b.entries.len()).take(Browser::visible()).enumerate() {
         let e = &b.entries[i];
-        let y = LIST_Y + row as f64 * LINE_H;
-        let path = b.dir.join(&e.name);
-        let picked = !e.dir && st.files.contains(&path);
-        if i == b.sel || picked {
-            fill_rounded(cr, PAD, y + 1.0, W - PAD * 2.0, LINE_H - 2.0, 8.0, if picked { p.accent.mix(p.base, 0.82) } else { p.surface0 });
+        let y = LIST_Y + row as f64 * ROW1;
+        let picked = !e.dir && st.files.contains(&b.dir.join(&e.name));
+        let s = RowState::of(i == b.sel, false);
+        if picked && !s.lit() {
+            fill_rounded(cr, INSET, y, W - INSET * 2.0, ROW1, 8.0, p.accent.mix(p.base, 0.8));
+        } else {
+            k.row(cr, INSET, y, W - INSET * 2.0, ROW1, s);
         }
-        let cy = y + LINE_H / 2.0;
+        let cy = y + ROW1 / 2.0;
         let (g, c) = if picked {
-            (G_CHECK, p.accent)
+            (ui::G_CHECK, p.accent)
         } else if e.dir {
             (G_FOLDER, p.blue)
         } else {
-            (G_FILE, p.overlay1)
+            (G_FILE, k.quiet)
         };
-        ui.font.sized(1.15).draw_centered(cr, g, PAD + 16.0, cy, c);
-        let size = if e.dir { String::new() } else { human(e.size) };
-        let (sw, _) = ui.small.measure(cr, &size);
-        ui.font.draw_clipped(cr, &e.name, PAD + 34.0, cy, W - PAD * 2.0 - 50.0 - sw, if e.dir || picked { p.text } else { p.subtext1 });
-        ui.small.draw(cr, &size, W - PAD - 10.0 - sw, cy, p.overlay0);
+        k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
+        let sw = if e.dir { 0.0 } else { k.right(cr, &human(e.size), W - EDGE, cy, k.quiet_on(s)) };
+        k.one(cr, 48.0, cy, W - 48.0 - EDGE - sw - 10.0, &e.name, s);
     }
-    // a thin scrollbar when it doesn't all fit
-    let v = Browser::visible();
-    if b.entries.len() > v {
-        let track = H - FOOT - LIST_Y;
-        let h = (track * v as f64 / b.entries.len() as f64).max(24.0);
-        let y = LIST_Y + (track - h) * b.top as f64 / (b.entries.len() - v) as f64;
-        fill_rounded(cr, W - 6.0, y, 3.0, h, 1.5, p.surface2);
-    }
-    let line = "j/k move · l open · Space pick · h up · . hidden · Tab done";
-    let (lw, _) = ui.small.measure(cr, line);
-    ui.small.draw(cr, line, (W - lw) / 2.0, H - FOOT / 2.0 - 2.0, p.overlay0);
+    k.scroll(cr, W, LIST_Y, Browser::visible() as f64 * ROW1, b.top, Browser::visible(), b.entries.len());
+    let left = if n == 0 { String::new() } else { format!("{n} picked") };
+    k.foot(cr, W, H, &left, p.accent, &[("Space", "pick"), ("h", "up"), ("Tab", "done"), ("?", "all keys")]);
     Ok(())
 }
 
@@ -890,10 +818,9 @@ mod tests {
 
     #[test]
     fn rows_are_found() {
-        assert_eq!(device_at(PAD + 5.0, DEV_Y + 5.0, 3), Some(0));
-        assert_eq!(device_at(PAD + 5.0, DEV_Y + ROW_H + 5.0, 3), Some(1));
-        assert_eq!(device_at(PAD + 5.0, DEV_Y + ROW_H * 3.0 + 5.0, 3), None);
-        assert_eq!(device_at(PAD + 5.0, DEV_Y + ROW_H - 2.0, 3), None); // the gap
+        assert_eq!(device_at(EDGE + 5.0, DEV_Y + 5.0, 3), Some(0));
+        assert_eq!(device_at(EDGE + 5.0, DEV_Y + ROW + 5.0, 3), Some(1));
+        assert_eq!(device_at(EDGE + 5.0, DEV_Y + ROW * 3.0 + 5.0, 3), None);
     }
 
     #[test]

@@ -36,21 +36,21 @@ fn missing(app: &App) -> Vec<String> {
 }
 
 pub(super) fn page(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Terminal", "kitty and the shell in it — light: no clock, no framework");
-    let card = R::new(area.x - 14.0, y + 2.0, area.w + 28.0, 104.0);
+    let mut y = title(ui, area, "Terminal", "kitty and the shell in it");
+    let card = R::new(area.x - 12.0, y, area.w + 24.0, 104.0);
     preview(ui, app, card);
     y = card.y + card.h + 16.0;
 
     section(ui, area, &mut y, "Kitty");
-    let desc = if app.cfg.i3.compositor { "Below 100% the wallpaper shows through" } else { "Needs the compositor (Appearance page)" };
+    let desc = if app.cfg.i3.compositor { "Below 100 % the wallpaper shows through" } else { "Needs the compositor (Appearance page)" };
     let cy = row(ui, area, &mut y, "Background opacity", desc);
     let mut o = app.cfg.term.opacity.clamp(0.5, 1.0);
     let sr = R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0);
     if ui.slider("termopacity", sr, &mut o, 0.5, 1.0, 0.02) {
         app.cfg.term.opacity = (o * 100.0).round() / 100.0;
     }
-    ui.text_right(&ui.f.bold, &format!("{:.0}%", app.cfg.term.opacity.clamp(0.5, 1.0) * 100.0), right(area), cy, ui.p.text);
-    y += 8.0;
+    ui.text_right(&ui.f.bold, &format!("{:.0} %", app.cfg.term.opacity.clamp(0.5, 1.0) * 100.0), right(area), cy, ui.p.text);
+    y += 12.0;
 
     section(ui, area, &mut y, "Shell");
     let cy = row(ui, area, &mut y, "Shell", "zsh with Dusk's prompt and tools · bash as it is");
@@ -61,8 +61,8 @@ pub(super) fn page(ui: &mut Ui, app: &mut App, area: R) {
         let desc = if busy { "Installing in the background (mod+i); Apply when it's done".to_string() } else { format!("Not installed yet: {}", need.join(", ")) };
         let cy = row(ui, area, &mut y, "Install what's missing", &desc);
         if busy {
-            ui.text_right(&ui.f.body, "Installing…", right(area), cy, ui.p.overlay1);
-        } else if ui.button("terminstall", R::new(right(area) - 96.0, cy - 14.0, 96.0, 28.0), "Install", true) {
+            ui.text_right(&ui.f.body, "Installing…", right(area), cy, ui.p.overlay2);
+        } else if ui.button("terminstall", R::new(right(area) - 96.0, cy - 16.0, 96.0, 32.0), "Install", true) {
             app.status = match dusk_pkg::submit(dusk_pkg::Job::new("install", need, false)) {
                 Ok(()) => ("Installing in the background (mod+i shows it); Apply when it's done".into(), false),
                 Err(e) => (format!("Couldn't start the install: {e}"), true),
@@ -85,7 +85,7 @@ pub(super) fn page(ui: &mut Ui, app: &mut App, area: R) {
         let cy = row(ui, area, &mut y, "Vim keys", "Esc for normal mode on the command line; the arrow points back");
         ui.toggle("termvim", right(area), cy, &mut app.cfg.term.vim);
     }
-    y += 8.0;
+    y += 12.0;
 
     section(ui, area, &mut y, "Dropdown terminal");
     let cy = row(ui, area, &mut y, "Side", "mod+` shows and hides it: full height at a side, or across the top");
@@ -116,7 +116,7 @@ fn preview(ui: &mut Ui, app: &App, r: R) {
     let t = &app.cfg.term;
     let cr = ui.cr;
     let _ = cr.save();
-    rounded(cr, r, 12.0);
+    rounded(cr, r, 8.0);
     cr.clip();
     let bands = [p.accent, p.blue, p.mauve, p.teal, p.peach, p.pink];
     let bw = r.w / bands.len() as f64;
@@ -130,7 +130,7 @@ fn preview(ui: &mut Ui, app: &App, r: R) {
     cr.set_source_rgba(br, bg, bb, t.opacity.clamp(0.5, 1.0));
     let _ = cr.paint();
     let _ = cr.restore();
-    ui.stroke(r, 12.0, p.surface1, 1.0);
+    ui.stroke(r, 8.0, p.surface1, 1.0);
 
     let a = p.ansi;
     let zsh = t.shell == "zsh";
@@ -168,6 +168,6 @@ fn preview(ui: &mut Ui, app: &App, r: R) {
     }
     let hint = if zsh && t.fzf { "Ctrl+R history  ·  Ctrl+T files  ·  Alt+C folders  ·  Ctrl+Shift+F scrollback" } else { "" };
     if !hint.is_empty() {
-        ui.text(&ui.f.small, hint, x0, l3, p.overlay1);
+        ui.f.small.draw_clipped(ui.cr, hint, x0, l3, r.w - 36.0, p.overlay2);
     }
 }

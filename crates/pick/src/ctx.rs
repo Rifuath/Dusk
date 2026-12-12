@@ -13,24 +13,48 @@
 //! Keys: j k move · ⏎ / l open or start · h back · n new · e edit · x remove · w this week ·
 //! 1–9 jump · Esc / q back or close. In a form: j k move · ⏎ / i type (⏎ on Schedule opens the
 //! picker: h l days and times, space a day, w a e weekdays / all / weekend, n x add / remove) · h l change ·
-//! Ctrl+S save · Esc cancel; while typing ⏎ done, Ctrl+V paste, Ctrl+U clear.
+//! Ctrl+S save · ? every key · Esc cancel; while typing ⏎ done, Ctrl+V paste, Ctrl+U clear.
 
 use crate::Args;
 use dusk_core::ctx::{self as c, Active, CtxSettings, SessSettings, Upcoming};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::path::Path;
 
 const W: f64 = 460.0;
-const PAD: f64 = 16.0;
-/// Where the rows start (under the header).
-const TOP: f64 = 72.0;
-const ROW: f64 = 48.0;
-const FROW: f64 = 40.0;
-const FOOT: f64 = 40.0;
+/// A form's fields: their height, where they start, and where their values do.
+const FROW: f64 = 44.0;
+const FORM_Y: f64 = 78.0;
+const VX: f64 = 180.0;
+const VW: f64 = W - EDGE - VX;
+/// The three answers of a choice: the context's, on, off.
+const TRI: [f64; 3] = [132.0, 64.0, 64.0];
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("h", "back"), ("1-9", "that one")]),
+    ("Contexts", &[("⏎", "open or start"), ("n", "a new one"), ("e", "edit it"), ("x", "remove it"), ("w", "this week")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+const RUN_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("⏎", "choose"), ("1-9", "that one")]),
+    ("This session", &[("e", "end it"), ("n", "today's notes"), ("c", "ask Claude"), ("o", "today's folder"), ("s", "switch")]),
+    ("Anywhere", ui::ANYWHERE),
+];
+const FORM_KEYS: &[ui::Keys] = &[
+    ("Fields", &[("j/k", "down, up"), ("g/G", "first, buttons"), ("h/l", "change it"), ("⏎", "type or change"), ("i", "type"), ("c", "clear and type"), ("C-s", "save")]),
+    ("Typing", &[("⏎", "done"), ("Tab", "next field"), ("C-v", "paste"), ("C-u", "clear"), ("C-w", "a word back")]),
+    ("Anywhere", &[("?", "this list"), ("Esc", "cancel")]),
+];
+const SCHED_KEYS: &[ui::Keys] = &[
+    ("Days", &[("h/l", "left, right"), ("Space", "on or off"), ("1-7", "that day"), ("w", "weekdays"), ("e", "weekend"), ("a", "every day")]),
+    ("Times", &[("h/l", "15 minutes"), ("H/L", "an hour"), ("0-9", "type it: 930"), ("n", "another time"), ("x", "remove it")]),
+    ("Anywhere", &[("j/k", "down, up"), ("C-s", "save"), ("?", "this list"), ("Esc", "done")]),
+];
+
 const MAX_ROWS: usize = 8;
 
 const G_CTX: &str = "\u{f024b}";
@@ -227,14 +251,12 @@ struct St {
     editing: bool,
     armed: bool,
     note: Option<(String, Rgb)>,
-    /// Clickable chips this frame (Edit / Remove on the selected row; Cancel / Save).
+    /// Clickable chips this frame (Cancel / Save, the picker's days and times).
     chips: Vec<(f64, f64, f64, f64, Chip)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Chip {
-    Edit,
-    Remove,
     Cancel,
     Save,
     /// The picker: a day of a card, a time of a card (1 start, 2 end), Add, Done, remove a card.
@@ -294,13 +316,12 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
                 r.item = Some((cx.name.clone(), None));
                 v.push(r);
             }
-            v.push(row(G_ADD, p.green, "New context".into(), "College, Work, a hobby…".into(), Act::NewCtx));
+            v.push(row(G_ADD, p.overlay2, "New context".into(), "College, Work, a hobby…".into(), Act::NewCtx));
             let n = week.len();
             v.push(row(G_NOTES, p.lavender, "Notes".into(), "Every note, #tags and what's coming up".into(), Act::Notes));
             v.push(row(G_WEEK, p.blue, "This week".into(), if n == 0 { "Nothing scheduled".into() } else { plural(n, "class", "classes") }, Act::Week));
         }
         View::Ctx(name) => {
-            v.push(row(G_BACK, p.overlay1, "Back".into(), "All contexts".into(), Act::Back));
             let Some(cx) = c::context(name) else { return v };
             let week = c::upcoming(now, 7);
             let mut ss = c::sessions(&cx);
@@ -313,7 +334,7 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
                 if let Some(d) = s.days().first() {
                     sub.push_str(&format!(" · last {}", c::when(*d, today)));
                 }
-                let mut r = row(&cx.s.icon, colour(p, i), s.name.clone(), sub, Act::Start(cx.name.clone(), s.name.clone()));
+                let mut r = row(G_PLAY, colour(p, i), s.name.clone(), sub, Act::Start(cx.name.clone(), s.name.clone()));
                 r.item = Some((cx.name.clone(), Some(s.name.clone())));
                 let running = active.as_ref().is_some_and(|a| a.context == cx.name && a.session == s.name);
                 if running {
@@ -324,7 +345,7 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
                 }
                 v.push(r);
             }
-            v.push(row(G_ADD, p.green, "New session".into(), "Mathematics, a weekly meeting…".into(), Act::NewSession(cx.name.clone())));
+            v.push(row(G_ADD, p.overlay2, "New session".into(), "Mathematics, a weekly meeting…".into(), Act::NewSession(cx.name.clone())));
             v.push(row(G_GEAR, p.overlay2, format!("{} settings", cx.name), "Icon, downloads, screenshots, reminders".into(), Act::EditCtx(cx.name.clone())));
         }
         View::Running => {
@@ -358,7 +379,6 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             v.push(row(G_SWITCH, p.sky, "Switch session".into(), "This one ends when you start another".into(), Act::Switch));
         }
         View::Week => {
-            v.push(row(G_BACK, p.overlay1, "Back".into(), "All contexts".into(), Act::Back));
             let ctxs = c::contexts();
             for u in c::upcoming(now, 7) {
                 let i = ctxs.iter().position(|x| x.name == u.ctx).unwrap_or(0);
@@ -376,11 +396,11 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             v.push(row(G_ARCHIVE, p.yellow, "Move to the archive".into(), "Off the menu · the files stay in ~/Context/.archive".into(), Act::Archive));
             let mut r = row(G_TRASH, p.red, "Delete for good".into(), format!("Removes the folder and its {}", plural(*files, "file", "files")), Act::Forever);
             if st.armed {
-                r.sub = "Press again to delete it — this can't be undone".into();
+                r.sub = "This can't be undone".into();
                 r.sub_color = Some(p.red);
             }
             v.push(r);
-            v.push(row(G_BACK, p.overlay1, "Back".into(), "Keep it".into(), Act::Back));
+            v.push(row(G_BACK, p.overlay2, "Keep it".into(), "Nothing changes".into(), Act::Back));
         }
         View::Form(_) | View::Sched(_) => {}
     }
@@ -421,7 +441,7 @@ fn ctx_form(old: Option<&str>, back: View) -> Form {
         old: old.map(String::from),
         fields: vec![
             text("Name", "Its folder: ~/Context/<name>", old.unwrap_or(""), "College"),
-            Field { label: "Icon", hint: "In the bar while a session runs · h l to choose", kind: FKind::Icon(icon) },
+            Field { label: "Icon", hint: "In the bar while a session runs", kind: FKind::Icon(icon) },
             t("Name screenshots", "Asks for a name after each one (new sessions)", s.shot_label),
             t("PDF at the end", "The day's screenshots in one PDF (new sessions)", s.pdf),
             t("Move downloads", "New downloads and saved pictures move to the day's folder", s.downloads),
@@ -440,7 +460,7 @@ fn session_form(ctx: &str, old: Option<&str>, back: View) -> Form {
         old: old.map(String::from),
         fields: vec![
             text("Name", leak(format!("Its folder: ~/Context/{ctx}/<name>")), old.unwrap_or(""), "Mathematics"),
-            Field { label: "Schedule", hint: "⏎ picks the days and times · empty: none", kind: FKind::Schedule(c::group_slots(&c::parse_schedule(&s.schedule).unwrap_or_default())) },
+            Field { label: "Schedule", hint: "The days and times of the class", kind: FKind::Schedule(c::group_slots(&c::parse_schedule(&s.schedule).unwrap_or_default())) },
             Field { label: "Name screenshots", hint: "Asks for a name after each one", kind: FKind::Tri { value: s.shot_label, inherited: cs.shot_label } },
             Field { label: "PDF at the end", hint: "The day's screenshots in one PDF", kind: FKind::Tri { value: s.pdf, inherited: cs.pdf } },
         ],
@@ -502,51 +522,31 @@ fn save(f: &Form) -> Result<View, String> {
 
 // ------------------------------------------------------------------ drawing
 
-struct Fonts {
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
-    big: Font,
-}
-
-fn header(cr: &cairo::Context, fx: &Fonts, p: &Palette, icon: &str, solid: Option<Rgb>, title: &str, sub: &str) {
-    let (ix, iy) = (PAD + 22.0, PAD + 22.0);
-    let col = solid.unwrap_or(p.accent);
-    x::set(cr, if solid.is_some() { col } else { col.mix(p.base, 0.8) });
-    cr.arc(ix, iy, 22.0, 0.0, std::f64::consts::TAU);
-    let _ = cr.fill();
-    fx.big.draw_centered(cr, icon, ix, iy, if solid.is_some() { p.crust } else { col });
-    // the Esc chip
-    let (ew, _) = fx.small.measure(cr, "Esc");
-    let (cw, _) = fx.small.measure(cr, "close");
-    let cx = W - PAD - cw;
-    fx.small.draw(cr, "close", cx, iy, p.overlay1);
-    fill_rounded(cr, cx - ew - 18.0, iy - 10.0, ew + 12.0, 20.0, 5.0, p.surface0);
-    fx.small.draw(cr, "Esc", cx - ew - 12.0, iy, p.subtext1);
-    let tx = ix + 34.0;
-    let room = cx - ew - 26.0 - tx;
-    fx.bold.draw_clipped(cr, title, tx, iy - 9.0, room, p.text);
-    fx.small.draw_clipped(cr, sub, tx, iy + 10.0, room, p.overlay1);
-}
-
 fn list_h(n: usize) -> f64 {
     TOP + n.clamp(1, MAX_ROWS) as f64 * ROW + 8.0 + FOOT
 }
 
+fn form_btn_y(n: usize) -> f64 {
+    FORM_Y + n as f64 * FROW + 10.0
+}
+
 fn form_h(n: usize) -> f64 {
-    TOP + n as f64 * FROW + 34.0 + 34.0 + 10.0 + FOOT
+    form_btn_y(n) + BTN + 16.0 + FOOT
 }
 
 fn height(st: &St, p: &Palette) -> f64 {
     match &st.view {
         View::Form(f) => form_h(f.fields.len()),
         View::Sched(sc) => sched_h(sc.times.len()),
-        _ => list_h(rows(st, p).len()),
+        // room to say there is nothing
+        _ => list_h(match rows(st, p).len() {
+            0 => 4,
+            n => n,
+        }),
     }
 }
 
-fn head_of(st: &St, p: &Palette) -> (String, Option<Rgb>, String, String) {
+fn head_of(st: &St, p: &Palette) -> (String, Rgb, String, String) {
     let now = c::now();
     match &st.view {
         View::Home => {
@@ -556,25 +556,26 @@ fn head_of(st: &St, p: &Palette) -> (String, Option<Rgb>, String, String) {
                 None if n == 0 => "In Normal · make a context for each part of your day".into(),
                 None => format!("In Normal · {}", plural(n, "context", "contexts")),
             };
-            (G_CTX.into(), Some(p.accent), "Contexts".into(), sub)
+            (G_CTX.into(), p.accent, "Contexts".into(), sub)
         }
         View::Ctx(name) => {
             let cx = c::context(name);
             let n = cx.as_ref().map(|x| c::sessions(x).len()).unwrap_or(0);
             let icon = cx.map(|x| x.s.icon).unwrap_or_else(|| G_CTX.into());
-            (icon, None, name.clone(), format!("{} · ⏎ starts one", plural(n, "session", "sessions")))
+            let c = c::contexts().iter().position(|x| x.name == *name).map_or(p.accent, |i| colour(p, i));
+            (icon, c, name.clone(), format!("{}", plural(n, "session", "sessions")))
         }
         View::Running => match c::active() {
             Some(a) => {
                 let (d, s) = counts(&a);
                 let since = chrono::DateTime::from_timestamp(a.started, 0).map(|t| t.with_timezone(&chrono::Local).format("%-H:%M").to_string()).unwrap_or_default();
-                (a.icon.clone(), Some(p.accent), format!("{} › {}", a.context, a.session), format!("since {since} · {} · {}", plural(d, "download", "downloads"), plural(s, "screenshot", "screenshots")))
+                (a.icon.clone(), p.accent, format!("{} › {}", a.context, a.session), format!("since {since} · {} · {}", plural(d, "download", "downloads"), plural(s, "screenshot", "screenshots")))
             }
-            None => (G_CTX.into(), Some(p.accent), "No session".into(), String::new()),
+            None => (G_CTX.into(), p.accent, "No session".into(), String::new()),
         },
         View::Week => {
             let n = c::upcoming(now, 7).len();
-            (G_WEEK.into(), None, "This week".into(), if n == 0 { "Give a session a schedule to see it here".into() } else { format!("{} · ⏎ starts one", plural(n, "class", "classes")) })
+            (G_WEEK.into(), p.blue, "This week".into(), if n == 0 { "The next seven days".into() } else { format!("{} in the next seven days", plural(n, "class", "classes")) })
         }
         View::Form(f) => {
             let what = match (&f.ctx, &f.old) {
@@ -583,22 +584,27 @@ fn head_of(st: &St, p: &Palette) -> (String, Option<Rgb>, String, String) {
                 (Some(cx), None) => format!("New session in {cx}"),
                 (Some(_), Some(o)) => format!("{o} settings"),
             };
-            let sub = if f.ctx.is_some() { "Left empty: the context's" } else { "Sessions here start with these" };
-            (if f.ctx.is_some() { G_PLAY.into() } else { G_GEAR.into() }, None, what, sub.into())
+            // what the lit field is for
+            let sub = match f.fields.get(st.sel) {
+                Some(fl) => fl.hint.to_string(),
+                None if f.ctx.is_some() => format!("Empty fields follow {}", f.ctx.as_deref().unwrap_or("")),
+                None => "Sessions here start with these".to_string(),
+            };
+            (if f.ctx.is_some() { G_PLAY.into() } else { G_GEAR.into() }, p.accent, what, sub)
         }
         View::Sched(sc) => {
             let name = field_text(&sc.form, 0);
             let title = if name.is_empty() { "Schedule".to_string() } else { format!("{name} · schedule") };
             let slots: Vec<c::Slot> = c::parse_schedule(&c::schedule_text(&sc.times)).unwrap_or_default();
-            let sub = if slots.is_empty() { "No class times yet · n adds one".to_string() } else { c::fmt_slots(&slots) };
-            (G_WEEK.into(), None, title, sub)
+            let sub = if slots.is_empty() { "No class times yet".to_string() } else { c::fmt_slots(&slots) };
+            (G_WEEK.into(), p.blue, title, sub)
         }
         View::Remove { ctx, session, .. } => {
             let (title, sub) = match session {
                 Some(s) => (format!("Remove {s}?"), format!("A session in {ctx}")),
                 None => (format!("Remove {ctx}?"), "A context, with all its sessions".to_string()),
             };
-            (G_TRASH.into(), None, title, sub)
+            (G_TRASH.into(), p.red, title, sub)
         }
     }
 }
@@ -616,267 +622,197 @@ fn counts(a: &Active) -> (usize, usize) {
     (n(&a.day.join("Download")), n(&a.day.join("Screenshots")))
 }
 
-fn draw(xc: &Xc, win: u32, gc: u32, st: &mut St, p: &Palette, fx: &Fonts, h: f64) -> Res<()> {
-    let surf = render(st, p, fx, h)?;
+fn draw(xc: &Xc, win: u32, gc: u32, st: &mut St, k: &Kit, h: f64) -> Res<()> {
+    let surf = render(st, k, h)?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
 }
 
-fn render(st: &mut St, p: &Palette, fx: &Fonts, h: f64) -> Res<cairo::ImageSurface> {
+fn render(st: &mut St, k: &Kit, h: f64) -> Res<cairo::ImageSurface> {
     let surf = x::new_surface(W as u16, h as u16);
     st.chips.clear();
-    {
-        let cr = cairo::Context::new(&surf)?;
-        x::panel_bg(&cr, W, h, p.base, p.surface1);
-        x::set(&cr, p.lavender.mix(p.base, 0.35));
-        cr.set_line_width(1.5);
-        x::rounded(&cr, 0.75, 0.75, W - 1.5, h - 1.5, 12.0);
-        cr.stroke()?;
-        let (icon, solid, title, sub) = head_of(st, p);
-        let is_remove = matches!(st.view, View::Remove { .. });
-        header(&cr, fx, p, &icon, if is_remove { None } else { solid }, &title, &sub);
-        let footer;
-        if let View::Form(f) = &st.view {
-            let f = f.clone();
-            footer = draw_form(&cr, st, &f, p, fx, h);
-        } else if let View::Sched(sc) = &st.view {
-            let sc = (**sc).clone();
-            footer = draw_sched(&cr, st, &sc, p, fx);
-        } else {
-            let rs = rows(st, p);
-            footer = draw_rows(&cr, st, &rs, p, fx);
-        }
-        let (text, col) = match &st.note {
-            Some((t, c)) => (t.clone(), *c),
-            None => (footer, p.overlay0),
-        };
-        let (tw, _) = fx.small.measure(&cr, &text);
-        fx.small.draw_clipped(&cr, &text, ((W - tw) / 2.0).max(PAD), h - FOOT / 2.0 - 2.0, W - PAD * 2.0, col);
+    let cr = cairo::Context::new(&surf)?;
+    let danger = matches!(st.view, View::Remove { .. });
+    k.frame_in(&cr, W, h, if danger { k.p.red.mix(k.p.base, 0.35) } else { k.p.lavender.mix(k.p.base, 0.35) });
+    let (icon, c, title, sub) = head_of(st, &k.p);
+    k.head(&cr, W, &icon, c, &title, &sub, "");
+    let (left, c, keys) = if let View::Form(f) = &st.view {
+        let f = f.clone();
+        draw_form(&cr, st, &f, k)
+    } else if let View::Sched(sc) = &st.view {
+        let sc = (**sc).clone();
+        draw_sched(&cr, st, &sc, k)
+    } else {
+        let rs = rows(st, &k.p);
+        draw_rows(&cr, st, &rs, k)
+    };
+    match &st.note {
+        Some((t, c)) => k.foot(&cr, W, h, t, *c, &[("?", "all keys")]),
+        None => k.foot(&cr, W, h, &left, c, &keys),
     }
+    drop(cr);
     Ok(surf)
 }
 
-fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], p: &Palette, fx: &Fonts) -> String {
+/// What the key line says: what's lit, its colour, and the keys.
+type Foot = (String, Rgb, Vec<(&'static str, &'static str)>);
+
+fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], k: &Kit) -> Foot {
+    let p = &k.p;
     if rs.is_empty() {
-        return "Esc close".into();
+        k.empty(cr, W, TOP + 2.0 * ROW + 8.0, G_WEEK, "Nothing scheduled", "Give a session its days and times,\nand its classes show up here.");
     }
     for (vi, (i, r)) in rs.iter().enumerate().skip(st.scroll).take(MAX_ROWS).enumerate() {
         let y = TOP + vi as f64 * ROW;
-        let (x0, w) = (PAD - 6.0, W - PAD * 2.0 + 12.0);
-        let on = i == st.sel;
-        let hov = st.hover == Some(i);
-        let danger = r.act == Act::Forever && st.armed && on;
-        if danger {
-            fill_rounded(cr, x0, y + 2.0, w, ROW - 4.0, 10.0, p.red.mix(p.base, 0.2));
-        } else if on {
-            fill_rounded(cr, x0, y + 2.0, w, ROW - 4.0, 10.0, p.surface0);
-        } else if hov {
-            fill_rounded(cr, x0, y + 2.0, w, ROW - 4.0, 10.0, p.surface0.mix(p.base, 0.5));
-        }
-        let (ix, iy) = (PAD + 16.0, y + ROW / 2.0);
-        x::set(cr, r.color.mix(p.base, if on { 0.78 } else { 0.85 }));
-        cr.arc(ix, iy, 16.0, 0.0, std::f64::consts::TAU);
-        let _ = cr.fill();
-        fx.icon.draw_centered(cr, &r.icon, ix, iy, if on || hov { r.color } else { r.color.mix(p.overlay2, 0.35) });
-        // number keys
-        if vi < 9 {
-            let d = (vi + 1).to_string();
-            let (dw, _) = fx.small.measure(cr, &d);
-            fx.small.draw(cr, &d, W - PAD - dw, iy, p.overlay0);
-        }
-        let mut right = W - PAD - 22.0;
-        // Edit / Remove on the lit row
-        if on && r.item.is_some() && !matches!(st.view, View::Remove { .. }) {
-            for (label, chip) in [("Remove", Chip::Remove), ("Edit", Chip::Edit)] {
-                let (lw, _) = fx.small.measure(cr, label);
-                let cw = lw + 16.0;
-                let cx = right - cw;
-                let hot = st.hover == Some(i);
-                fill_rounded(cr, cx, iy - 11.0, cw, 22.0, 9.0, if hot { p.surface1 } else { p.surface1.mix(p.surface0, 0.5) });
-                fx.small.draw(cr, label, cx + 8.0, iy, if chip == Chip::Remove { p.red.mix(p.subtext1, 0.4) } else { p.subtext1 });
-                st.chips.push((cx, iy - 11.0, cw, 22.0, chip));
-                right = cx - 6.0;
-            }
-        } else if let Some((t, col)) = &r.tag {
-            let (tw, _) = fx.small.measure(cr, t);
-            fill_rounded(cr, right - tw - 14.0, iy - 10.0, tw + 14.0, 20.0, 10.0, col.mix(p.base, 0.75));
-            fx.small.draw(cr, t, right - tw - 7.0, iy, *col);
-            right -= tw + 20.0;
-        }
-        let tx = ix + 28.0;
-        let room = right - tx - 6.0;
-        let (tc, sc) = if danger { (p.crust, p.crust) } else { (if on { p.text } else { p.subtext1 }, r.sub_color.unwrap_or(p.overlay1)) };
-        (if on { &fx.bold } else { &fx.font }).draw_clipped(cr, &r.title, tx, iy - 8.0, room, tc);
-        fx.small.draw_clipped(cr, &r.sub, tx, iy + 10.0, room, sc);
+        let cy = y + ROW / 2.0;
+        let s = RowState::of(i == st.sel, st.hover == Some(i));
+        let armed = r.act == Act::Forever && st.armed && s.lit();
+        let bg = if armed {
+            let c = p.red.mix(p.base, 0.75);
+            fill_rounded(cr, INSET, y, W - INSET * 2.0, ROW, 8.0, c);
+            fill_rounded(cr, INSET, cy - 9.0, 3.0, 18.0, 1.5, p.red);
+            c
+        } else {
+            k.row(cr, INSET, y, W - INSET * 2.0, ROW, s)
+        };
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), &r.icon, r.color, bg);
+        // what it is now, or the number that picks it
+        let rw = match &r.tag {
+            Some((t, c)) => k.right(cr, t, W - EDGE, cy, *c),
+            None if vi < 9 => k.right(cr, &(vi + 1).to_string(), W - EDGE, cy, k.quiet_on(s)),
+            None => 0.0,
+        };
+        let room = W - EDGE - rw - 12.0 - 64.0;
+        k.b.draw_clipped(cr, if armed { "Delete it for good?" } else { &r.title }, 64.0, cy - 8.0, room, p.text);
+        k.s.draw_clipped(cr, &r.sub, 64.0, cy + 9.0, room, r.sub_color.unwrap_or(k.quiet_on(s)));
     }
-    // a scrollbar when it doesn't fit
-    if rs.len() > MAX_ROWS {
-        let track = MAX_ROWS as f64 * ROW;
-        let bh = (track * MAX_ROWS as f64 / rs.len() as f64).max(24.0);
-        let by = TOP + (track - bh) * st.scroll as f64 / (rs.len() - MAX_ROWS) as f64;
-        fill_rounded(cr, W - 7.0 - 3.0, by, 3.0, bh, 1.5, p.surface2);
-    }
+    k.scroll(cr, W, TOP, MAX_ROWS as f64 * ROW, st.scroll, MAX_ROWS, rs.len());
     let sel = rs.get(st.sel);
-    match &st.view {
-        View::Home => "j k · ⏎ open · n new · e edit · x remove · w week · q close".into(),
-        View::Ctx(_) => match sel.map(|r| &r.act) {
-            Some(Act::Start(..)) => "⏎ start · n new · e edit · x remove · h back".into(),
-            _ => "j k · ⏎ choose · n new session · h back".into(),
-        },
-        View::Running => "⏎ choose · e end · n notes · c Claude · o folder · s switch · q".into(),
-        View::Week => if rs.len() > 1 { "j k · ⏎ start · h back".into() } else { "Nothing scheduled · h back".into() },
-        View::Remove { .. } => if st.armed { "⏎ again deletes it · Esc keeps it".into() } else { "⏎ choose · Esc back".into() },
+    let name = sel.map(|r| r.title.clone()).unwrap_or_default();
+    let mut keys: Vec<(&'static str, &'static str)> = vec![];
+    let mut c = sel.and_then(|r| r.tag.as_ref()).map_or(p.subtext0, |t| t.1);
+    let left = match &st.view {
+        View::Home => {
+            keys.push(("⏎", "open"));
+            if sel.is_some_and(|r| r.item.is_some()) {
+                keys.extend([("e", "edit"), ("x", "remove")]);
+            } else {
+                keys.extend([("n", "new"), ("w", "week")]);
+            }
+            if sel.is_some_and(|r| r.act == Act::Normal && r.tag.is_some()) { "You are here".into() } else { name }
+        }
+        View::Ctx(_) => {
+            match sel.map(|r| &r.act) {
+                Some(Act::Start(..)) => keys.extend([("⏎", "start"), ("e", "edit"), ("x", "remove")]),
+                _ => keys.push(("⏎", "open")),
+            }
+            keys.push(("h", "back"));
+            return (name, c, keys);
+        }
+        View::Running => {
+            keys.extend([("⏎", "choose"), ("e", "end"), ("n", "notes")]);
+            name
+        }
+        View::Week => {
+            if sel.is_some() {
+                keys.push(("⏎", "start"));
+            }
+            keys.push(("h", "back"));
+            name
+        }
+        View::Remove { .. } if st.armed => {
+            return ("Everything in it goes".into(), p.red, vec![("⏎", "delete it"), ("Esc", "keep it")]);
+        }
+        View::Remove { .. } => {
+            keys.extend([("⏎", "choose"), ("Esc", "keep it")]);
+            c = p.subtext0;
+            return (name, c, keys);
+        }
         View::Form(_) | View::Sched(_) => String::new(),
-    }
+    };
+    keys.push(("?", "all keys"));
+    (left, c, keys)
 }
 
-fn draw_form(cr: &cairo::Context, st: &mut St, f: &Form, p: &Palette, fx: &Fonts, h: f64) -> String {
-    let label_w = 170.0;
-    let vx = PAD + label_w;
-    let vw = W - PAD - vx;
+fn draw_form(cr: &cairo::Context, st: &mut St, f: &Form, k: &Kit) -> Foot {
+    let p = &k.p;
     for (i, fl) in f.fields.iter().enumerate() {
-        let y = TOP + i as f64 * FROW;
+        let y = FORM_Y + i as f64 * FROW;
         let cy = y + FROW / 2.0;
-        let on = i == st.sel;
-        if on {
-            fill_rounded(cr, PAD - 6.0, y + 1.0, W - PAD * 2.0 + 12.0, FROW - 2.0, 10.0, p.surface0);
-        } else if st.hover == Some(i) {
-            fill_rounded(cr, PAD - 6.0, y + 1.0, W - PAD * 2.0 + 12.0, FROW - 2.0, 10.0, p.surface0.mix(p.base, 0.5));
-        }
-        (if on { &fx.bold } else { &fx.font }).draw_clipped(cr, fl.label, PAD + 4.0, cy, label_w - 12.0, if on { p.text } else { p.subtext1 });
+        let s = RowState::of(i == st.sel, st.hover == Some(i));
+        let bg = k.row(cr, INSET, y, W - INSET * 2.0, FROW, s);
+        k.one(cr, EDGE, cy, VX - EDGE - 8.0, fl.label, s);
         match &fl.kind {
             FKind::Text { value, placeholder } => {
-                let editing = on && st.editing;
-                let fh = 28.0;
-                fill_rounded(cr, vx, cy - fh / 2.0, vw, fh, fh / 2.0, p.mantle);
-                // the edge: accent while typing, a quiet line otherwise
-                x::set(cr, if editing { p.accent } else { p.surface1 });
-                cr.set_line_width(if editing { 1.5 } else { 1.0 });
-                x::rounded(cr, vx + 0.75, cy - fh / 2.0 + 0.75, vw - 1.5, fh - 1.5, fh / 2.0 - 0.75);
-                let _ = cr.stroke();
-                if value.is_empty() && !editing {
-                    fx.font.draw_clipped(cr, placeholder, vx + 12.0, cy, vw - 24.0, p.overlay0);
-                } else {
-                    // the end of a long value stays in sight while typing
-                    let (tw, _) = fx.font.measure(cr, value);
-                    let room = vw - 26.0;
-                    cr.save().ok();
-                    cr.rectangle(vx + 10.0, cy - fh / 2.0, room + 2.0, fh);
-                    cr.clip();
-                    let x0 = if editing && tw > room { vx + 12.0 - (tw - room) } else { vx + 12.0 };
-                    if editing || tw <= room {
-                        fx.font.draw(cr, value, x0, cy, p.text);
-                    } else {
-                        fx.font.draw_clipped(cr, value, x0, cy, room, p.text);
-                    }
-                    cr.restore().ok();
-                    if editing {
-                        fill_rounded(cr, (x0 + tw + 1.0).min(vx + vw - 12.0), cy - 8.0, 2.0, 16.0, 1.0, p.accent);
-                    }
-                }
+                let typing = s.lit() && st.editing;
+                k.field(cr, VX, y + 4.0, VW, "", value, placeholder, if typing { FieldState::Typing } else { FieldState::Rest });
             }
             FKind::Toggle(v) => {
-                let label = if *v { "On" } else { "Off" };
-                let (tw, th) = (36.0, 20.0);
-                let tx = vx + vw - tw;
-                fill_rounded(cr, tx, cy - th / 2.0, tw, th, th / 2.0, if *v { p.accent } else { p.surface1 });
-                x::set(cr, if *v { p.crust } else { p.overlay2 });
-                cr.arc(if *v { tx + tw - th / 2.0 } else { tx + th / 2.0 }, cy, th / 2.0 - 3.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-                fx.small.draw(cr, label, tx - fx.small.measure(cr, label).0 - 10.0, cy, p.overlay1);
+                k.switch(cr, W - EDGE - 36.0, cy - 10.0, *v);
+                k.right(cr, if *v { "On" } else { "Off" }, W - EDGE - 46.0, cy, if *v { p.text } else { k.quiet_on(s) });
             }
             FKind::Tri { value, inherited } => {
-                let ctxs = format!("Context's ({})", if *inherited { "on" } else { "off" });
-                let i = match value {
+                let on = match value {
                     None => 0,
                     Some(true) => 1,
                     Some(false) => 2,
                 };
-                segmented(cr, fx, p, &[&ctxs, "On", "Off"], i, vx, vw, cy);
+                fill_rounded(cr, VX, cy - 16.0, VW, 32.0, 8.0, if bg == p.base { k.card } else { p.crust });
+                let mut x0 = VX;
+                let same = format!("Same: {}", if *inherited { "on" } else { "off" });
+                for (n, (w, t)) in TRI.iter().zip([same.as_str(), "On", "Off"]).enumerate() {
+                    if n == on {
+                        fill_rounded(cr, x0 + 2.0, cy - 14.0, w - 4.0, 28.0, 6.0, p.surface1);
+                    }
+                    k.centred(cr, if n == on { &k.sb } else { &k.s }, t, x0 + w / 2.0, cy, if n == on { p.text } else { p.subtext0 });
+                    x0 += w;
+                }
             }
             FKind::Schedule(t) => {
                 let slots: Vec<c::Slot> = c::parse_schedule(&c::schedule_text(t)).unwrap_or_default();
-                let fh = 28.0;
-                fill_rounded(cr, vx, cy - fh / 2.0, vw, fh, fh / 2.0, p.mantle);
-                x::set(cr, if on { p.accent.mix(p.base, 0.35) } else { p.surface1 });
-                cr.set_line_width(1.0);
-                x::rounded(cr, vx + 0.5, cy - fh / 2.0 + 0.5, vw - 1.0, fh - 1.0, fh / 2.0 - 0.5);
-                let _ = cr.stroke();
-                fx.font.draw_centered(cr, G_WEEK, vx + 16.0, cy, if slots.is_empty() { p.overlay0 } else { p.blue });
-                if slots.is_empty() {
-                    fx.font.draw_clipped(cr, "None · ⏎ to pick", vx + 30.0, cy, vw - 40.0, p.overlay0);
-                } else {
-                    fx.small.draw_clipped(cr, &c::fmt_slots(&slots), vx + 30.0, cy, vw - 40.0, p.text);
-                }
+                k.field(cr, VX, y + 4.0, VW, G_WEEK, &if slots.is_empty() { String::new() } else { fit(cr, k, &c::fmt_slots(&slots), VW - 62.0) }, "None", FieldState::Rest);
+                k.i.draw_centered(cr, ui::G_MORE, VX + VW - 16.0, cy, k.quiet);
             }
             FKind::Icon(sel) => {
-                let n = c::ICONS.len();
-                let step = vw / n as f64;
-                for (k, (g, _)) in c::ICONS.iter().enumerate() {
-                    let gx = vx + step * k as f64 + step / 2.0;
-                    if k == *sel {
-                        x::set(cr, p.accent.mix(p.base, 0.7));
-                        cr.arc(gx, cy, step / 2.0 + 1.0, 0.0, std::f64::consts::TAU);
+                let step = VW / c::ICONS.len() as f64;
+                for (n, (g, _)) in c::ICONS.iter().enumerate() {
+                    let gx = VX + step * (n as f64 + 0.5);
+                    if n == *sel {
+                        x::set(cr, p.accent.mix(bg, 0.75));
+                        cr.arc(gx, cy, 13.0, 0.0, std::f64::consts::TAU);
                         let _ = cr.fill();
                     }
-                    fx.font.draw_centered(cr, g, gx, cy, if k == *sel { p.accent } else { p.overlay1 });
+                    k.f.draw_centered(cr, g, gx, cy, if n == *sel { p.accent } else { k.quiet_on(s) });
                 }
             }
         }
     }
-    // Cancel · Save
-    // the lit field's hint, full width, then the buttons
-    let hint = f.fields.get(st.sel).map(|fl| fl.hint).unwrap_or("");
-    fx.small.draw_clipped(cr, hint, PAD + 4.0, TOP + f.fields.len() as f64 * FROW + 14.0, W - PAD * 2.0 - 8.0, p.overlay1);
-    let by = TOP + f.fields.len() as f64 * FROW + 34.0;
-    let bw = 100.0;
     let n = f.fields.len();
-    for (k, (label, chip)) in [("Cancel", Chip::Cancel), ("Save", Chip::Save)].into_iter().enumerate() {
-        let bx = W - PAD - bw * (2 - k) as f64 - 8.0 * (1 - k) as f64;
-        let focused = st.sel == n + k;
-        let primary = chip == Chip::Save;
-        let (bg, fg) = match (primary, focused) {
-            (true, true) => (p.accent.mix(p.text, 0.12), p.crust),
-            (true, false) => (p.accent, p.crust),
-            (false, true) => (p.surface1, p.text),
-            (false, false) => (p.surface0, p.subtext0),
-        };
-        fill_rounded(cr, bx, by, bw, 34.0, 10.0, bg);
-        if focused {
-            x::set(cr, if primary { p.accent } else { p.overlay1 });
-            cr.set_line_width(1.5);
-            x::rounded(cr, bx - 3.0, by - 3.0, bw + 6.0, 40.0, 13.0);
-            let _ = cr.stroke();
-        }
-        let ff = if primary { &fx.bold } else { &fx.font };
-        let (lw, _) = ff.measure(cr, label);
-        ff.draw(cr, label, bx + (bw - lw) / 2.0, by + 17.0, fg);
-        st.chips.push((bx, by, bw, 34.0, chip));
+    let by = form_btn_y(n);
+    for (i, (label, chip)) in [("Cancel", Chip::Cancel), ("Save", Chip::Save)].into_iter().enumerate() {
+        let r = (224.0 + 112.0 * i as f64, by, 104.0, BTN);
+        k.btn(cr, r, label, if chip == Chip::Save { BtnKind::Main } else { BtnKind::Plain }, false, st.sel == n + i);
+        st.chips.push((r.0, r.1, r.2, r.3, chip));
     }
-    let _ = h;
-    match f.fields.get(st.sel).map(|fl| &fl.kind) {
-        Some(FKind::Text { .. }) if st.editing => "typing · ⏎ done · Ctrl+V paste · Ctrl+U clear".into(),
-        Some(FKind::Text { .. }) => "j k · ⏎ or i type · Ctrl+S save · Esc cancel".into(),
-        Some(FKind::Schedule(_)) => "j k · ⏎ or l pick days and times · Ctrl+S save · Esc cancel".into(),
-        Some(_) => "j k · h l or ⏎ change · Ctrl+S save · Esc cancel".into(),
-        None => "h l · ⏎ press · Esc cancel".into(),
-    }
+    let fl = f.fields.get(st.sel);
+    let keys = match fl.map(|fl| &fl.kind) {
+        Some(FKind::Text { .. }) if st.editing => vec![("Tab", "next"), ("C-s", "save"), ("Esc", "stop typing")],
+        Some(FKind::Text { .. }) => vec![("⏎", "type"), ("C-s", "save"), ("Esc", "cancel"), ("?", "keys")],
+        Some(FKind::Schedule(_)) => vec![("⏎", "pick"), ("C-s", "save"), ("Esc", "cancel"), ("?", "keys")],
+        Some(_) => vec![("l", "change"), ("C-s", "save"), ("Esc", "cancel"), ("?", "keys")],
+        None => vec![("⏎", if st.sel == n { "cancel" } else { "save" }), ("?", "all keys")],
+    };
+    (fl.map_or(String::new(), |fl| fl.label.into()), p.subtext0, keys)
 }
 
-fn segmented(cr: &cairo::Context, fx: &Fonts, p: &Palette, opts: &[&str], sel: usize, vx: f64, vw: f64, cy: f64) {
-    let widths: Vec<f64> = opts.iter().map(|o| fx.small.measure(cr, o).0 + 18.0).collect();
-    let total: f64 = widths.iter().sum::<f64>() + 4.0;
-    let mut x0 = vx + vw - total;
-    fill_rounded(cr, x0, cy - 13.0, total, 26.0, 9.0, p.mantle);
-    x0 += 2.0;
-    for (k, (o, w)) in opts.iter().zip(&widths).enumerate() {
-        if k == sel {
-            fill_rounded(cr, x0, cy - 11.0, *w, 22.0, 7.0, p.accent);
-        }
-        fx.small.draw(cr, o, x0 + 9.0, cy, if k == sel { p.crust } else { p.subtext0 });
-        x0 += w;
+/// The start of a long text, with "…" where it stops.
+fn fit(cr: &cairo::Context, k: &Kit, t: &str, w: f64) -> String {
+    let mut s = t.to_string();
+    while k.f.measure(cr, &s).0 > w && s.chars().count() > 2 {
+        s = format!("{}…", s.chars().take(s.chars().count() - 2).collect::<String>().trim_end());
     }
+    s
 }
 
 // ------------------------------------------------------------------ running it
@@ -889,16 +825,15 @@ enum Out {
 }
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let fx = Fonts { bold: font.bold(), small: font.sized(0.88), icon: font.sized(1.2), big: font.sized(1.5), font };
+    let kit = Kit::new(cfg);
+    let p = kit.p.clone();
     let mut st = St { view: if c::active().is_some() { View::Running } else { View::Home }, sel: 0, scroll: 0, hover: None, editing: false, armed: false, note: None, chips: vec![] };
     let _ = std::fs::create_dir_all(c::root());
     let mut h = height(&st, &p);
     let mut rect = crate::place(&xc, args, W as u16, h as u16);
     let (win, gc) = xc.popup(rect, "dusk contexts")?;
     let keymap = Keymap::load(&xc)?;
-    draw(&xc, win, gc, &mut st, &p, &fx, h)?;
+    draw(&xc, win, gc, &mut st, &kit, h)?;
     let mut then: Option<Box<dyn FnOnce()>> = None;
     loop {
         // while Claude works, the menu shows its steps: look again every second
@@ -918,13 +853,24 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Some(xc.conn.wait_for_event()?)
         };
         let Some(ev) = ev else {
-            draw(&xc, win, gc, &mut st, &p, &fx, h)?;
+            draw(&xc, win, gc, &mut st, &kit, h)?;
             continue;
         };
+        let Some(ev) = kit.event(&xc, &keymap, ev) else { continue };
         let out = match ev {
             Event::Expose(_) => Out::Stay,
             Event::KeyPress(e) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                if k == Key::Char('?') && !st.editing {
+                    let (name, keys) = match &st.view {
+                        View::Form(_) => ("Settings", FORM_KEYS),
+                        View::Sched(_) => ("the schedule", SCHED_KEYS),
+                        View::Running => ("this session", RUN_KEYS),
+                        _ => ("Contexts", KEYS),
+                    };
+                    kit.open_help(&xc, win, name, keys)?;
+                    continue;
+                }
                 st.note = None;
                 key(&mut st, &p, k, ctrl)
             }
@@ -970,7 +916,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(h as u32))?;
             let _ = xc.round_corners(win, W as u16, h as u16, 12);
         }
-        draw(&xc, win, gc, &mut st, &p, &fx, h)?;
+        draw(&xc, win, gc, &mut st, &kit, h)?;
     }
     let _ = xc.conn.destroy_window(win);
     let _ = xc.conn.flush();
@@ -982,12 +928,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 
 /// The row (or field) under the pointer.
 fn hit(st: &St, p: &Palette, x: f64, y: f64) -> Option<usize> {
-    if !(0.0..=W).contains(&x) || y < TOP {
+    if !(INSET..W - INSET).contains(&x) || y < TOP {
         return None;
     }
     match &st.view {
         View::Form(f) => {
-            let i = ((y - TOP) / FROW).floor() as usize;
+            let i = ((y - FORM_Y) / FROW).floor() as usize;
             (i < f.fields.len()).then_some(i)
         }
         _ => {
@@ -1102,16 +1048,16 @@ fn act(st: &mut St, p: &Palette, a: Act) -> Out {
 }
 
 /// `e` / `x` on the lit row.
-fn edit_or_remove(st: &mut St, p: &Palette, chip: Chip) -> Out {
+fn edit_or_remove(st: &mut St, p: &Palette, edit: bool) -> Out {
     let rs = rows(st, p);
     let Some((cx, sess)) = rs.get(st.sel).and_then(|r| r.item.clone()) else { return Out::Stay };
     let here = st.view.clone();
-    match chip {
-        Chip::Edit => match &sess {
+    match edit {
+        true => match &sess {
             Some(s) => go(st, View::Form(session_form(&cx, Some(s), here))),
             None => go(st, View::Form(ctx_form(Some(&cx), here))),
         },
-        _ => {
+        false => {
             let dir = match &sess {
                 Some(s) => c::root().join(&cx).join(s),
                 None => c::root().join(&cx),
@@ -1135,10 +1081,13 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
     let rs = rows(st, p);
     let n = rs.len();
     let in_list = matches!(st.view, View::Home | View::Ctx(_));
+    let asking = st.armed;
     if !matches!(k, Key::Enter | Key::Char(' ' | 'l') | Key::Right) {
         st.armed = false;
     }
     match k {
+        // asked to delete: Esc keeps it
+        Key::Escape if asking => return Out::Stay,
         Key::Escape | Key::Char('q') => return back(st),
         Key::Char('h') | Key::Left | Key::Backspace => {
             if !matches!(st.view, View::Home | View::Running) {
@@ -1173,8 +1122,8 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
             return act(st, p, a);
         }
         Key::Char('w') if matches!(st.view, View::Home) => return act(st, p, Act::Week),
-        Key::Char('e') if in_list => return edit_or_remove(st, p, Chip::Edit),
-        Key::Char('x') if in_list => return edit_or_remove(st, p, Chip::Remove),
+        Key::Char('e') if in_list => return edit_or_remove(st, p, true),
+        Key::Char('x') if in_list => return edit_or_remove(st, p, false),
         // the running session's own letters
         Key::Char('e') if matches!(st.view, View::Running) => return act(st, p, Act::End),
         Key::Char('o') if matches!(st.view, View::Running) => return act(st, p, Act::OpenFolder),
@@ -1188,14 +1137,13 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
 }
 
 fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
-    // chips first (Edit / Remove on a row, Cancel / Save)
+    // chips first (Cancel / Save)
     let chip = st.chips.iter().find(|(cx, cy, cw, ch, _)| x >= *cx && x <= cx + cw && y >= *cy && y <= cy + ch).map(|c| c.4);
     if let View::Sched(_) = st.view {
         return sched_click(st, p, chip, button);
     }
     if button == 1 {
         match chip {
-            Some(Chip::Edit | Chip::Remove) => return edit_or_remove(st, p, chip.unwrap()),
             Some(Chip::Cancel) => return back(st),
             Some(Chip::Save) => return form_save(st, p),
             _ => {}
@@ -1206,6 +1154,23 @@ fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
         st.sel = i;
         st.editing = false;
         if button == 1 {
+            // a click on one of the answers (or icons) takes that one
+            let View::Form(f) = &mut st.view else { return Out::Stay };
+            match &mut f.fields[i].kind {
+                FKind::Tri { value, .. } if x >= VX => {
+                    *value = match x - VX {
+                        d if d < TRI[0] => None,
+                        d if d < TRI[0] + TRI[1] => Some(true),
+                        _ => Some(false),
+                    };
+                    return Out::Stay;
+                }
+                FKind::Icon(n) if x >= VX => {
+                    *n = (((x - VX) / (VW / c::ICONS.len() as f64)) as usize).min(c::ICONS.len() - 1);
+                    return Out::Stay;
+                }
+                _ => {}
+            }
             return form_change(st, p, true);
         }
         if button == 3 {
@@ -1218,7 +1183,7 @@ fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
     match button {
         1 => rs.get(i).map(|r| r.act.clone()).map_or(Out::Stay, |a| act(st, p, a)),
         // right-click: edit it
-        3 => edit_or_remove(st, p, Chip::Edit),
+        3 => edit_or_remove(st, p, true),
         _ => Out::Stay,
     }
 }
@@ -1268,7 +1233,7 @@ fn form_change(st: &mut St, p: &Palette, fwd: bool) -> Out {
             let form = f.clone();
             go(st, View::Sched(Box::new(Sched { form, times, focus: 0, day: 0, typed: String::new() })));
             if new {
-                st.note = Some(("Pick its days (space), then its times (h l)".into(), p.peach));
+                st.note = Some(("Pick its days, then its times".into(), p.peach));
             }
         }
     }
@@ -1353,7 +1318,7 @@ const CARD: f64 = 92.0;
 const CHIP: f64 = 36.0;
 
 fn sched_h(n: usize) -> f64 {
-    TOP + n as f64 * (CARD + 8.0) + 40.0 + 30.0 + FOOT
+    TOP + n as f64 * (CARD + 8.0) + 4.0 + BTN + 16.0 + FOOT
 }
 
 /// Back to the form with the times (ones without a day are dropped).
@@ -1406,113 +1371,78 @@ fn set_time(t: &mut c::Times, part: usize, v: u16) {
     }
 }
 
-fn draw_sched(cr: &cairo::Context, st: &mut St, sc: &Sched, p: &Palette, fx: &Fonts) -> String {
-    let (x0, w) = (PAD - 6.0, W - PAD * 2.0 + 12.0);
+fn draw_sched(cr: &cairo::Context, st: &mut St, sc: &Sched, k: &Kit) -> Foot {
+    let p = &k.p;
     let focus = sc.part();
     for (i, t) in sc.times.iter().enumerate() {
         let y = TOP + i as f64 * (CARD + 8.0);
-        let lit = focus.is_some_and(|(g, _)| g == i);
-        fill_rounded(cr, x0, y, w, CARD, 12.0, if lit { p.surface0 } else { p.mantle });
-        if lit {
-            x::set(cr, p.accent.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(cr, x0 + 0.75, y + 0.75, w - 1.5, CARD - 1.5, 11.25);
-            let _ = cr.stroke();
+        let s = RowState::of(focus.is_some_and(|(g, _)| g == i), false);
+        if s.lit() {
+            k.row(cr, INSET, y, W - INSET * 2.0, CARD, s);
+        } else {
+            k.card(cr, INSET, y, W - INSET * 2.0, CARD);
         }
-        // the days: M T W T F S S
+        // the days: Mo Tu We Th Fr Sa Su
         let dy = y + 26.0;
         for d in 0..7 {
-            let cx = PAD + 8.0 + d as f64 * (CHIP + 6.0);
+            let cx = EDGE + d as f64 * (CHIP + 8.0);
             let on = t.days[d];
-            let cur = focus == Some((i, 0)) && sc.day == d;
-            fill_rounded(cr, cx, dy - 14.0, CHIP, 28.0, 14.0, if on { p.accent } else if cur { p.surface1 } else { p.base });
-            if cur {
-                x::set(cr, if on { p.accent.mix(p.text, 0.4) } else { p.accent });
-                cr.set_line_width(1.5);
-                x::rounded(cr, cx - 3.0, dy - 17.0, CHIP + 6.0, 34.0, 17.0);
-                let _ = cr.stroke();
+            fill_rounded(cr, cx, dy - 14.0, CHIP, 28.0, 8.0, if on { p.accent } else { p.crust });
+            if focus == Some((i, 0)) && sc.day == d {
+                k.ring(cr, cx, dy - 14.0, CHIP, 28.0, 8.0);
             }
-            let label = &c::DAYS[d][..2];
-            let f = if on { &fx.bold } else { &fx.small };
-            let (lw, _) = f.measure(cr, label);
-            f.draw(cr, label, cx + (CHIP - lw) / 2.0, dy, if on { p.crust } else if cur { p.text } else { p.subtext0 });
+            k.centred(cr, if on { &k.sb } else { &k.s }, &c::DAYS[d][..2], cx + CHIP / 2.0, dy, if on { p.crust } else { p.subtext0 });
             st.chips.push((cx, dy - 14.0, CHIP, 28.0, Chip::Day(i, d)));
         }
-        let dt = t.days_text();
-        let (tw, _) = fx.small.measure(cr, &dt);
-        fx.small.draw(cr, &dt, x0 + w - tw - 14.0, dy, if t.days.iter().any(|d| *d) { p.overlay1 } else { p.peach });
+        let any = t.days.iter().any(|d| *d);
+        k.right(cr, &t.days_text(), W - EDGE, dy, if any { k.quiet_on(s) } else { p.peach });
         // the hours: from [9:00] to [10:30] · 1 h 30 min
         let ty = y + 66.0;
-        let mut tx = PAD + 8.0;
-        tx += fx.small.draw(cr, "from", tx, ty, p.overlay1) + 8.0;
+        let mut tx = EDGE;
+        tx += k.s.draw(cr, "From", tx, ty, k.quiet_on(s)) + 8.0;
         for part in [1usize, 2] {
             let cur = focus == Some((i, part));
+            let typing = cur && !sc.typed.is_empty();
             let v = if part == 1 { t.start } else { t.end };
-            let text = if cur && !sc.typed.is_empty() { sc.typed.clone() } else { c::fmt_time(v) };
-            let fw = 74.0;
-            fill_rounded(cr, tx, ty - 14.0, fw, 28.0, 14.0, if cur { p.base } else { p.base.mix(p.mantle, 0.5) });
-            x::set(cr, if cur { p.accent } else { p.surface1 });
-            cr.set_line_width(if cur { 1.5 } else { 1.0 });
-            x::rounded(cr, tx + 0.75, ty - 13.25, fw - 1.5, 26.5, 13.25);
-            let _ = cr.stroke();
-            let f = if cur { &fx.bold } else { &fx.font };
-            let (lw, _) = f.measure(cr, &text);
-            f.draw(cr, &text, tx + (fw - lw) / 2.0, ty, if cur && !sc.typed.is_empty() { p.accent } else { p.text });
-            if cur {
-                fx.small.draw_centered(cr, "\u{f0141}", tx + 10.0, ty, p.overlay1);
-                fx.small.draw_centered(cr, "\u{f0142}", tx + fw - 10.0, ty, p.overlay1);
+            let text = if typing { sc.typed.clone() } else { c::fmt_time(v) };
+            let fw = 76.0;
+            fill_rounded(cr, tx, ty - 14.0, fw, 28.0, 14.0, p.crust);
+            k.edge(cr, tx, ty - 14.0, fw, 28.0, 14.0, if cur { p.accent } else { p.overlay0 }, if cur { 2.0 } else { 1.0 });
+            let tw = k.f.measure(cr, &text).0;
+            k.centred(cr, &k.f, &text, tx + fw / 2.0, ty, p.text);
+            if typing {
+                k.caret(cr, tx + (fw + tw) / 2.0 + 1.0, ty);
             }
             st.chips.push((tx, ty - 14.0, fw, 28.0, Chip::Time(i, part)));
             tx += fw + 8.0;
             if part == 1 {
-                tx += fx.small.draw(cr, "to", tx, ty, p.overlay1) + 8.0;
+                tx += k.s.draw(cr, "to", tx, ty, k.quiet_on(s)) + 8.0;
             }
         }
-        fx.small.draw(cr, &length(t.start, t.end), tx + 4.0, ty, p.overlay1);
+        k.s.draw(cr, &length(t.start, t.end), tx + 4.0, ty, k.quiet_on(s));
         // remove this time (a small × on the right)
-        if sc.times.len() > 1 || t.days.iter().any(|d| *d) {
-            let bx = x0 + w - 30.0;
-            fx.font.draw_centered(cr, "\u{f0156}", bx + 10.0, ty, if lit { p.overlay2 } else { p.surface2 });
-            st.chips.push((bx, ty - 12.0, 22.0, 24.0, Chip::Drop(i)));
+        if sc.times.len() > 1 || any {
+            let bx = W - EDGE - 24.0;
+            k.i.draw_centered(cr, "\u{f0156}", bx + 17.0, ty, k.quiet_on(s));
+            st.chips.push((bx, ty - 14.0, 32.0, 28.0, Chip::Drop(i)));
         }
     }
     // + Add another time · Done
-    let ay = TOP + sc.times.len() as f64 * (CARD + 8.0);
-    let add_on = sc.focus == sc.add_at();
-    let done_on = sc.focus == sc.done_at();
-    let bw = 100.0;
-    let aw = w - bw - 8.0;
-    fill_rounded(cr, x0, ay, aw, 34.0, 10.0, if add_on { p.surface0 } else { p.base });
-    if add_on {
-        x::set(cr, p.green.mix(p.base, 0.35));
-        cr.set_line_width(1.5);
-        x::rounded(cr, x0 + 0.75, ay + 0.75, aw - 1.5, 32.5, 9.25);
-        let _ = cr.stroke();
-    }
-    fx.font.draw_centered(cr, G_ADD, x0 + 18.0, ay + 17.0, p.green);
-    fx.font.draw(cr, "Add another time", x0 + 34.0, ay + 17.0, if add_on { p.text } else { p.subtext0 });
-    st.chips.push((x0, ay, aw, 34.0, Chip::AddTime));
-    let bx = x0 + w - bw;
-    fill_rounded(cr, bx, ay, bw, 34.0, 10.0, if done_on { p.accent.mix(p.text, 0.12) } else { p.accent });
-    if done_on {
-        x::set(cr, p.accent);
-        cr.set_line_width(1.5);
-        x::rounded(cr, bx - 3.0, ay - 3.0, bw + 6.0, 40.0, 13.0);
-        let _ = cr.stroke();
-    }
-    let (lw, _) = fx.bold.measure(cr, "Done");
-    fx.bold.draw(cr, "Done", bx + (bw - lw) / 2.0, ay + 17.0, p.crust);
-    st.chips.push((bx, ay, bw, 34.0, Chip::Done));
+    let ay = TOP + sc.times.len() as f64 * (CARD + 8.0) + 4.0;
+    let add = (EDGE, ay, 164.0, BTN);
+    let done = (W - EDGE - 104.0, ay, 104.0, BTN);
+    k.btn(cr, add, "Add another time", BtnKind::Plain, false, sc.focus == sc.add_at());
+    k.btn(cr, done, "Done", BtnKind::Main, false, sc.focus == sc.done_at());
+    st.chips.push((add.0, add.1, add.2, add.3, Chip::AddTime));
+    st.chips.push((done.0, done.1, done.2, done.3, Chip::Done));
     // what the keys do right now
-    let hint = match focus {
-        Some((_, 0)) => "h l day · space on/off · 1–7 · w weekdays · a every day · e weekend",
-        Some(_) if !sc.typed.is_empty() => "typing a time (930 is 9:30, 1415 is 14:15) · ⏎ done",
-        Some((_, 1)) => "h l 15 min · H L 1 hour · or type 930 · the end moves along",
-        Some(_) => "h l 15 min · H L 1 hour · or type 1045",
-        None => "",
+    let (left, keys): (&str, Vec<_>) = match focus {
+        Some((_, 0)) => ("Days", vec![("h/l", "day"), ("Space", "on or off"), ("w", "weekdays"), ("?", "keys")]),
+        Some(_) if !sc.typed.is_empty() => ("930 is 9:30", vec![("⏎", "set it"), ("Esc", "never mind")]),
+        Some((_, part)) => (if part == 1 { "Starts" } else { "Ends" }, vec![("h/l", "15 min"), ("0-9", "type it"), ("x", "remove"), ("?", "keys")]),
+        None => ("", vec![("⏎", if sc.focus == sc.add_at() { "add" } else { "done" }), ("C-s", "save"), ("?", "all keys")]),
     };
-    fx.small.draw_clipped(cr, hint, PAD + 4.0, ay + 52.0, W - PAD * 2.0 - 8.0, p.overlay1);
-    "j k move · n add · x remove time · Esc done · Ctrl+S save".into()
+    (left.into(), p.subtext0, keys)
 }
 
 fn sched_key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
@@ -1672,13 +1602,11 @@ fn sched_click(st: &mut St, p: &Palette, chip: Option<Chip>, button: u8) -> Out 
 /// "Name this screenshot": a small box over the screen with the picture in it. The name
 /// typed (None: Esc or nothing typed, the time is used).
 pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurface) -> Res<Option<String>> {
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let fx = Fonts { bold: font.bold(), small: font.sized(0.88), icon: font.sized(1.2), big: font.sized(1.5), font };
+    let k = Kit::new(cfg);
     let (sw, sh) = (shot.width() as f64, shot.height() as f64);
-    let tw = W - PAD * 2.0;
+    let tw = W - EDGE * 2.0;
     let th = (tw * sh / sw.max(1.0)).min(220.0);
-    let h = TOP + th + 14.0 + 40.0 + FOOT;
+    let h = TOP + th + 12.0 + ui::FIELD + 16.0 + FOOT;
     let mon = xc.primary_monitor();
     let rect = x::Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.6) as i16, w: W as u16, h: h as u16 };
     let (win, gc) = xc.popup(rect, "dusk screenshot name")?;
@@ -1688,17 +1616,13 @@ pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurfac
         let surf = x::new_surface(W as u16, h as u16);
         {
             let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, h, p.base, p.surface1);
-            x::set(&cr, p.lavender.mix(p.base, 0.35));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, h - 1.5, 12.0);
-            cr.stroke()?;
-            header(&cr, &fx, &p, G_CAMERA, Some(p.accent), "Name this screenshot", &format!("{session} · copied to the clipboard"));
+            k.frame(&cr, W, h);
+            k.head(&cr, W, G_CAMERA, k.p.accent, "Name this screenshot", &format!("{session} · copied to the clipboard"), "");
             // the picture, fitted
             let s = (tw / sw).min(th / sh);
             let (dw, dh) = (sw * s, sh * s);
-            let (dx, dy) = (PAD + (tw - dw) / 2.0, TOP);
-            fill_rounded(&cr, PAD, TOP, tw, th, 10.0, p.mantle);
+            let (dx, dy) = (EDGE + (tw - dw) / 2.0, TOP);
+            fill_rounded(&cr, EDGE, TOP, tw, th, 8.0, k.card);
             cr.save()?;
             x::rounded(&cr, dx, dy, dw, dh, 8.0);
             cr.clip();
@@ -1708,22 +1632,9 @@ pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurfac
             cr.source().set_filter(cairo::Filter::Good);
             cr.paint()?;
             cr.restore()?;
-            // the name
-            let fy = TOP + th + 14.0;
-            let fh = 38.0;
-            fill_rounded(&cr, PAD, fy, tw, fh, fh / 2.0, p.mantle);
-            x::set(&cr, p.accent);
-            cr.set_line_width(1.5);
-            x::rounded(&cr, PAD + 0.75, fy + 0.75, tw - 1.5, fh - 1.5, fh / 2.0 - 0.75);
-            cr.stroke()?;
-            if typed.is_empty() {
-                fx.font.draw(&cr, &c::shot_name(session), PAD + 18.0, fy + fh / 2.0, p.overlay0);
-            }
-            let w = fx.font.draw_clipped(&cr, typed, PAD + 18.0, fy + fh / 2.0, tw - 40.0, p.text);
-            fill_rounded(&cr, PAD + 19.0 + w, fy + fh / 2.0 - 9.0, 2.0, 18.0, 1.0, p.accent);
-            let keys = "type a name · ⏎ save · Esc: the time as its name";
-            let (kw, _) = fx.small.measure(&cr, keys);
-            fx.small.draw(&cr, keys, (W - kw) / 2.0, h - FOOT / 2.0 - 2.0, p.overlay0);
+            k.field(&cr, EDGE, TOP + th + 12.0, tw, "", typed, &c::shot_name(session), FieldState::Typing);
+            let left = if typed.is_empty() { "Named by its time" } else { "" };
+            k.foot(&cr, W, h, left, k.p.subtext0, &[("⏎", "save"), ("Esc", "skip the name")]);
         }
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -1732,11 +1643,12 @@ pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurfac
     draw(&typed)?;
     let mut name = None;
     loop {
-        match xc.conn.wait_for_event()? {
+        let Some(ev) = k.event(xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        match ev {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
-                let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                match k {
+                let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                match key {
                     Key::Escape => break,
                     Key::Char('c' | '[') if ctrl => break,
                     Key::Enter => {
@@ -1776,20 +1688,17 @@ mod tests {
         let Some(dir) = std::env::var_os("DUSK_CTX_PNG") else { return };
         let dir = std::path::PathBuf::from(dir);
         let cfg = Config::load();
-        let p = cfg.palette();
-        let font = Font::new(&cfg.font);
-        let fx = Fonts { bold: font.bold(), small: font.sized(0.88), icon: font.sized(1.2), big: font.sized(1.5), font };
+        let kit = Kit::new(&cfg);
+        let p = kit.p.clone();
         let mut st = St { view: View::Home, sel: 0, scroll: 0, hover: None, editing: false, armed: false, note: None, chips: vec![] };
-        let mut snap = |st: &mut St, name: &str| {
+        let snap = |st: &mut St, name: &str| {
             let h = height(st, &p);
-            let s = render(st, &p, &fx, h).unwrap();
+            let s = render(st, &kit, h).unwrap();
             s.write_to_png(&mut std::fs::File::create(dir.join(format!("{name}.png"))).unwrap()).unwrap();
         };
         snap(&mut st, "1-home");
         go(&mut st, View::Ctx("College".into()));
         snap(&mut st, "2-context");
-        key(&mut st, &p, Key::Char('j'), false);
-        snap(&mut st, "3-context-sel");
         key(&mut st, &p, Key::Char('e'), false);
         key(&mut st, &p, Key::Char('j'), false);
         key(&mut st, &p, Key::Char('j'), false);
@@ -1804,7 +1713,7 @@ mod tests {
         go(&mut st, View::Week);
         snap(&mut st, "7-week");
         go(&mut st, View::Ctx("College".into()));
-        st.sel = 1;
+        st.sel = 0;
         key(&mut st, &p, Key::Char('x'), false);
         key(&mut st, &p, Key::Char('j'), false);
         key(&mut st, &p, Key::Enter, false);

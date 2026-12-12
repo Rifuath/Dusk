@@ -84,16 +84,16 @@ fn loupe_pos(px: i32, py: i32, sw: i32, sh: i32) -> (i32, i32) {
 }
 
 fn draw_loupe(cr: &cairo::Context, (ox, oy): (f64, f64), px: &Pixels, (cx, cy): (i32, i32), p: &Palette, font: &Font) -> Res<()> {
-    fill_rounded(cr, ox, oy, LOUPE_W, LOUPE_H, 10.0, p.base);
+    fill_rounded(cr, ox, oy, LOUPE_W, LOUPE_H, 12.0, p.base);
     x::set(cr, p.lavender.mix(p.base, 0.35));
     cr.set_line_width(1.5);
-    x::rounded(cr, ox + 0.75, oy + 0.75, LOUPE_W - 1.5, LOUPE_H - 1.5, 10.0);
+    x::rounded(cr, ox + 0.75, oy + 0.75, LOUPE_W - 1.5, LOUPE_H - 1.5, 11.25);
     cr.stroke()?;
 
     // the magnified pixels, clipped to a rounded square
     let (gx, gy) = (ox + PAD, oy + PAD);
     cr.save()?;
-    x::rounded(cr, gx, gy, GLASS, GLASS, 6.0);
+    x::rounded(cr, gx, gy, GLASS, GLASS, 8.0);
     cr.clip();
     let half = CELLS / 2;
     for j in 0..CELLS {
@@ -130,7 +130,7 @@ fn draw_loupe(cr: &cairo::Context, (ox, oy): (f64, f64), px: &Pixels, (cx, cy): 
     // swatch + hex
     let c = px.at(cx, cy);
     let ly = gy + GLASS + PAD;
-    fill_rounded(cr, gx, ly, GLASS, LABEL_H, 6.0, Rgb(c.0, c.1, c.2));
+    fill_rounded(cr, gx, ly, GLASS, LABEL_H, 8.0, Rgb(c.0, c.1, c.2));
     let label = hex(c);
     let (tw, _) = font.measure(cr, &label);
     font.draw(cr, &label, gx + (GLASS - tw) / 2.0, ly + LABEL_H / 2.0, ink(c));

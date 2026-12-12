@@ -437,6 +437,27 @@ impl Keymap {
         Ok(Keymap { min, per: r.keysyms_per_keycode, syms: r.keysyms })
     }
 
+    /// The key code and modifiers that type what a key chip says ("⏎", "x", "?", "Ctrl+D").
+    pub fn code_of(&self, name: &str) -> Option<(u8, KeyButMask)> {
+        let (name, mut state) = match name.strip_prefix("Ctrl+") {
+            Some(n) => (n.to_lowercase(), KeyButMask::CONTROL),
+            None => (name.to_string(), KeyButMask::default()),
+        };
+        let sym = match name.as_str() {
+            "⏎" => 0xff0d,
+            "Esc" => 0xff1b,
+            "Tab" => 0xff09,
+            "Space" => 0x20,
+            n if n.chars().count() == 1 => n.chars().next()? as u32,
+            _ => return None,
+        };
+        let i = self.syms.chunks(self.per as usize).enumerate().find_map(|(i, c)| c.iter().take(2).position(|s| *s == sym).map(|level| (i, level)))?;
+        if i.1 == 1 {
+            state |= KeyButMask::SHIFT;
+        }
+        Some((self.min + i.0 as u8, state))
+    }
+
     /// Returns (key, ctrl held).
     pub fn lookup(&self, code: u8, state: KeyButMask) -> (Key, bool) {
         let shift = state.contains(KeyButMask::SHIFT);

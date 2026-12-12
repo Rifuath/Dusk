@@ -8,7 +8,8 @@ use crate::helper::Outcome;
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::ui::{BtnKind, FieldState, Kit, BTN, EDGE, FOOT, G_ALERT};
+use dusk_core::x::{self, Font, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{Config, Rgb};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -16,10 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 440.0;
-const H: f64 = 300.0;
-const PAD: f64 = 20.0;
+/// With one line of why; a second one makes it taller.
+const H: f64 = 320.0;
+const LINE: f64 = 17.0;
 const BTN_W: f64 = 104.0;
-const BTN_H: f64 = 34.0;
 
 const G_SHIELD: &str = "\u{f099d}";
 const G_LOCK: &str = "\u{f033e}";
@@ -57,12 +58,12 @@ enum Status {
     Broken(String),
 }
 
-fn cancel_btn() -> (f64, f64, f64, f64) {
-    (W - PAD - BTN_W * 2.0 - 8.0, H - PAD - BTN_H, BTN_W, BTN_H)
+fn cancel_btn(h: f64) -> (f64, f64, f64, f64) {
+    (W - EDGE - BTN_W * 2.0 - 8.0, h - FOOT - 16.0 - BTN, BTN_W, BTN)
 }
 
-fn allow_btn() -> (f64, f64, f64, f64) {
-    (W - PAD - BTN_W, H - PAD - BTN_H, BTN_W, BTN_H)
+fn allow_btn(h: f64) -> (f64, f64, f64, f64) {
+    (W - EDGE - BTN_W, h - FOOT - 16.0 - BTN, BTN_W, BTN)
 }
 
 fn inside(r: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
@@ -92,17 +93,82 @@ fn wrap(cr: &cairo::Context, f: &Font, text: &str, width: f64, n: usize) -> Vec<
     lines
 }
 
+/// The popup as a picture.
+#[allow(clippy::too_many_arguments)]
+fn render(k: &Kit, req: &Request, why: &[String], h: f64, pass: &str, status: &Status, caps: bool, hover: Option<bool>) -> Res<cairo::ImageSurface> {
+    let p = &k.p;
+    let surf = x::new_surface(W as u16, h as u16);
+    let cr = cairo::Context::new(&surf)?;
+    let tone = if req.admin { p.peach } else { p.accent };
+    k.frame_in(&cr, W, h, if req.admin { tone } else { p.lavender }.mix(p.base, 0.35));
+
+    // ---- what, who and why
+    k.head(&cr, W, req.icon, tone, &req.title, why.first().map(String::as_str).unwrap_or(""), "");
+    if let Some(app) = &req.app {
+        let tx = 72.0 + k.t.measure(&cr, &req.title).0 + 10.0;
+        k.s.draw_clipped(&cr, app, tx, 29.0, W - EDGE - tx, k.quiet);
+    }
+    for (i, l) in why.iter().enumerate().skip(1) {
+        k.s.draw_clipped(&cr, l, 72.0, 49.0 + i as f64 * LINE, W - 72.0 - EDGE, k.quiet);
+    }
+    let y = h - H;
+
+    // ---- the command (pkexec), or the action's id
+    k.card(&cr, EDGE, y + 76.0, W - EDGE * 2.0, 40.0);
+    k.f.draw_clipped(&cr, &req.detail, EDGE + 12.0, y + 96.0, W - EDGE * 2.0 - 24.0, p.text);
+
+    // ---- password
+    k.s.draw(&cr, &req.label, EDGE, y + 140.0, p.subtext0);
+    let st = match status {
+        Status::Wrong(..) | Status::Broken(_) => FieldState::Wrong,
+        Status::Checking => FieldState::Checking,
+        Status::Idle => FieldState::Typing,
+    };
+    k.field_box(&cr, EDGE, y + 154.0, W - EDGE * 2.0, G_LOCK, st);
+    let (tx, cy) = (EDGE + 38.0, y + 172.0);
+    if *status == Status::Checking {
+        k.f.draw(&cr, "Checking…", tx, cy, p.subtext0);
+    } else {
+        // calm dots, capped (the exact length isn't shown past the cap)
+        let end = k.dots(&cr, tx, cy, pass.chars().count(), W - EDGE * 2.0 - 38.0 - 24.0);
+        k.caret(&cr, end + 1.0, cy);
+    }
+
+    // ---- what happened
+    let note: Option<(String, Rgb)> = match status {
+        Status::Wrong(_, Some(m)) => Some((m.clone(), p.red)),
+        Status::Wrong(1, None) => Some(("Wrong password, try again".into(), p.red)),
+        Status::Wrong(k, None) => Some((format!("Wrong password, {k} tries so far"), p.red)),
+        Status::Broken(m) => Some((m.clone(), p.red)),
+        Status::Idle if caps => Some(("Caps Lock is on".into(), p.peach)),
+        _ => None,
+    };
+    if let Some((m, c)) = note {
+        k.f.draw_centered(&cr, G_ALERT, EDGE + 6.0, y + 208.0, c);
+        k.s.draw_clipped(&cr, &m, EDGE + 18.0, y + 208.0, W - EDGE * 2.0 - 18.0, c);
+    }
+
+    k.btn(&cr, cancel_btn(h), "Cancel", BtnKind::Plain, hover == Some(false), false);
+    let ready = !pass.is_empty() && *status != Status::Checking;
+    k.btn(&cr, allow_btn(h), &req.ok, if ready { BtnKind::Main } else { BtnKind::Off }, ready && hover == Some(true), false);
+    let ok = req.ok.to_lowercase();
+    k.foot(&cr, W, h, if req.admin { "Forgotten as soon as it's used" } else { "" }, p.subtext0, &[("⏎", &ok), ("Esc", "cancel")]);
+    drop(cr);
+    Ok(surf)
+}
+
 /// Ask until `check` accepts what was typed (returns it), or until you cancel or the caller
 /// does (None).
 pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) -> Outcome) -> Res<Option<String>> {
     let cfg = Config::load();
-    let p = cfg.palette();
-    let font = Font::new(&cfg.font);
-    let bold = font.bold();
-    let big = bold.sized(1.15);
-    let small = font.sized(0.9);
-    let icon = font.sized(1.8);
-    let mono = Font::new(&format!("{} {}", cfg.font_parts().0, (cfg.font_parts().1 * 0.95).round()));
+    let k = Kit::new(&cfg);
+    let msg = if req.message.trim().is_empty() { "An app wants to change your system." } else { req.message.trim() };
+    let why = {
+        let s = x::new_surface(4, 4);
+        wrap(&cairo::Context::new(&s)?, &k.s, msg, W - 72.0 - EDGE, 2)
+    };
+    let more = (why.len().max(1) - 1) as f64 * LINE;
+    let h = H + more;
 
     // other Dusk popups (Packages) let go of the keyboard while this is up
     let _open = dusk_core::sys::prompt_open();
@@ -113,9 +179,9 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     // in the middle of the screen
     let rect = Rect {
         x: mon.x + ((mon.w as f64 - W) / 2.0) as i16,
-        y: mon.y + ((mon.h as f64 - H) / 2.0) as i16,
+        y: mon.y + ((mon.h as f64 - h) / 2.0) as i16,
         w: W as u16,
-        h: H as u16,
+        h: h as u16,
     };
     let (win, gc) = xc.popup(rect, "dusk auth")?;
     let keymap = Keymap::load(&xc)?;
@@ -139,95 +205,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     let mut caps = false;
     let mut hover: Option<bool> = None;
     let draw = |pass: &str, status: &Status, caps: bool, hover: Option<bool>| -> Res<()> {
-        let surf = x::new_surface(W as u16, H as u16);
-        {
-            let cr = cairo::Context::new(&surf)?;
-            x::panel_bg(&cr, W, H, p.base, p.surface1);
-            let tone = if req.admin { p.peach } else { p.accent };
-            x::set(&cr, tone.mix(p.base, 0.45));
-            cr.set_line_width(1.5);
-            x::rounded(&cr, 0.75, 0.75, W - 1.5, H - 1.5, 12.0);
-            cr.stroke()?;
-
-            // ---- shield, title, polkit's sentence
-            let (ix, iy) = (PAD + 24.0, PAD + 24.0);
-            x::set(&cr, tone.mix(p.base, 0.8));
-            cr.arc(ix, iy, 24.0, 0.0, std::f64::consts::TAU);
-            cr.fill()?;
-            icon.draw_centered(&cr, req.icon, ix, iy, tone);
-            let tx = PAD + 62.0;
-            let tw = big.draw(&cr, &req.title, tx, PAD + 12.0, p.text);
-            if let Some(app) = &req.app {
-                small.draw_clipped(&cr, &format!("· {app}"), tx + tw + 8.0, PAD + 12.0, W - PAD - tx - tw - 8.0, p.overlay1);
-            }
-            let msg = if req.message.trim().is_empty() { "An app wants to make changes to the system." } else { req.message.trim() };
-            for (i, l) in wrap(&cr, &small, msg, W - tx - PAD, 2).iter().enumerate() {
-                small.draw_clipped(&cr, l, tx, PAD + 34.0 + i as f64 * 16.0, W - tx - PAD, p.subtext0);
-            }
-
-            // ---- the command (pkexec), or the action's id
-            let by = 96.0;
-            fill_rounded(&cr, PAD, by, W - PAD * 2.0, 36.0, 10.0, p.mantle);
-            mono.draw_clipped(&cr, &req.detail, PAD + 12.0, by + 18.0, W - PAD * 2.0 - 24.0, if req.detail.starts_with("$ ") { p.text } else { p.subtext1 });
-
-            // ---- password
-            small.draw(&cr, &req.label, PAD + 2.0, 152.0, p.subtext1);
-            let (py, ph) = (164.0, 40.0);
-            let edge = match status {
-                Status::Wrong(..) | Status::Broken(_) => p.red,
-                Status::Checking => p.yellow,
-                Status::Idle if !pass.is_empty() => p.accent,
-                Status::Idle => p.surface2,
-            };
-            fill_rounded(&cr, PAD, py, W - PAD * 2.0, ph, ph / 2.0, p.mantle);
-            x::set(&cr, edge);
-            cr.set_line_width(1.5);
-            x::rounded(&cr, PAD + 0.75, py + 0.75, W - PAD * 2.0 - 1.5, ph - 1.5, ph / 2.0 - 0.75);
-            cr.stroke()?;
-            let cy = py + ph / 2.0;
-            font.sized(1.15).draw_centered(&cr, G_LOCK, PAD + 22.0, cy, if pass.is_empty() { p.overlay1 } else { edge });
-            let dx = PAD + 42.0;
-            let n = pass.chars().count();
-            if n == 0 {
-                font.draw(&cr, if *status == Status::Checking { "Checking…" } else { "Password" }, dx, cy, p.overlay0);
-            } else {
-                // calm dots, capped (the exact length isn't shown past the cap)
-                x::set(&cr, p.text);
-                for i in 0..n.min(((W - PAD - 16.0 - dx) / 13.0) as usize) {
-                    cr.arc(dx + 4.0 + i as f64 * 13.0, cy, 3.6, 0.0, std::f64::consts::TAU);
-                    cr.fill()?;
-                }
-            }
-
-            // ---- what happened
-            let note: Option<(String, Rgb)> = match status {
-                Status::Wrong(_, Some(m)) => Some((m.clone(), p.red)),
-                Status::Wrong(1, None) => Some(("Wrong password, try again".into(), p.red)),
-                Status::Wrong(k, None) => Some((format!("Wrong password ({k} tries)"), p.red)),
-                Status::Broken(m) => Some((m.clone(), p.red)),
-                Status::Checking => Some(("Checking…".into(), p.yellow)),
-                Status::Idle if caps => Some(("Caps Lock is on".into(), p.peach)),
-                Status::Idle => None,
-            };
-            if let Some((m, c)) = note {
-                small.draw_clipped(&cr, &m, PAD + 4.0, py + ph + 16.0, W - PAD * 2.0 - BTN_W * 2.0, c);
-            }
-
-            // ---- buttons
-            for (allow, r, label) in [(false, cancel_btn(), "Cancel"), (true, allow_btn(), req.ok.as_str())] {
-                let hot = hover == Some(allow);
-                let (bg, fg) = match (allow, pass.is_empty()) {
-                    (true, false) => (if hot { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust),
-                    (true, true) => (p.surface0, p.overlay1),
-                    (false, _) => (if hot { p.surface1 } else { p.surface0 }, p.text),
-                };
-                fill_rounded(&cr, r.0, r.1, r.2, r.3, 10.0, bg);
-                let f = if allow { &bold } else { &font };
-                let (lw, _) = f.measure(&cr, label);
-                f.draw(&cr, label, r.0 + (r.2 - lw) / 2.0, r.1 + r.3 / 2.0, fg);
-            }
-            small.draw(&cr, &format!("⏎ {} · Esc cancel", req.ok.to_lowercase()), PAD + 2.0, H - PAD - BTN_H / 2.0, p.overlay0);
-        }
+        let surf = render(&k, req, &why, h, pass, status, caps, hover)?;
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
         Ok(())
@@ -252,7 +230,8 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let mut submit = false;
-        match ev {
+        // a click on a key of the key line presses it
+        match k.clicks(&keymap, ev) {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
                 caps = e.state.contains(KeyButMask::LOCK);
@@ -280,18 +259,18 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
             }
             Event::ButtonPress(e) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                if e.detail == 1 && inside(cancel_btn(), x, y) {
+                if e.detail == 1 && inside(cancel_btn(h), x, y) {
                     break;
                 }
-                if e.detail == 1 && inside(allow_btn(), x, y) {
+                if e.detail == 1 && inside(allow_btn(h), x, y) {
                     submit = true;
                 }
             }
             Event::MotionNotify(e) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                hover = if inside(allow_btn(), x, y) {
+                hover = if inside(allow_btn(h), x, y) {
                     Some(true)
-                } else if inside(cancel_btn(), x, y) {
+                } else if inside(cancel_btn(h), x, y) {
                     Some(false)
                 } else {
                     None
@@ -328,4 +307,34 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     }
     pass.clear();
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DUSK_AUTH_PNG=dir cargo test -p dusk-auth pictures
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_AUTH_PNG") else { return };
+        let k = Kit::new(&Config::load());
+        let req = Request {
+            title: "Admin rights needed".into(),
+            app: Some("kitty".into()),
+            message: "A command wants to change your system".into(),
+            detail: "$ pacman -Syu".into(),
+            label: "Password for archy".into(),
+            ok: "Allow".into(),
+            icon: SHIELD,
+            admin: true,
+            error: None,
+        };
+        let one = vec![req.message.clone()];
+        let two = vec!["Authentication is needed to run a program as".to_string(), "another user on this computer".to_string()];
+        let save = |s: cairo::ImageSurface, n: &str| s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
+        save(render(&k, &req, &one, H, "example1", &Status::Idle, true, None).unwrap(), "1-admin");
+        save(render(&k, &req, &two, H + LINE, "", &Status::Wrong(2, None), false, None).unwrap(), "2-wrong");
+        let vault = Request { title: "Unlock Bitwarden".into(), app: None, detail: "alex@example.com".into(), label: "Master password".into(), ok: "Unlock".into(), icon: G_LOCK, admin: false, ..req };
+        save(render(&k, &vault, &["Your passwords are locked".to_string()], H, "", &Status::Checking, false, None).unwrap(), "3-vault");
+    }
 }

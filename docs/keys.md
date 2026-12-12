@@ -4,6 +4,10 @@
 
 ## Keys
 
+In every popup, and in Settings and Notes, `?` lists all the keys there are (pressing one of them
+does it), and the line at the bottom says what Enter will do. Its keys can be clicked too. While
+you write in Notes, `:help` shows the list, because `?` searches backwards there.
+
 | Key | Action |
 |---|---|
 | `mod+Enter` | kitty |
@@ -38,7 +42,7 @@
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
 
 Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows
-"Over 100% · press again". Press again within a few seconds to go louder. Above 100 % the
+"Press again for over 100 %". Press again within a few seconds to go louder. Above 100 % the
 popup, bar pill and quick settings slider turn peach, because amplifying past 100 % can
 distort or strain your speakers. Every step of the volume (and of the brightness) plays a
 small gear click at the new level, so you hear how loud it is, and dragging a slider sounds like

@@ -13,6 +13,7 @@
 //!   o                    open the details page (Wi-Fi, Bluetooth, Hotspot) or the audio picker
 //!   m                    mute / unmute (volume or mic)
 //!   g / G                first / last row
+//!   ?                    every key
 //!   q / Esc              close
 //! On a details page:
 //!   j k / g G / Ctrl-d Ctrl-u   move           Enter / l   connect, edit, switch
@@ -29,30 +30,41 @@ use crate::{qr, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, EDGE, FOOT, INSET, ROW1, TOP};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-const W: f64 = 340.0;
-const PAD: f64 = 14.0;
-const HEAD: f64 = 34.0;
-const GAP: f64 = 10.0;
-const TILE_H: f64 = 58.0;
+const W: f64 = 356.0;
+/// The grid of tiles: two columns, rows 8 apart, groups of two rows 16 apart.
+const TILE_W: f64 = 154.0;
+const TILE_H: f64 = 56.0;
+const COL: f64 = 162.0;
+const GAP: f64 = 8.0;
 const SLIDER_H: f64 = 40.0;
-const MEDIA_H: f64 = 96.0;
-const FOOT_H: f64 = 48.0;
+const MEDIA_H: f64 = 64.0;
+const LAST_H: f64 = 52.0;
 /// Width of the › area on tiles that have a details page.
 const MORE_W: f64 = 28.0;
-/// Details page: row height, hint line, text entry block.
-const ROW_H: f64 = 34.0;
-const HINT_H: f64 = 20.0;
-const INPUT_H: f64 = 58.0;
-/// Corner radius of every tile, slider and button; things inset in them use RAD − inset, and
-/// the focus ring (FOCUS_GAP outside) RAD + FOCUS_GAP, so all the corners run parallel.
+/// A details page: rows, the text entry block, and how tall it is on its own.
+const ROW_H: f64 = ROW1;
+const INPUT_H: f64 = 72.0;
+const PAGE_H: f64 = 388.0;
+/// Corner radius of every tile, slider and button.
 const RAD: f64 = 12.0;
-const FOCUS_GAP: f64 = 3.0;
+
+const KEYS: &[ui::Keys] = &[
+    ("Move", &[("h/l", "left, right"), ("j/k", "down, up"), ("g/G", "first, last row")]),
+    ("Do", &[("⏎", "on, off or open"), ("o", "its details"), ("h/l", "a level, by 5"), ("H/L", "a level, by 1"), ("m", "mute")]),
+    ("Anywhere", &[("?", "this list"), ("Esc", "close"), ("q", "close")]),
+];
+const PAGE_KEYS: &[ui::Keys] = &[
+    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("h", "back")]),
+    ("Do", &[("⏎", "join, change, choose"), ("t", "on, off"), ("r", "scan again"), ("s", "share as QR code"), ("y", "copy its password"), ("dd", "forget it")]),
+    ("Anywhere", ui::ANYWHERE),
+];
 
 const G_QUICK: &str = "\u{f062e}";
 const G_WIFI: &str = "\u{f05a9}";
@@ -79,8 +91,6 @@ const G_NEXT: &str = "\u{f04ad}";
 const G_COG: &str = "\u{f0493}";
 const G_LOCK: &str = "\u{f033e}";
 const G_POWER: &str = "\u{f0425}";
-const G_MORE: &str = "\u{f0142}";
-const G_BACK: &str = "\u{f0141}";
 const G_QR: &str = "\u{f0432}";
 const G_PENCIL: &str = "\u{f03eb}";
 const G_KEY: &str = "\u{f0306}";
@@ -90,7 +100,6 @@ const G_SEND: &str = "\u{f048a}";
 const G_VAULT: &str = "\u{f0306}";
 const G_INFO: &str = "\u{f02fc}";
 const G_FAN: &str = "\u{f0210}";
-const G_TEMP: &str = "\u{f050f}";
 const G_SPEED: &str = "\u{f04c5}";
 const G_BATT: &str = "\u{f0079}";
 const G_ROCKET: &str = "\u{f0463}";
@@ -248,45 +257,41 @@ enum Msg {
 /// Focusable things, row by row (rows drive j / k; columns drive h / l).
 fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     let r = |x: f64, y: f64, w: f64, h: f64| x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 };
-    let inner = W - PAD * 2.0;
-    let half = (inner - GAP) / 2.0;
+    let inner = W - EDGE * 2.0;
     let mut rows = vec![];
-    let mut y = PAD + HEAD + GAP;
-    for pair in [[Item::Wifi, Item::Bt], [Item::Hotspot, Item::Mic], [Item::Dnd, Item::Awake], [Item::Night, Item::Saver]] {
-        rows.push(vec![(pair[0], r(PAD, y, half, TILE_H)), (pair[1], r(PAD + half + GAP, y, half, TILE_H))]);
-        y += TILE_H + GAP;
-    }
-    rows.push(vec![(Item::Send, r(PAD, y, half, TILE_H)), (Item::Vault, r(PAD + half + GAP, y, half, TILE_H))]);
-    y += TILE_H + GAP;
+    let mut y = TOP;
+    let mut pairs = vec![[Item::Wifi, Item::Bt], [Item::Hotspot, Item::Mic], [Item::Dnd, Item::Awake], [Item::Night, Item::Saver], [Item::Send, Item::Vault]];
     // the NVIDIA card and the MSI fans share a row (whichever this laptop has)
     let extra: Vec<Item> = [(st.gpu != gpu::State::None, Item::Gpu), (st.msi_laptop, Item::Fans)].iter().filter(|(on, _)| *on).map(|(_, it)| *it).collect();
-    match extra.as_slice() {
-        [a, b] => rows.push(vec![(*a, r(PAD, y, half, TILE_H)), (*b, r(PAD + half + GAP, y, half, TILE_H))]),
-        [a] => rows.push(vec![(*a, r(PAD, y, inner, TILE_H))]),
-        _ => {}
+    if let [a, b] = extra.as_slice() {
+        pairs.push([*a, *b]);
     }
-    if !extra.is_empty() {
-        y += TILE_H + GAP;
+    // connect · focus · tools, two rows each
+    for (i, p) in pairs.iter().enumerate() {
+        rows.push(vec![(p[0], r(EDGE, y, TILE_W, TILE_H)), (p[1], r(EDGE + COL, y, TILE_W, TILE_H))]);
+        y += TILE_H + if i % 2 == 0 { GAP } else { GAP * 2.0 };
     }
-    y += 2.0;
-    rows.push(vec![(Item::Vol, r(PAD, y, inner, SLIDER_H))]);
-    y += SLIDER_H + 6.0;
+    if let [a] = extra.as_slice() {
+        rows.push(vec![(*a, r(EDGE, y, inner, TILE_H))]);
+        y += TILE_H + GAP * 2.0;
+    } else if extra.is_empty() {
+        y += GAP;
+    }
+    rows.push(vec![(Item::Vol, r(EDGE, y, inner, SLIDER_H))]);
+    y += SLIDER_H + GAP;
     if st.light.is_some() {
-        rows.push(vec![(Item::Light, r(PAD, y, inner, SLIDER_H))]);
-        y += SLIDER_H + 6.0;
+        rows.push(vec![(Item::Light, r(EDGE, y, inner, SLIDER_H))]);
+        y += SLIDER_H + GAP;
     }
-    y += GAP - 6.0;
+    y += GAP;
     if st.media.is_some() {
-        // the three buttons sit at the bottom of the card
-        let (bw, bh) = (52.0, 30.0);
-        let by = y + MEDIA_H - bh - 12.0;
-        let bx = PAD + (inner - (bw * 3.0 + 16.0)) / 2.0;
-        rows.push(vec![(Item::Prev, r(bx, by, bw, bh)), (Item::Play, r(bx + bw + 8.0, by, bw, bh)), (Item::Next, r(bx + 2.0 * (bw + 8.0), by, bw, bh))]);
-        y += MEDIA_H + GAP;
+        // the three buttons at the right of the card
+        let b = |i: f64| r(EDGE + 181.0 + i * 42.0, y + 15.0, 34.0, 34.0);
+        rows.push(vec![(Item::Prev, b(0.0)), (Item::Play, b(1.0)), (Item::Next, b(2.0))]);
+        y += MEDIA_H + GAP * 2.0;
     }
-    let quarter = (inner - 3.0 * 8.0) / 4.0;
-    rows.push([Item::Shot, Item::Settings, Item::Lock, Item::Power].iter().enumerate().map(|(i, it)| (*it, r(PAD + i as f64 * (quarter + 8.0), y, quarter, FOOT_H))).collect());
-    y += FOOT_H + HINT_H + PAD; // a line of key hints under the footer
+    rows.push([Item::Shot, Item::Settings, Item::Lock, Item::Power].iter().enumerate().map(|(i, it)| (*it, r(EDGE + i as f64 * 81.0, y, 73.0, LAST_H))).collect());
+    y += LAST_H + 16.0 + FOOT;
     (rows, y)
 }
 
@@ -305,28 +310,23 @@ pub(crate) fn place_right_w(xc: &Xc, cfg: &Config, w: u16, h: u16) -> Rect {
     Rect { x: x as i16, y: y as i16, w, h }
 }
 
-struct Ui {
-    p: Palette,
-    font: Font,
-    bold: Font,
-    small: Font,
-    icon: Font,
-}
-
 /// `page`: open straight on that details page ("wifi", "bluetooth", "hotspot", "gpu");
 /// back (h / Esc) still goes to the main panel.
 pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
-    let ui = Ui {
-        p: cfg.palette(),
-        font: Font::new(&cfg.font),
-        bold: Font::new(&cfg.font).bold(),
-        small: Font::new(&cfg.font).sized(0.9),
-        icon: Font::new(&cfg.font).sized(1.35),
-    };
+    let kit = Kit::new(cfg);
+    let p = kit.p.clone();
     let mut st = State::read();
     let (mut rows, h) = layout(&st);
-    // the panel keeps its size while open (media can't appear mid-way and shift things)
-    let rect = place_right(&xc, cfg, h as u16);
+    let page = match page {
+        Some("wifi") => Some(Page::Wifi),
+        Some("bluetooth") if st.bt.is_some() => Some(Page::Bt),
+        Some("hotspot") => Some(Page::Hotspot),
+        Some("gpu") if st.gpu != gpu::State::None => Some(Page::Gpu),
+        _ => None,
+    };
+    // The panel keeps its size while open (media can't appear mid-way and shift things). A page
+    // opened on its own starts small and only grows, when its list needs it.
+    let mut rect = place_right(&xc, cfg, if page.is_some() { PAGE_H.min(h) } else { h } as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk quick settings")?;
     let keymap = Keymap::load(&xc)?;
@@ -343,32 +343,39 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     }
     let (mut row, mut col) = (0usize, 0usize);
     let mut dragging: Option<Item> = None;
-    let page = match page {
-        Some("wifi") => Some(Page::Wifi),
-        Some("bluetooth") if st.bt.is_some() => Some(Page::Bt),
-        Some("hotspot") => Some(Page::Hotspot),
-        Some("gpu") if st.gpu != gpu::State::None => Some(Page::Gpu),
-        _ => None,
-    };
-    let mut detail: Option<Detail> = page.map(|pg| Detail { direct: true, ..open_page(pg, &mut st, &tx, &ui.p) });
+    let mut detail: Option<Detail> = page.map(|pg| Detail { direct: true, ..open_page(pg, &mut st, &tx, &p) });
     let mut after: Option<String> = None;
-    let paint = |st: &State, rows: &[Vec<(Item, x::Rect)>], d: Option<&Detail>, focus: (usize, usize)| match d {
-        Some(d) => draw_detail(&xc, win, gc, &ui, st, d, rect.h),
-        None => draw(&xc, win, gc, &ui, st, rows, rect.h, focus),
+    let paint = |st: &State, rows: &[Vec<(Item, x::Rect)>], d: Option<&Detail>, focus: (usize, usize), h: u16| match d {
+        Some(d) => draw_detail(&xc, win, gc, &kit, st, d, h),
+        None => draw(&xc, win, gc, &kit, st, rows, h, focus),
     };
-    paint(&st, &rows, None, (row, col))?;
+    paint(&st, &rows, detail.as_ref(), (row, col), rect.h)?;
 
     while let Ok(m) = rx.recv() {
         let before = (row, col);
         let mut redraw = false;
         let focused = rows[row][col].0;
+        let m = match m {
+            Msg::X(e) => match kit.event(&xc, &keymap, e) {
+                Some(e) => Msg::X(e),
+                None => continue,
+            },
+            m => m,
+        };
         match m {
             Msg::X(Event::Expose(_)) => redraw = true,
             Msg::X(Event::KeyPress(e)) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                if k == Key::Char('?') && detail.as_ref().is_none_or(|d| d.input.is_none()) {
+                    match &detail {
+                        Some(d) => kit.open_help(&xc, win, d.page.name(), PAGE_KEYS)?,
+                        None => kit.open_help(&xc, win, "Quick settings", KEYS)?,
+                    }
+                    continue;
+                }
                 if let Some(d) = detail.as_mut() {
                     redraw = true;
-                    match detail_key(d, &mut st, k, ctrl, &tx, &ui.p, rect.h as f64) {
+                    match detail_key(d, &mut st, k, ctrl, &tx, &p, rect.h as f64) {
                         Flow::Stay => {}
                         Flow::Back => detail = None,
                         Flow::Close => break,
@@ -404,7 +411,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                         }
                         Key::Char('o') => {
                             if let Some(pg) = page_for(focused) {
-                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                detail = Some(open_page(pg, &mut st, &tx, &p));
                                 redraw = true;
                             } else if let Some(cmd) = picker_for(focused) {
                                 after = Some(cmd.into());
@@ -417,7 +424,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                                 break;
                             }
                             Press::Open(pg) => {
-                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                detail = Some(open_page(pg, &mut st, &tx, &p));
                                 redraw = true;
                             }
                             Press::Stay => redraw = true,
@@ -432,7 +439,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                     break; // click outside closes
                 }
                 if let Some(d) = detail.as_mut() {
-                    match detail_click(d, &mut st, x, y, e.detail, &tx, &ui.p, rect.h as f64) {
+                    match detail_click(d, &mut st, x, y, e.detail, &tx, &p, rect.h as f64) {
                         Flow::Stay => {}
                         Flow::Back => detail = None,
                         Flow::Close => break,
@@ -452,7 +459,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                         }
                         1 if on_more => {
                             if let Some(pg) = page_for(it) {
-                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                detail = Some(open_page(pg, &mut st, &tx, &p));
                                 redraw = true;
                             } else if let Some(cmd) = picker_for(it) {
                                 after = Some(cmd.into());
@@ -465,14 +472,14 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                                 break;
                             }
                             Press::Open(pg) => {
-                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                detail = Some(open_page(pg, &mut st, &tx, &p));
                                 redraw = true;
                             }
                             Press::Stay => redraw = true,
                         },
                         3 => {
                             if let Some(pg) = page_for(it) {
-                                detail = Some(open_page(pg, &mut st, &tx, &ui.p));
+                                detail = Some(open_page(pg, &mut st, &tx, &p));
                                 redraw = true;
                             } else if let Some(cmd) = picker_for(it) {
                                 after = Some(cmd.into());
@@ -488,7 +495,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             Msg::X(Event::MotionNotify(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
                 if let Some(d) = detail.as_mut() {
-                    redraw = detail_hover(d, &st, &ui.p, x, y, rect.h as f64);
+                    redraw = detail_hover(d, &st, &p, x, y, rect.h as f64);
                 } else {
                     let held = e.state.contains(KeyButMask::BUTTON1);
                     match dragging {
@@ -510,9 +517,9 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             Msg::NeedSudo(pg) => {
                 st.hs_busy = false;
                 st.gpu_busy = false;
-                let d = detail.get_or_insert_with(|| open_page(pg, &mut st, &tx, &ui.p));
+                let d = detail.get_or_insert_with(|| open_page(pg, &mut st, &tx, &p));
                 if d.page != pg {
-                    *d = open_page(pg, &mut st, &tx, &ui.p);
+                    *d = open_page(pg, &mut st, &tx, &p);
                 }
                 d.busy = false;
                 d.status.clear();
@@ -520,7 +527,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                 redraw = true;
             }
             other => {
-                apply(other, &mut st, detail.as_mut(), &ui.p);
+                apply(other, &mut st, detail.as_mut(), &p);
                 redraw = true;
             }
         }
@@ -532,8 +539,19 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             col = col.min(rows[row].len() - 1);
             redraw = true;
         }
+        // a page opened on its own grows with its list; the main page has its own height
+        let want = match &detail {
+            Some(d) => (rect.h as f64).max((TOP + detail_rows(d, &st, &p).len() as f64 * ROW_H + 8.0 + FOOT + if d.input.is_some() { INPUT_H } else { 0.0 }).min(h)),
+            None => h,
+        } as u16;
+        if want != rect.h {
+            rect = place_right(&xc, cfg, want);
+            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(want as u32))?;
+            let _ = xc.round_corners(win, W as u16, want, 12);
+            redraw = true;
+        }
         if redraw || (row, col) != before {
-            paint(&st, &rows, detail.as_ref(), (row, col))?;
+            paint(&st, &rows, detail.as_ref(), (row, col), rect.h)?;
         }
     }
 
@@ -550,6 +568,8 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
 
 /// Apply a background result to the state (and the open details page).
 fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
+    let listed = |d: &Detail, st: &State| detail_rows(d, st, p).iter().any(|r| matches!(r.act, Act::Net(_) | Act::Dev(_)));
+    let had = d.as_ref().is_some_and(|d| listed(d, st));
     let keep = d.as_ref().and_then(|d| detail_rows(d, st, p).get(d.sel).map(|r| r.key()));
     match m {
         Msg::Nets(mut n, done) => {
@@ -610,7 +630,10 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
     // keep the cursor on the same network / device when the list changes under it
     if let (Some(d), Some(k)) = (d, keep) {
         let rows = detail_rows(d, st, p);
-        if let Some(i) = rows.iter().position(|r| r.key() == k) {
+        if !had && listed(d, st) {
+            // the first list: the cursor goes on something you could join
+            d.sel = rows.iter().position(|r| matches!(r.act, Act::Net(_) | Act::Dev(_)) && !r.active).unwrap_or(0);
+        } else if let Some(i) = rows.iter().position(|r| r.key() == k) {
             d.sel = i;
         }
         fix_sel(d, &rows, 1);
@@ -931,7 +954,7 @@ fn set_level(st: &mut State, it: Item, v: u8) -> bool {
 
 /// Slider track x range inside its row: after the icon cell, before the percent.
 fn track(r: x::Rect) -> (f64, f64) {
-    (r.x as f64 + 52.0, r.x as f64 + r.w as f64 - 54.0)
+    (r.x as f64 + 48.0, r.x as f64 + r.w as f64 - 58.0)
 }
 
 // ---------------------------------------------------------------- details pages
@@ -943,6 +966,80 @@ enum Page {
     Hotspot,
     Gpu,
     Fans,
+}
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Page::Wifi => "Wi-Fi",
+            Page::Bt => "Bluetooth",
+            Page::Hotspot => "Hotspot",
+            Page::Gpu => "NVIDIA card",
+            Page::Fans => "Fans and power",
+        }
+    }
+
+    /// Its icon, its colour, what it's doing, and its switch (None: no switch).
+    fn head(self, st: &State, p: &Palette) -> (&'static str, Rgb, String, Option<bool>) {
+        match self {
+            Page::Wifi => {
+                let sub = match (&st.wifi.ssid, st.wifi.enabled) {
+                    (_, false) => "Off".to_string(),
+                    (Some(s), _) => format!("Connected to {s}"),
+                    (None, _) if st.wifi.wired => "Not connected · a cable is".into(),
+                    (None, _) => "Not connected".into(),
+                };
+                (if st.wifi.enabled { G_WIFI } else { G_WIFI_OFF }, p.accent, sub, Some(st.wifi.enabled))
+            }
+            Page::Bt => match &st.bt {
+                None => (G_BT_OFF, p.overlay2, "No adapter".into(), None),
+                Some((on, dev)) => {
+                    let sub = match (on, dev, st.bt_bat) {
+                        (false, ..) => "Off".to_string(),
+                        (true, Some(d), Some(b)) => format!("{d} · battery {b} %"),
+                        (true, Some(d), None) => format!("Connected to {d}"),
+                        (true, None, _) => "On, nothing connected".into(),
+                    };
+                    (if *on { G_BT } else { G_BT_OFF }, p.blue, sub, Some(*on))
+                }
+            },
+            Page::Hotspot => {
+                let sub = match (st.hs_busy, st.hs_on, &st.wifi.ssid) {
+                    (true, true, _) => "Stopping…".to_string(),
+                    (true, false, _) => "Starting…".into(),
+                    (_, true, Some(s)) => format!("Sharing {s}"),
+                    (_, true, None) => "On".into(),
+                    _ => "Off".into(),
+                };
+                (G_HOTSPOT, p.teal, sub, Some(st.hs_on))
+            }
+            Page::Gpu => {
+                let off = st.gpu.is_off();
+                let sub = match (st.gpu_busy, off) {
+                    (true, true) => "Turning on…".to_string(),
+                    (true, false) => "Turning off, about half a minute".into(),
+                    _ => ui::capital(st.gpu.label()),
+                };
+                (G_GPU, p.green, sub, Some(!off))
+            }
+            Page::Fans => {
+                let part = |n: &str, t: Option<u32>, f: Option<u32>| t.map(|t| format!("{n} {t}°{}", f.map(|f| format!(" fan {f} %")).unwrap_or_default()));
+                let sub = match &st.msi {
+                    Some(m) => {
+                        let gpu = part("GPU", m.gpu_temp.map(|t| t as u32), m.gpu_fan.map(|f| f as u32)).unwrap_or_else(|| "GPU asleep".into());
+                        format!("{} · {gpu}", part("CPU", m.cpu_temp.map(|t| t as u32), m.cpu_fan.map(|f| f as u32)).unwrap_or_else(|| "CPU".into()))
+                    }
+                    None => part("CPU", st.cpu_temp, None).unwrap_or_default(),
+                };
+                let c = match st.cpu_temp {
+                    Some(t) if t >= 85 => p.red,
+                    Some(t) if t >= 70 => p.peach,
+                    _ => p.sky,
+                };
+                (G_FAN, c, sub, None)
+            }
+        }
+    }
 }
 
 enum Input {
@@ -1025,8 +1122,8 @@ impl Row {
     fn item(icon: &'static str, color: Rgb, label: impl Into<String>, detail: impl Into<String>, act: Act) -> Row {
         Row { icon, color, label: label.into(), detail: detail.into(), active: false, style: Style::Item, act }
     }
-    fn header(label: impl Into<String>, p: &Palette) -> Row {
-        Row { style: Style::Header, ..Row::item("", p.overlay1, label, "", Act::None) }
+    fn header(label: impl Into<String>, right: impl Into<String>, p: &Palette) -> Row {
+        Row { style: Style::Header, ..Row::item("", p.overlay2, label, right, Act::None) }
     }
     fn note(icon: &'static str, color: Rgb, label: impl Into<String>) -> Row {
         Row { style: Style::Note, ..Row::item(icon, color, label, "", Act::None) }
@@ -1104,101 +1201,65 @@ fn scan_bt(st: &mut State, tx: &Sender<Msg>, p: &Palette) {
 fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
     let mut v = vec![];
     match d.page {
-        Page::Wifi => {
-            let sub = match (&st.wifi.ssid, st.wifi.enabled) {
-                (_, false) => "Off".to_string(),
-                (Some(s), _) => format!("Connected to {s}"),
-                (None, _) => "Not connected".into(),
-            };
-            v.push(Row { active: st.wifi.enabled, ..Row::item(G_WIFI, p.accent, "Wi-Fi", sub, Act::Toggle) });
+        Page::Wifi if st.wifi.enabled => {
+            v.push(Row::header("Networks", if st.scanning { "looking…".to_string() } else { format!("{} found", st.nets.len()) }, p));
+            for n in &st.nets {
+                v.push(Row { active: n.active, ..Row::item(n.icon, n.icon_color, n.label.clone(), n.detail.clone(), Act::Net(n.clone())) });
+            }
+            if st.nets.is_empty() && !st.scanning {
+                v.push(Row::note("", p.overlay2, "None in reach. Press r to look again."));
+            }
             if let Some(s) = &st.wifi.ssid {
+                v.push(Row::header("", "", p));
                 v.push(Row::item(G_QR, p.mauve, format!("Share {s}"), "QR code", Act::Share));
             }
-            if st.wifi.enabled {
-                v.push(Row::header(if st.scanning { "Networks · scanning…" } else { "Networks" }, p));
-                for n in &st.nets {
-                    v.push(Row { active: n.active, ..Row::item(n.icon, n.icon_color, n.label.clone(), n.detail.clone(), Act::Net(n.clone())) });
-                }
-                if st.nets.is_empty() && !st.scanning {
-                    v.push(Row::note("", p.overlay1, "No networks found — r scans again"));
-                }
+        }
+        Page::Bt if st.bt.as_ref().is_some_and(|b| b.0) => {
+            v.push(Row::header("Devices", if st.bt_scanning { "looking…".to_string() } else { format!("{} found", st.devs.len()) }, p));
+            for n in &st.devs {
+                v.push(Row { active: n.active, ..Row::item(n.icon, n.icon_color, n.label.clone(), n.detail.clone(), Act::Dev(n.clone())) });
+            }
+            if st.devs.is_empty() && !st.bt_scanning {
+                v.push(Row::note("", p.overlay2, "None in reach. Put it in pairing mode,"));
+                v.push(Row::note("", p.overlay2, "then press r to look again."));
             }
         }
-        Page::Bt => {
-            let Some((on, dev)) = &st.bt else {
-                v.push(Row::note(G_WARN, p.overlay1, "No Bluetooth adapter"));
-                return v;
-            };
-            let sub = match (on, dev) {
-                (false, _) => "Off".to_string(),
-                (true, Some(d)) => match st.bt_bat {
-                    Some(b) => format!("{d} · battery {b}%"),
-                    None => format!("Connected to {d}"),
-                },
-                (true, None) => "On".into(),
-            };
-            v.push(Row { active: *on, ..Row::item(G_BT, p.blue, "Bluetooth", sub, Act::Toggle) });
-            if *on {
-                v.push(Row::header(if st.bt_scanning { "Devices · searching…" } else { "Devices" }, p));
-                for n in &st.devs {
-                    v.push(Row { active: n.active, ..Row::item(n.icon, n.icon_color, n.label.clone(), n.detail.clone(), Act::Dev(n.clone())) });
-                }
-                if st.devs.is_empty() && !st.bt_scanning {
-                    v.push(Row::note("", p.overlay1, "Nothing found — put the device in pairing mode, then r"));
-                }
-            }
-        }
+        // off (or no adapter): the page says so itself
+        Page::Wifi | Page::Bt => {}
         Page::Hotspot => {
-            let sub = if st.hs_busy {
-                if st.hs_on { "Stopping…".to_string() } else { "Starting…".into() }
-            } else if st.hs_on {
-                match &st.wifi.ssid {
-                    Some(s) => format!("Sharing {s}"),
-                    None => "On".into(),
-                }
-            } else {
-                "Off".into()
-            };
-            v.push(Row { active: st.hs_on, ..Row::item(G_HOTSPOT, p.teal, "Hotspot", sub, Act::Toggle) });
             match &st.hs {
                 Some(hs) => {
                     v.push(Row::item(G_PENCIL, p.lavender, "Name", hs.ssid.clone(), Act::HsName));
                     v.push(Row::item(G_KEY, p.yellow, "Password", hs.password.clone(), Act::HsPass));
                     v.push(Row::item(G_QR, p.mauve, "Show QR code", "for phones to join", Act::HsShare));
                 }
-                None => v.push(Row::note("", p.overlay1, "Loading…")),
+                None => v.push(Row::note("", p.overlay2, "Loading…")),
             }
             if !hotspot::have_hostapd() {
                 v.push(Row::note(G_WARN, p.red, "Needs hostapd: sudo pacman -S hostapd"));
             } else if !hotspot::have_dnsmasq() {
                 v.push(Row::note(G_WARN, p.red, "Needs dnsmasq: sudo pacman -S dnsmasq"));
             } else if st.wifi.ssid.is_none() && !st.wifi.wired {
-                v.push(Row::note(G_WARN, p.peach, "Not online — devices will get no internet"));
+                v.push(Row::note(G_WARN, p.peach, "You're offline, so it shares no internet"));
             } else {
-                v.push(Row::note("", p.overlay1, "Stays on your Wi-Fi and shares it, on the same channel"));
+                v.push(Row::note(G_INFO, p.overlay2, "Your own Wi-Fi stays connected"));
             }
         }
         Page::Gpu => {
-            let off = st.gpu.is_off();
-            let sub = if st.gpu_busy {
-                if off { "Turning on…".to_string() } else { "Turning off… (about half a minute)".into() }
-            } else {
-                st.gpu.label().to_string()
-            };
-            v.push(Row { active: !off, ..Row::item(G_GPU, p.green, "NVIDIA card", sub, Act::Toggle) });
-            v.push(Row::note(G_INFO, p.overlay1, "Intel always drives the screen"));
+            v.push(Row::note(G_INFO, p.overlay2, "Intel always draws the screen"));
             match st.gpu {
                 gpu::State::On { .. } => {
-                    v.push(Row::note("", p.overlay1, "Apps use the card only with prime-run"));
-                    v.push(Row::note("", p.overlay1, "Off: removed until you turn it on again,"));
-                    v.push(Row::note("", p.overlay1, "  so nothing can wake it — saves battery"));
+                    v.push(Row::note("", p.overlay2, "Apps use the card only with prime-run."));
+                    v.push(Row::note("", p.overlay2, "Off: nothing can wake it until you turn"));
+                    v.push(Row::note("", p.overlay2, "it on again. That saves battery."));
                 }
                 gpu::State::OffPending => {
                     v.push(Row::note(G_WARN, p.peach, "Log out to finish turning it off"));
                 }
                 _ => {
-                    v.push(Row::note("", p.overlay1, "Off for good, even after a reboot"));
-                    v.push(Row::note("", p.overlay1, "On: log out and in, then use prime-run"));
+                    v.push(Row::note("", p.overlay2, "It stays off, even after a restart."));
+                    v.push(Row::note("", p.overlay2, "To use it: turn it on, log out and in,"));
+                    v.push(Row::note("", p.overlay2, "then start apps with prime-run."));
                 }
             }
         }
@@ -1209,35 +1270,16 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
 
 /// The Fans & power page: readings, then performance mode, fans, battery.
 fn fans_rows(v: &mut Vec<Row>, st: &State, p: &Palette) {
-    let temp_colour = |t: Option<u32>| match t {
-        Some(t) if t >= 85 => p.red,
-        Some(t) if t >= 70 => p.peach,
-        _ => p.green,
-    };
     let Some(m) = &st.msi else {
-        if let Some(t) = st.cpu_temp {
-            v.push(Row::note(G_TEMP, temp_colour(Some(t)), format!("CPU {t} °C")));
-        }
-        v.push(Row::note(G_INFO, p.overlay1, "Fan and mode control needs"));
-        v.push(Row::note("", p.overlay1, "the newer msi-ec driver (AUR)"));
+        v.push(Row::note(G_INFO, p.overlay2, "Changing the fans and modes needs"));
+        v.push(Row::note("", p.overlay2, "the newer msi-ec driver (AUR)."));
         v.push(Row::item(G_FAN, p.sky, "Install it", "in a terminal", Act::InstallDriver));
         return;
     };
-    let cpu = match (m.cpu_temp, m.cpu_fan) {
-        (Some(t), Some(f)) => format!("CPU {t} °C · fan {f} %"),
-        (Some(t), None) => format!("CPU {t} °C"),
-        _ => "CPU".into(),
-    };
-    let gpu = match (m.gpu_temp, m.gpu_fan) {
-        (Some(t), Some(f)) => format!("GPU {t} °C · fan {f} %"),
-        (Some(t), None) => format!("GPU {t} °C"),
-        _ => "GPU asleep".into(),
-    };
-    v.push(Row::note(G_TEMP, temp_colour(m.cpu_temp), format!("{cpu}   {gpu}")));
-    v.push(Row::header("Performance", p));
+    v.push(Row::header("Performance", "", p));
     if !m.modes.contains(&m.mode) {
         // after a restart, until a mode is picked (Dusk sets yours again at login)
-        v.push(Row::note(G_INFO, p.overlay1, "Now: MSI default (not set)"));
+        v.push(Row::note(G_INFO, p.overlay2, "Now: as MSI sets it"));
     }
     let icons = [("eco", G_SAVER, p.green), ("comfort", G_SPEED, p.sky), ("sport", G_SPEED, p.peach), ("turbo", G_ROCKET, p.red)];
     for mode in &m.modes {
@@ -1246,13 +1288,13 @@ fn fans_rows(v: &mut Vec<Row>, st: &State, p: &Palette) {
     }
     let auto = Config::load().power.eco_on_battery;
     v.push(Row { active: auto, ..Row::item(G_BATT, p.green, "Eco on battery", if auto { "On" } else { "Off" }, Act::EcoAuto) });
-    v.push(Row::header("Fans", p));
+    v.push(Row::header("Fans", "", p));
     for f in &m.fans {
         v.push(Row { active: &m.fan == f && !m.boost, ..Row::item(G_FAN, p.sky, msi::title(f), msi::describe_fan(f), Act::Fan(f.clone())) });
     }
     v.push(Row { active: m.boost, ..Row::item(G_FAN, p.peach, "Cooler Boost", if m.boost { "On (loud)" } else { "Full speed" }, Act::Boost) });
     if let Some(limit) = m.limit {
-        v.push(Row::header("Battery", p));
+        v.push(Row::header("Battery", "", p));
         for (n, what) in [(100u32, "Charge to 100 %"), (80, "Kinder to it"), (60, "Always plugged in")] {
             let label = if n == 100 { "Full".to_string() } else { format!("{n} %") };
             v.push(Row { active: limit == n || (n == 100 && limit > 95), ..Row::item(G_BATT, p.yellow, label, what, Act::Limit(n)) });
@@ -1302,9 +1344,8 @@ fn install_driver() -> Result<String, String> {
 
 /// Selectable rows that fit between the header and the bottom band.
 fn visible_rows(d: &Detail, h: f64) -> usize {
-    let top = PAD + HEAD + GAP;
-    let bottom = h - PAD - HINT_H - if d.input.is_some() { INPUT_H } else { 0.0 };
-    ((bottom - top) / ROW_H).floor().max(1.0) as usize
+    let bottom = h - FOOT - 4.0 - if d.input.is_some() { INPUT_H } else { 0.0 };
+    ((bottom - TOP) / ROW_H).floor().max(1.0) as usize
 }
 
 /// Keep the cursor on a selectable row (searching in `dir` first) and in view.
@@ -1388,7 +1429,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
                     sources::copy_text(pw);
                     (d.status, d.status_err) = ("Password copied".into(), false);
                 }
-                None => (d.status, d.status_err) = ("Open network — no password".into(), false),
+                None => (d.status, d.status_err) = ("It has no password".into(), false),
             },
             _ => {}
         }
@@ -1421,8 +1462,11 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
             fix_sel(d, &rows, -1);
         }
         Key::Enter | Key::Char(' ') | Key::Char('l') | Key::Right | Key::Char('e') => {
-            if let Some(r) = rows.get(d.sel) {
-                press_row(d, st, r.act.clone(), tx, p);
+            match rows.get(d.sel).filter(|r| r.selectable()) {
+                Some(r) => press_row(d, st, r.act.clone(), tx, p),
+                // nothing to choose: it's the switch
+                None if !matches!(k, Key::Char('l') | Key::Right) => press_row(d, st, Act::Toggle, tx, p),
+                None => {}
             }
         }
         Key::Char('t') => press_row(d, st, Act::Toggle, tx, p),
@@ -1439,7 +1483,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
         Key::Char('d') if !dd => {
             if matches!(rows.get(d.sel).map(|r| &r.act), Some(Act::Net(_) | Act::Dev(_))) {
                 d.pending_d = true;
-                (d.status, d.status_err) = ("d — press d again to forget".into(), false);
+                (d.status, d.status_err) = ("Press d again to forget it".into(), false);
             }
         }
         Key::Char('d') => {
@@ -1449,7 +1493,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
         }
         _ => {}
     }
-    if dd && !d.busy && d.status.starts_with("d — ") {
+    if dd && !d.busy && d.status.starts_with("Press d again") {
         d.status.clear();
     }
     let rows = detail_rows(d, st, p);
@@ -1629,7 +1673,7 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
             let name = matches!(input, Input::HsName);
             let check = if name { (1..=32).contains(&buf.trim().len()) } else { (8..=63).contains(&buf.len()) };
             if !check {
-                (d.status, d.status_err) = (if name { "1–32 characters".into() } else { "8–63 characters".into() }, true);
+                (d.status, d.status_err) = (if name { "Use 1 to 32 characters".into() } else { "Use 8 to 63 characters".into() }, true);
                 d.input = Some((input, buf));
                 return;
             }
@@ -1650,7 +1694,7 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
                             StartErr::Msg(m) => m,
                         })?;
                     }
-                    Ok(if restart { "Saved — hotspot restarted".to_string() } else { "Saved".to_string() })
+                    Ok(if restart { "Saved, and the hotspot restarted".to_string() } else { "Saved".to_string() })
                 });
                 let _ = tx.send(Msg::Hs(hotspot::read()));
                 let _ = tx.send(Msg::Done(r));
@@ -1661,11 +1705,10 @@ fn submit_input(d: &mut Detail, st: &mut State, tx: &Sender<Msg>, p: &Palette) {
 
 /// Where the rows start, and which row is under (x, y).
 fn detail_row_at(d: &Detail, n_rows: usize, x: f64, y: f64, h: f64) -> Option<usize> {
-    let top = PAD + HEAD + GAP;
-    if x < PAD || x > W - PAD || y < top {
+    if !(INSET..W - INSET).contains(&x) || y < TOP {
         return None;
     }
-    let r = ((y - top) / ROW_H) as usize;
+    let r = ((y - TOP) / ROW_H) as usize;
     if r >= visible_rows(d, h) {
         return None;
     }
@@ -1689,8 +1732,18 @@ fn detail_hover(d: &mut Detail, st: &State, p: &Palette, x: f64, y: f64, h: f64)
 
 #[allow(clippy::too_many_arguments)]
 fn detail_click(d: &mut Detail, st: &mut State, x: f64, y: f64, button: u8, tx: &Sender<Msg>, p: &Palette, h: f64) -> Flow {
-    // the back button in the header
-    if button == 1 && y < PAD + HEAD && x < PAD + HEAD + 4.0 {
+    // the switch in the header, or the button that turns it on
+    if button == 1 && d.share.is_none() && d.input.is_none() {
+        let on = d.page.head(st, p).3;
+        let b = Kit::empty_btn(W, (TOP + h - FOOT) / 2.0);
+        let off_btn = on == Some(false) && detail_rows(d, st, p).is_empty() && x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3;
+        if off_btn || (on.is_some() && x >= W - EDGE - 44.0 && y < TOP) {
+            press_row(d, st, Act::Toggle, tx, p);
+            return Flow::Stay;
+        }
+    }
+    // the icon in the header goes back
+    if button == 1 && y < TOP && x < 64.0 {
         if d.share.take().is_some() || d.input.take().is_some() {
             return Flow::Stay;
         }
@@ -1722,121 +1775,117 @@ fn detail_click(d: &mut Detail, st: &mut State, x: f64, y: f64, button: u8, tx: 
 // ---------------------------------------------------------------- drawing
 
 #[allow(clippy::too_many_arguments)]
-fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, rows: &[Vec<(Item, x::Rect)>], h: u16, focus: (usize, usize)) -> Res<()> {
-    let p = &ui.p;
-    let surf = x::new_surface(W as u16, h);
-    {
-        let cr = cairo::Context::new(&surf)?;
-        let (fw, fh) = (W, h as f64);
-        frame(&cr, p, fw, fh)?;
-
-        // header: icon cell + title, time on the right
-        fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 9.0, p.accent);
-        ui.font.draw_centered(&cr, G_QUICK, PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.crust);
-        ui.bold.draw(&cr, "Quick settings", PAD + HEAD + 12.0, PAD + HEAD / 2.0, p.text);
-        let now = chrono::Local::now().format("%a %-d · %H:%M").to_string();
-        let (tw, _) = ui.small.measure(&cr, &now);
-        let cw = tw + 20.0;
-        fill_rounded(&cr, fw - PAD - cw, PAD, cw, HEAD, 9.0, p.surface0);
-        ui.small.draw(&cr, &now, fw - PAD - cw + 10.0, PAD + HEAD / 2.0, p.subtext1);
-
-        // the media card sits behind its three buttons
-        if let Some(m) = &st.media {
-            if let Some((_, b)) = rows.iter().flatten().find(|(i, _)| *i == Item::Prev) {
-                let cy0 = b.y as f64 + b.h as f64 + 12.0 - MEDIA_H;
-                draw_media(&cr, ui, m, cy0)?;
-            }
-        }
-
-        for (ri, r) in rows.iter().enumerate() {
-            for (ci, (it, rr)) in r.iter().enumerate() {
-                let rc = (rr.x as f64, rr.y as f64, rr.w as f64, rr.h as f64);
-                match it {
-                    Item::Vol | Item::Light => draw_slider(&cr, ui, st, *it, rc)?,
-                    Item::Prev | Item::Play | Item::Next => {
-                        let g = match it {
-                            Item::Prev => G_PREV,
-                            Item::Next => G_NEXT,
-                            _ if st.media.as_ref().map(|m| m.playing).unwrap_or(false) => G_PAUSE,
-                            _ => G_PLAY,
-                        };
-                        let main = *it == Item::Play;
-                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, rc.3 / 2.0, if main { p.accent } else { p.surface1 });
-                        ui.icon.draw_centered(&cr, g, rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0, if main { p.crust } else { p.text });
-                    }
-                    Item::Shot | Item::Settings | Item::Lock | Item::Power => {
-                        // icon over a small label
-                        let (g, label, c) = match it {
-                            Item::Shot => (G_SHOT, "Screenshot", p.sapphire),
-                            Item::Settings => (G_COG, "Settings", p.accent),
-                            Item::Lock => (G_LOCK, "Lock", p.lavender),
-                            _ => (G_POWER, "Power", p.red),
-                        };
-                        fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, RAD, p.surface0);
-                        let cx = rc.0 + rc.2 / 2.0;
-                        ui.font.draw_centered(&cr, g, cx, rc.1 + 16.0, c);
-                        let (lw, _) = ui.small.measure(&cr, label);
-                        let lw = lw.min(rc.2 - 6.0);
-                        ui.small.draw_clipped(&cr, label, cx - lw / 2.0, rc.1 + rc.3 - 13.0, rc.2 - 6.0, p.subtext1);
-                    }
-                    _ => draw_tile(&cr, ui, st, *it, rc)?,
-                }
-                if (ri, ci) == focus {
-                    // a ring a little outside, its corners parallel to the item's
-                    let rad = if matches!(it, Item::Prev | Item::Play | Item::Next) { rc.3 / 2.0 } else { RAD };
-                    let g = FOCUS_GAP;
-                    x::set(&cr, p.lavender);
-                    cr.set_line_width(1.5);
-                    x::rounded(&cr, rc.0 - g, rc.1 - g, rc.2 + 2.0 * g, rc.3 + 2.0 * g, rad + g);
-                    cr.stroke()?;
-                }
-            }
-        }
-
-        // the keys for whatever has focus
-        if let Some((it, _)) = rows.get(focus.0).and_then(|r| r.get(focus.1)) {
-            let sy = fh - PAD - HINT_H / 2.0 + 2.0;
-            let (hint, c) = match (*it, st.vol) {
-                (Item::Vol, Some((v, _))) if v > dusk_core::volume::SAFE => ("Above 100% may distort your speakers · h quieter", p.peach),
-                (Item::Vol, Some((v, _))) if v == dusk_core::volume::SAFE && dusk_core::volume::armed() => ("l again to go above 100% (may distort)", p.peach),
-                _ => (main_hint(*it), p.overlay0),
-            };
-            ui.small.draw_clipped(&cr, hint, PAD + 2.0, sy, fw - PAD * 2.0, c);
-        }
-    }
+fn draw(xc: &Xc, win: Window, gc: Gcontext, k: &Kit, st: &State, rows: &[Vec<(Item, x::Rect)>], h: u16, focus: (usize, usize)) -> Res<()> {
+    let surf = render(k, st, rows, h, focus)?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
 }
 
-/// Key hints for the main page, by the focused item.
-fn main_hint(it: Item) -> &'static str {
+fn render(k: &Kit, st: &State, rows: &[Vec<(Item, x::Rect)>], h: u16, focus: (usize, usize)) -> Res<cairo::ImageSurface> {
+    let p = &k.p;
+    let surf = x::new_surface(W as u16, h);
+    let cr = cairo::Context::new(&surf)?;
+    let fh = h as f64;
+    k.frame(&cr, W, fh);
+    k.head(&cr, W, G_QUICK, p.accent, "Quick settings", &chrono::Local::now().format("%a %-d %B · %H:%M").to_string(), "");
+
+    // the media card sits behind its three buttons
+    if let Some(m) = &st.media {
+        if let Some((_, b)) = rows.iter().flatten().find(|(i, _)| *i == Item::Prev) {
+            draw_media(&cr, k, m, b.y as f64 - 15.0);
+        }
+    }
+    let mut foot = (String::new(), p.subtext0, vec![]);
+    for (ri, r) in rows.iter().enumerate() {
+        for (ci, (it, rr)) in r.iter().enumerate() {
+            let rc = (rr.x as f64, rr.y as f64, rr.w as f64, rr.h as f64);
+            let (cx, cy) = (rc.0 + rc.2 / 2.0, rc.1 + rc.3 / 2.0);
+            match it {
+                Item::Vol | Item::Light => draw_slider(&cr, k, st, *it, rc),
+                Item::Prev | Item::Play | Item::Next => {
+                    let g = match it {
+                        Item::Prev => G_PREV,
+                        Item::Next => G_NEXT,
+                        _ if st.media.as_ref().is_some_and(|m| m.playing) => G_PAUSE,
+                        _ => G_PLAY,
+                    };
+                    let main = *it == Item::Play;
+                    fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, rc.3 / 2.0, if main { p.accent } else { p.surface1 });
+                    k.i.draw_centered(&cr, g, cx, cy, if main { p.crust } else { p.text });
+                }
+                Item::Shot | Item::Settings | Item::Lock | Item::Power => {
+                    // icon over a small label
+                    let (g, label, c) = last(*it, p);
+                    fill_rounded(&cr, rc.0, rc.1, rc.2, rc.3, RAD, k.card);
+                    k.i.draw_centered(&cr, g, cx, rc.1 + 18.0, c);
+                    k.centred(&cr, &k.s, label, cx, rc.1 + 38.0, p.subtext1);
+                }
+                _ => draw_tile(&cr, k, st, *it, rc)?,
+            }
+            if (ri, ci) == focus {
+                k.ring(&cr, rc.0, rc.1, rc.2, rc.3, if matches!(it, Item::Prev | Item::Play | Item::Next) { rc.3 / 2.0 } else { RAD });
+                foot = main_foot(*it, st, p);
+            }
+        }
+    }
+    k.foot(&cr, W, fh, &foot.0, foot.1, &foot.2);
+    drop(cr);
+    Ok(surf)
+}
+
+/// The four at the bottom: icon, name, colour.
+fn last(it: Item, p: &Palette) -> (&'static str, &'static str, Rgb) {
     match it {
-        Item::Vol => "h/l volume · H/L fine · m mute · o devices",
-        Item::Light => "h/l brightness · H/L fine · jk move · q close",
-        Item::Mic => "hjkl move · ⏎ mute · o devices · q close",
-        Item::Gpu => "hjkl move · ⏎ on/off page · q close",
-        Item::Send => "hjkl move · ⏎ receive on/off · o send files · q close",
-        Item::Vault => "hjkl move · ⏎ open passwords · q close",
-        Item::Fans => "hjkl move · ⏎ Eco on/off · o fans & power · q close",
-        _ if page_for(it).is_some() => "hjkl move · ⏎ on/off · o details · q close",
-        _ => "hjkl move · ⏎ select · q close",
+        Item::Shot => (G_SHOT, "Capture", p.sapphire),
+        Item::Settings => (G_COG, "Settings", p.accent),
+        Item::Lock => (G_LOCK, "Lock", p.lavender),
+        _ => (G_POWER, "Power", p.red),
     }
 }
 
-/// Panel background and outline.
-fn frame(cr: &cairo::Context, p: &Palette, w: f64, h: f64) -> Res<()> {
-    x::panel_bg(cr, w, h, p.base, p.surface1);
-    x::set(cr, p.lavender.mix(p.base, 0.35));
-    cr.set_line_width(1.5);
-    x::rounded(cr, 0.75, 0.75, w - 1.5, h - 1.5, 12.0);
-    cr.stroke()?;
-    Ok(())
+/// The key line of the main page: what has focus, how it is, and what the keys do to it.
+fn main_foot(it: Item, st: &State, p: &Palette) -> (String, Rgb, Vec<(&'static str, &'static str)>) {
+    use dusk_core::volume;
+    let all = ("?", "keys");
+    match it {
+        Item::Vol => match st.vol {
+            Some((v, _)) if v > volume::SAFE => ("Over 100 % can distort".into(), p.peach, vec![("h", "quieter"), all]),
+            Some((v, _)) if v == volume::SAFE && volume::armed() => ("Louder than 100 %?".into(), p.peach, vec![("l", "again"), all]),
+            Some((_, true)) => ("Muted".into(), p.subtext0, vec![("m", "unmute"), ("o", "devices"), all]),
+            _ => ("Volume".into(), p.subtext0, vec![("h/l", "change"), ("m", "mute"), all]),
+        },
+        Item::Light => ("Brightness".into(), p.subtext0, vec![("h/l", "change"), all]),
+        Item::Prev | Item::Next => (if it == Item::Prev { "Previous" } else { "Next" }.into(), p.subtext0, vec![("⏎", "skip"), all]),
+        Item::Play => {
+            let on = st.media.as_ref().is_some_and(|m| m.playing);
+            (if on { "Playing" } else { "Paused" }.into(), p.subtext0, vec![("⏎", if on { "pause" } else { "play" }), all])
+        }
+        Item::Shot | Item::Settings | Item::Lock | Item::Power => (last(it, p).1.into(), p.subtext0, vec![("⏎", if it == Item::Lock { "lock" } else { "open" }), all]),
+        _ => {
+            let (on, _, name, sub) = tile_of(st, it);
+            let enter = match it {
+                Item::Gpu | Item::Vault => "open",
+                Item::Mic => if on { "mute" } else { "unmute" },
+                Item::Fans if st.msi.is_none() => "open",
+                Item::Fans => if on { "Comfort" } else { "Eco" },
+                _ => if on { "turn off" } else { "turn on" },
+            };
+            let mut keys = vec![("⏎", enter)];
+            if page_for(it).is_some() && it != Item::Gpu {
+                keys.push(("o", "details"));
+            } else if it == Item::Send {
+                keys.push(("o", "send"));
+            }
+            keys.push(all);
+            (format!("{name}: {}", sub), p.subtext0, keys)
+        }
+    }
 }
 
-fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) -> Res<()> {
-    let p = &ui.p;
-    let (on, glyph, name, sub): (bool, &str, &str, String) = match it {
+/// A tile: is it on, its icon, its name, how it is.
+fn tile_of(st: &State, it: Item) -> (bool, &'static str, &'static str, String) {
+    match it {
         Item::Wifi => {
             let sub = if !st.wifi.enabled {
                 "Off".into()
@@ -1853,7 +1902,7 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
                 "Bluetooth",
                 match (on, dev, st.bt_bat) {
                     (false, _, _) => "Off".into(),
-                    (true, Some(d), Some(b)) => format!("{d} · {b}%"),
+                    (true, Some(d), Some(b)) => format!("{d} · {b} %"),
                     (true, Some(d), None) => d.clone(),
                     (true, None, _) => "On".into(),
                 },
@@ -1870,14 +1919,14 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
         }
         Item::Dnd => (st.dnd, if st.dnd { G_DND } else { G_DND_OFF }, "Do not disturb", if st.dnd { "Only critical".into() } else { "Off".into() }),
         Item::Awake => (st.awake, if st.awake { G_AWAKE } else { G_AWAKE_OFF }, "Keep awake", if st.awake { "Screen stays on".into() } else { "Off".into() }),
-        Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm colours".into() } else { "Off".into() }),
+        Item::Night => (st.night, if st.night { G_NIGHT } else { G_NIGHT_OFF }, "Night light", if st.night { "Warm".into() } else { "Off".into() }),
         Item::Saver => (st.saver, G_SAVER, "Power saver", if st.saver { "On".into() } else { "Off".into() }),
         Item::Send => (st.send_on, G_SEND, "LocalSend", if st.send_on { "Receiving".into() } else { "Off".into() }),
         Item::Fans => {
             let t = st.cpu_temp.map(|t| format!(" · {t}°")).unwrap_or_default();
             match &st.msi {
                 Some(m) => (m.mode == "eco", G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::mode_label(&m.mode) })),
-                None => (false, G_FAN, "Fans", st.cpu_temp.map(|t| format!("{t} °C · set up")).unwrap_or_else(|| "Set up".into())),
+                None => (false, G_FAN, "Fans", st.cpu_temp.map(|t| format!("Set up · {t}°")).unwrap_or_else(|| "Set up".into())),
             }
         }
         Item::Vault => (st.vault == Some(true), G_VAULT, "Passwords", match st.vault {
@@ -1889,42 +1938,42 @@ fn draw_tile(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (
             let sub = match (st.gpu_busy, st.gpu.is_off()) {
                 (true, true) => "Turning on…".into(),
                 (true, false) => "Turning off…".into(),
+                _ if st.gpu == gpu::State::Off => "Off".into(),
                 _ => st.gpu.short().into(),
             };
             (!st.gpu.is_off(), G_GPU, "NVIDIA card", sub)
         }
         Item::Mic => match st.mic {
-            None => (false, G_MIC_OFF, "Microphone", "None found".into()),
+            None => (false, G_MIC_OFF, "Microphone", "None".into()),
             Some((_, muted)) => (!muted, if muted { G_MIC_OFF } else { G_MIC }, "Microphone", if muted { "Muted".into() } else { "On".into() }),
         },
         _ => (false, G_SHOT, "", String::new()),
-    };
-    let (bg, fg, dim): (Rgb, Rgb, Rgb) = if on { (p.accent, p.crust, p.crust.mix(p.accent, 0.3)) } else { (p.surface0, p.text, p.overlay1) };
-    fill_rounded(cr, x, y, w, h, RAD, bg);
-    // icon in a soft circle
-    let (icx, icy) = (x + 25.0, y + h / 2.0);
-    x::set(cr, if on { p.crust.mix(p.accent, 0.82) } else { p.surface1 });
-    cr.arc(icx, icy, 15.0, 0.0, std::f64::consts::TAU);
+    }
+}
+
+fn draw_tile(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) -> Res<()> {
+    let p = &k.p;
+    let (on, glyph, name, sub) = tile_of(st, it);
+    // on is a soft tint with a solid circle, so six can be on and it stays calm
+    fill_rounded(cr, x, y, w, h, RAD, if on { p.accent.mix(p.base, 0.74) } else { k.card });
+    let cy = y + h / 2.0;
+    x::set(cr, if on { p.accent } else { p.surface1 });
+    cr.arc(x + 26.0, cy, 15.0, 0.0, std::f64::consts::TAU);
     cr.fill()?;
-    ui.icon.draw_centered(cr, glyph, icx, icy, if on { p.crust } else { p.subtext1 });
+    k.i.draw_centered(cr, glyph, x + 26.0, cy, if on { p.crust } else { p.subtext0 });
     let more = has_more(it);
-    let tx = x + 48.0;
-    let tw = w - 48.0 - if more { MORE_W } else { 10.0 };
-    ui.bold.draw_clipped(cr, name, tx, y + h / 2.0 - 9.0, tw, fg);
-    ui.small.draw_clipped(cr, &sub, tx, y + h / 2.0 + 10.0, tw, dim);
+    let tw = w - 50.0 - if more { MORE_W - 6.0 } else { 3.0 };
+    k.b.draw_clipped(cr, name, x + 50.0, cy - 9.0, tw, p.text);
+    let c = if on { p.subtext0 } else { k.quiet };
+    k.s.draw_clipped(cr, &sub, x + 50.0, cy + 9.0, tw, c);
     if more {
-        // a thin divider, then › for the details page
-        let dx = x + w - MORE_W;
-        x::set(cr, if on { p.crust.mix(p.accent, 0.75) } else { p.surface1 });
-        cr.rectangle(dx, y + 12.0, 1.0, h - 24.0);
-        cr.fill()?;
-        ui.font.draw_centered(cr, G_MORE, dx + MORE_W / 2.0, y + h / 2.0, if on { p.crust } else { p.overlay2 });
+        k.f.draw_centered(cr, ui::G_MORE, x + w - 13.0, cy, c);
     }
     Ok(())
 }
 
-fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) -> Res<()> {
-    let p = &ui.p;
+fn draw_slider(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) {
+    let p = &k.p;
     let (glyph, val, muted, colour) = match it {
         Item::Vol => {
             let (v, m) = st.vol.unwrap_or((0, true));
@@ -1938,213 +1987,175 @@ fn draw_slider(cr: &cairo::Context, ui: &Ui, st: &State, it: Item, (x, y, w, h):
         }
         _ => (G_SUN, st.light.unwrap_or(0), false, p.yellow),
     };
-    fill_rounded(cr, x, y, w, h, RAD, p.surface0);
-    // icon cell (click = mute), inset 4: corners RAD − 4
-    fill_rounded(cr, x + 4.0, y + 4.0, h - 8.0, h - 8.0, RAD - 4.0, p.surface1);
-    ui.icon.draw_centered(cr, glyph, x + h / 2.0, y + h / 2.0, if muted { p.overlay1 } else { colour });
-    let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
     let cy = y + h / 2.0;
-    fill_rounded(cr, t0, cy - 3.0, t1 - t0, 6.0, 3.0, p.surface1);
-    let fx = t0 + (t1 - t0) * val.min(100) as f64 / 100.0;
-    let c = if muted { p.overlay0 } else { colour };
-    if fx > t0 + 1.0 {
-        fill_rounded(cr, t0, cy - 3.0, fx - t0, 6.0, 3.0, c);
-    }
-    x::set(cr, c);
-    cr.arc(fx, cy, 7.0, 0.0, std::f64::consts::TAU);
-    cr.fill()?;
-    let label = if muted { "mute".to_string() } else { format!("{val}%") };
-    let (lw, _) = ui.small.measure(cr, &label);
-    ui.small.draw(cr, &label, x + w - 12.0 - lw, cy, if muted { p.overlay1 } else { p.text });
-    Ok(())
+    fill_rounded(cr, x, y, w, h, RAD, k.card);
+    k.i.draw_centered(cr, glyph, x + 22.0, cy, if muted { k.quiet } else { colour });
+    let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
+    k.level(cr, t0, cy, t1 - t0, val.min(100) as f64 / 100.0, if muted { p.overlay0 } else { colour }, true);
+    k.right(cr, &if muted { "muted".to_string() } else { format!("{val} %") }, x + w - 12.0, cy, if muted { k.quiet } else { p.text });
 }
 
-fn draw_media(cr: &cairo::Context, ui: &Ui, m: &Media, y: f64) -> Res<()> {
-    let p = &ui.p;
-    let (x, w) = (PAD, W - PAD * 2.0);
-    fill_rounded(cr, x, y, w, MEDIA_H, RAD, p.surface0);
-    let cell = 36.0;
+fn draw_media(cr: &cairo::Context, k: &Kit, m: &Media, y: f64) {
+    let p = &k.p;
+    fill_rounded(cr, EDGE, y, W - EDGE * 2.0, MEDIA_H, RAD, k.card);
     let spotify = m.player.to_lowercase().contains("spotify");
-    fill_rounded(cr, x + 10.0, y + 10.0, cell, cell, 8.0, p.surface1);
-    ui.icon.draw_centered(cr, if spotify { "\u{f04c7}" } else { G_MUSIC }, x + 10.0 + cell / 2.0, y + 10.0 + cell / 2.0, if spotify { p.green } else { p.lavender });
-    let tx = x + 10.0 + cell + 12.0;
-    let tw = x + w - tx - 10.0;
-    ui.bold.draw_clipped(cr, if m.title.is_empty() { "Unknown title" } else { &m.title }, tx, y + 20.0, tw, p.text);
+    let c = if spotify { p.green } else { p.lavender };
+    fill_rounded(cr, EDGE + 8.0, y + 8.0, 48.0, 48.0, 8.0, c.mix(p.base, 0.7));
+    k.ih.draw_centered(cr, if spotify { "\u{f04c7}" } else { G_MUSIC }, EDGE + 32.0, y + 32.0, c);
+    let (tx, tw) = (EDGE + 68.0, 181.0 - 68.0 - 8.0);
+    k.b.draw_clipped(cr, if m.title.is_empty() { "Unknown title" } else { &m.title }, tx, y + 24.0, tw, p.text);
     let by = if m.artist.is_empty() { m.player.split('.').next().unwrap_or("") } else { &m.artist };
-    ui.small.draw_clipped(cr, by, tx, y + 38.0, tw, p.subtext0);
-    Ok(())
+    k.s.draw_clipped(cr, by, tx, y + 42.0, tw, k.quiet);
 }
 
-/// A details page: back button and title, rows (or a QR code), a text field when typing,
-/// and a status / key hint line at the bottom.
-fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, d: &Detail, h: u16) -> Res<()> {
-    let p = &ui.p;
-    let surf = x::new_surface(W as u16, h);
-    let (fw, fh) = (W, h as f64);
-    {
-        let cr = cairo::Context::new(&surf)?;
-        frame(&cr, p, fw, fh)?;
-        let title = match (&d.share, d.page) {
-            (Some(s), _) => s.title,
-            (None, Page::Wifi) => "Wi-Fi",
-            (None, Page::Bt) => "Bluetooth",
-            (None, Page::Hotspot) => "Hotspot",
-            (None, Page::Gpu) => "Graphics",
-            (None, Page::Fans) => "Fans & power",
-        };
-        fill_rounded(&cr, PAD, PAD, HEAD, HEAD, 6.0, p.surface0);
-        ui.icon.draw_centered(&cr, G_BACK, PAD + HEAD / 2.0, PAD + HEAD / 2.0, p.text);
-        ui.bold.draw(&cr, title, PAD + HEAD + 12.0, PAD + HEAD / 2.0, p.text);
-        let top = PAD + HEAD + GAP;
-
-        if let Some(s) = &d.share {
-            draw_share(&cr, ui, s, top, fh)?;
-        } else {
-            let rows = detail_rows(d, st, p);
-            let vis = visible_rows(d, fh);
-            let inner = fw - PAD * 2.0;
-            for (r, row) in rows.iter().enumerate().skip(d.scroll).take(vis) {
-                let ry = top + (r - d.scroll) as f64 * ROW_H;
-                let cy = ry + ROW_H / 2.0;
-                match row.style {
-                    Style::Header => {
-                        ui.small.draw(&cr, &row.label, PAD + 6.0, cy + 4.0, p.overlay1);
-                        continue;
-                    }
-                    Style::Note => {
-                        let mut tx = PAD + 6.0;
-                        if !row.icon.is_empty() {
-                            ui.font.draw(&cr, row.icon, tx, cy, row.color);
-                            tx += 22.0;
-                        }
-                        ui.small.draw_clipped(&cr, &row.label, tx, cy, fw - PAD - tx - 4.0, if row.icon.is_empty() { p.overlay1 } else { row.color });
-                        continue;
-                    }
-                    Style::Item => {}
-                }
-                if r == d.sel && d.input.is_none() {
-                    fill_rounded(&cr, PAD, ry + 2.0, inner, ROW_H - 4.0, 9.0, p.surface0);
-                    x::set(&cr, p.accent);
-                    cr.rectangle(PAD, ry + 9.0, 2.0, ROW_H - 18.0);
-                    cr.fill()?;
-                }
-                ui.font.draw_centered(&cr, row.icon, PAD + 18.0, cy, row.color);
-                let tx = PAD + 38.0;
-                let mut right = fw - PAD - 10.0;
-                if matches!(row.act, Act::Toggle) {
-                    // a switch on the right
-                    let (sw, sh) = (34.0, 18.0);
-                    let sx = right - sw;
-                    fill_rounded(&cr, sx, cy - sh / 2.0, sw, sh, sh / 2.0, if row.active { p.accent } else { p.surface2 });
-                    let knob = if row.active { sx + sw - sh + 2.0 } else { sx + 2.0 };
-                    fill_rounded(&cr, knob, cy - sh / 2.0 + 2.0, sh - 4.0, sh - 4.0, (sh - 4.0) / 2.0, if row.active { p.crust } else { p.overlay1 });
-                    right = sx - 10.0;
-                    // the state under the name
-                    ui.bold.draw_clipped(&cr, &row.label, tx, cy - 7.0, right - tx, p.text);
-                    ui.small.draw_clipped(&cr, &row.detail, tx, cy + 8.0, right - tx, p.subtext0);
-                    continue;
-                }
-                if row.active {
-                    ui.font.draw_centered(&cr, sources::ic::CHECK, right - 6.0, cy, p.green);
-                    right -= 20.0;
-                }
-                let max_d = (inner * 0.45).min(right - tx - 60.0);
-                if !row.detail.is_empty() {
-                    let (dw, _) = ui.small.measure(&cr, &row.detail);
-                    let dw = dw.min(max_d);
-                    ui.small.draw_clipped(&cr, &row.detail, right - dw, cy, max_d, p.overlay2);
-                    right -= dw + 10.0;
-                }
-                let lc = if row.active || r == d.sel { p.text } else { p.subtext1 };
-                ui.font.draw_clipped(&cr, &row.label, tx, cy, right - tx, lc);
-            }
-            // scroll bar
-            if rows.len() > vis {
-                let track_h = ROW_H * vis as f64;
-                let th = (track_h * vis as f64 / rows.len() as f64).max(14.0);
-                let ty = top + (track_h - th) * d.scroll as f64 / (rows.len() - vis) as f64;
-                fill_rounded(&cr, fw - 6.0, ty, 2.0, th, 1.0, p.surface2);
-            }
-        }
-
-        // text field
-        if let Some((input, buf)) = &d.input {
-            let y0 = fh - PAD - HINT_H - INPUT_H + 4.0;
-            let (label, secret) = match input {
-                Input::NetPassword(it) => (format!("Password for {}", it.label), true),
-                Input::HsName => ("Hotspot name".to_string(), false),
-                Input::HsPassword => ("Hotspot password (8–63 characters)".to_string(), false),
-                Input::Sudo => (
-                    match d.page {
-                        Page::Gpu => "Your password (asked only once) — sudo switches the card",
-                        Page::Fans => "Your password (asked only once) — sudo sets the fans and modes",
-                        _ => "Your password (asked only once) — sudo sets up the hotspot",
-                    }
-                    .to_string(),
-                    true,
-                ),
-            };
-            ui.small.draw_clipped(&cr, &label, PAD + 2.0, y0 + 7.0, fw - PAD * 2.0, p.subtext0);
-            let (bx, by, bw, bh) = (PAD, y0 + 18.0, fw - PAD * 2.0, 32.0);
-            fill_rounded(&cr, bx, by, bw, bh, 7.0, p.surface0);
-            x::set(&cr, p.accent);
-            cr.set_line_width(1.5);
-            x::rounded(&cr, bx + 0.75, by + 0.75, bw - 1.5, bh - 1.5, 7.0);
-            cr.stroke()?;
-            let shown = if secret { "•".repeat(buf.chars().count()) } else { buf.clone() };
-            // keep the end (where the caret is) in view
-            let max = bw - 24.0;
-            let mut s = shown.as_str();
-            while ui.font.measure(&cr, s).0 > max && !s.is_empty() {
-                let mut c = s.chars();
-                c.next();
-                s = c.as_str();
-            }
-            let tw = ui.font.draw(&cr, s, bx + 10.0, by + bh / 2.0, p.text);
-            x::set(&cr, p.rosewater);
-            cr.rectangle(bx + 11.0 + tw, by + 8.0, 1.5, bh - 16.0);
-            cr.fill()?;
-        }
-
-        // status, else the keys
-        let sy = fh - PAD - HINT_H / 2.0 + 2.0;
-        if !d.status.is_empty() {
-            let c = if d.busy { p.yellow } else if d.status_err { p.red } else { p.green };
-            ui.small.draw_clipped(&cr, &d.status, PAD + 2.0, sy, fw - PAD * 2.0, c);
-        } else {
-            let hint = if d.input.is_some() {
-                "⏎ save · Esc cancel · Ctrl-u clear"
-            } else if d.share.is_some() {
-                "Scan with a phone camera · y copy password · h back"
-            } else {
-                match d.page {
-                    Page::Wifi => "⏎ connect · s share · r scan · dd forget · h back",
-                    Page::Bt => "⏎ connect · t on/off · r scan · dd forget · h back",
-                    Page::Hotspot => "⏎ edit / switch · s QR code · h back",
-                    Page::Gpu => "⏎ turn on / off · h back",
-                    Page::Fans => "⏎ choose · j/k move · h back",
-                }
-            };
-            ui.small.draw_clipped(&cr, hint, PAD + 2.0, sy, fw - PAD * 2.0, p.overlay0);
-        }
-    }
+/// A details page: its switch in the header, rows (or a QR code), a text field when typing,
+/// and the key line.
+fn draw_detail(xc: &Xc, win: Window, gc: Gcontext, k: &Kit, st: &State, d: &Detail, h: u16) -> Res<()> {
+    let surf = render_detail(k, st, d, h)?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
 }
 
-fn draw_share(cr: &cairo::Context, ui: &Ui, s: &Share, top: f64, fh: f64) -> Res<()> {
-    let p = &ui.p;
-    let avail = fh - top - PAD - HINT_H - 64.0;
-    let size = avail.clamp(120.0, W - PAD * 2.0 - 40.0);
-    let qx = (W - size) / 2.0;
-    qr::draw(cr, &qr::wifi_payload(&s.ssid, s.password.as_deref()), qx, top + 4.0, size)?;
-    let mut y = top + size + 24.0;
-    let lines = [("Network", s.ssid.as_str()), ("Password", s.password.as_deref().unwrap_or("none (open network)"))];
-    for (k, v) in lines {
-        ui.small.draw(cr, k, PAD + 6.0, y, p.overlay1);
-        ui.bold.draw_clipped(cr, v, PAD + 80.0, y, W - PAD * 2.0 - 86.0, p.text);
-        y += 22.0;
+fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSurface> {
+    let p = &k.p;
+    let surf = x::new_surface(W as u16, h);
+    let cr = cairo::Context::new(&surf)?;
+    let fh = h as f64;
+    k.frame(&cr, W, fh);
+    let rows = detail_rows(d, st, p);
+    let (icon, c, sub, on) = d.page.head(st, p);
+    if let Some(s) = &d.share {
+        k.head(&cr, W, G_QR, p.mauve, s.title, "Scan it with a phone's camera", "");
+        draw_share(&cr, k, s, fh)?;
+    } else {
+        // room for the switch at the right
+        k.head(&cr, if on.is_some() { W - 48.0 } else { W }, icon, c, d.page.name(), &sub, "");
+        if let Some(on) = on {
+            k.switch(&cr, W - EDGE - 36.0, 28.0, on);
+        }
+        let mid = (TOP + fh - FOOT) / 2.0;
+        if rows.is_empty() && on.is_none() {
+            k.empty(&cr, W, mid, icon, "No Bluetooth adapter", "Plug one in, then open this again.");
+        } else if rows.is_empty() {
+            let why = if d.page == Page::Wifi { "Turn it on to see the networks around you." } else { "Turn it on to see the devices around you." };
+            k.empty(&cr, W, mid, icon, &format!("{} is off", d.page.name()), why);
+            k.btn(&cr, Kit::empty_btn(W, mid), "Turn on", BtnKind::Main, false, false);
+        }
+        let vis = visible_rows(d, fh);
+        for (r, row) in rows.iter().enumerate().skip(d.scroll).take(vis) {
+            let ry = TOP + (r - d.scroll) as f64 * ROW_H;
+            let cy = ry + ROW_H / 2.0;
+            match row.style {
+                Style::Header => {
+                    k.caption_right(&cr, W, cy, &row.label, &row.detail);
+                    continue;
+                }
+                Style::Note => {
+                    // lines of one text sit closer than rows
+                    let before = rows[..r].iter().rev().take_while(|r| r.style == Style::Note).count();
+                    let cy = cy - 17.0 * before as f64;
+                    if !row.icon.is_empty() {
+                        k.i.draw_centered(&cr, row.icon, EDGE + 8.0, cy, row.color);
+                    }
+                    let warn = row.icon == G_WARN;
+                    k.s.draw_clipped(&cr, &row.label, 48.0, cy, W - EDGE - 48.0, if warn { row.color } else { p.subtext0 });
+                    continue;
+                }
+                Style::Item => {}
+            }
+            let s = RowState::of(r == d.sel && d.input.is_none(), false);
+            k.row(&cr, INSET, ry, W - INSET * 2.0, ROW_H, s);
+            k.i.draw_centered(&cr, row.icon, EDGE + 8.0, cy, row.color);
+            let mut right = W - EDGE;
+            let link = matches!(row.act, Act::Net(_) | Act::Dev(_));
+            if row.active && !link {
+                k.i.draw_centered(&cr, ui::G_CHECK, right - 7.0, cy, p.green);
+                right -= 22.0;
+            }
+            if !row.detail.is_empty() {
+                let dw = k.s.measure(&cr, &row.detail).0.min(right - 48.0 - 60.0);
+                k.s.draw_clipped(&cr, &row.detail, right - dw, cy, dw + 1.0, if row.active && link { p.green } else { k.quiet_on(s) });
+                right -= dw + 10.0;
+            }
+            k.one(&cr, 48.0, cy, right - 48.0, &row.label, s);
+        }
+        k.scroll(&cr, W, TOP, vis as f64 * ROW_H, d.scroll, vis, rows.len());
+    }
+
+    // text field
+    if let Some((input, buf)) = &d.input {
+        let y0 = fh - FOOT - INPUT_H;
+        let (label, secret) = match input {
+            Input::NetPassword(it) => (format!("Password for {}", it.label), true),
+            Input::HsName => ("The hotspot's name".to_string(), false),
+            Input::HsPassword => ("The hotspot's password, 8 to 63 characters".to_string(), false),
+            Input::Sudo => ("Your password, asked for only this once".to_string(), true),
+        };
+        k.s.draw_clipped(&cr, &label, EDGE, y0 + 10.0, W - EDGE * 2.0, p.subtext0);
+        let s = if d.status_err && !d.status.is_empty() { FieldState::Wrong } else { FieldState::Typing };
+        if secret {
+            k.field_box(&cr, EDGE, y0 + 24.0, W - EDGE * 2.0, G_KEY, s);
+            let cy = y0 + 24.0 + ui::FIELD / 2.0;
+            let end = k.dots(&cr, EDGE + 38.0, cy, buf.chars().count(), W - EDGE * 2.0 - 38.0 - 24.0);
+            k.caret(&cr, end + 1.0, cy);
+        } else {
+            k.field(&cr, EDGE, y0 + 24.0, W - EDGE * 2.0, G_PENCIL, buf, "", s);
+        }
+    }
+
+    // ---- the key line
+    let lit = rows.get(d.sel).filter(|r| r.selectable());
+    let mut keys: Vec<(&str, &str)> = vec![];
+    if d.input.is_some() {
+        let enter = match d.input {
+            Some((Input::NetPassword(_), _)) => "join",
+            Some((Input::Sudo, _)) => "go on",
+            _ => "save",
+        };
+        keys.extend([("⏎", enter), ("Esc", "cancel")]);
+    } else if let Some(s) = &d.share {
+        if s.password.is_some() {
+            keys.push(("y", "copy password"));
+        }
+        keys.push(("h", "back"));
+    } else if d.pending_d {
+        keys.push(("d", "forget it"));
+    } else if !d.status.is_empty() {
+        keys.push(("?", "keys"));
+    } else {
+        match lit.map(|r| (&r.act, r.active)) {
+            Some((Act::Net(_), on)) => keys.extend([("⏎", if on { "leave" } else { "join" }), ("r", "scan")]),
+            Some((Act::Dev(_), on)) => keys.extend([("⏎", if on { "disconnect" } else { "connect" }), ("r", "scan")]),
+            Some((Act::Share | Act::HsShare, _)) => keys.push(("⏎", "show")),
+            Some((Act::HsName | Act::HsPass, _)) => keys.extend([("⏎", "edit"), ("t", if st.hs_on { "turn off" } else { "turn on" })]),
+            Some((Act::InstallDriver, _)) => keys.push(("⏎", "install")),
+            Some((Act::EcoAuto | Act::Boost, on)) => keys.push(("⏎", if on { "turn off" } else { "turn on" })),
+            Some(_) => keys.push(("⏎", "choose")),
+            None if on.is_some() => keys.push(("⏎", if on == Some(true) { "turn off" } else { "turn on" })),
+            None => {}
+        }
+        keys.extend([("h", "back"), ("?", "keys")]);
+    }
+    let (left, c) = if d.status.is_empty() {
+        (lit.map(|r| r.label.as_str()).unwrap_or_default(), p.subtext0)
+    } else {
+        let c = if d.busy || d.pending_d { p.peach } else if d.status_err { p.red } else { p.green };
+        (d.status.as_str(), c)
+    };
+    k.foot(&cr, W, fh, if (d.share.is_some() || d.input.is_some()) && d.status.is_empty() { "" } else { left }, c, &keys);
+    drop(cr);
+    Ok(surf)
+}
+
+fn draw_share(cr: &cairo::Context, k: &Kit, s: &Share, fh: f64) -> Res<()> {
+    let size = (fh - TOP - FOOT - 72.0).clamp(120.0, W - EDGE * 2.0 - 40.0);
+    qr::draw(cr, &qr::wifi_payload(&s.ssid, s.password.as_deref()), (W - size) / 2.0, TOP, size)?;
+    let y = TOP + size + 24.0;
+    for (i, (t, v)) in [("Network", s.ssid.as_str()), ("Password", s.password.as_deref().unwrap_or("none, it's open"))].into_iter().enumerate() {
+        let y = y + i as f64 * 22.0;
+        k.s.draw(cr, t, EDGE, y, k.quiet);
+        k.b.draw_clipped(cr, v, EDGE + 76.0, y, W - EDGE * 2.0 - 76.0, k.p.text);
     }
     Ok(())
 }
@@ -2204,7 +2215,7 @@ mod tests {
     fn everything_fits_inside_the_panel() {
         let (rows, h) = layout(&st(true, true));
         for (_, r) in rows.iter().flatten() {
-            assert!(r.x as f64 + r.w as f64 <= W - PAD + 0.5);
+            assert!(r.x as f64 + r.w as f64 <= W - EDGE + 0.5);
             assert!(r.y as f64 + r.h as f64 <= h);
         }
     }
@@ -2228,13 +2239,15 @@ mod tests {
         s.nets = vec![net("home"), net("cafe")];
         let mut d = detail(Page::Wifi);
         let rows = detail_rows(&d, &s, &p);
-        // toggle, share, "Networks" caption, home, cafe
+        // "Networks" caption, home, cafe, a gap, share
         assert_eq!(rows.len(), 5);
+        fix_sel(&mut d, &rows, 1);
         move_sel(&mut d, &rows, 1);
+        assert_eq!(d.sel, 2);
         move_sel(&mut d, &rows, 1);
-        assert_eq!(d.sel, 3, "j jumps over the caption");
+        assert_eq!(d.sel, 4, "j jumps over the gap");
         move_sel(&mut d, &rows, -1);
-        assert_eq!(d.sel, 1);
+        assert_eq!(d.sel, 2);
         move_sel(&mut d, &rows, 10);
         assert_eq!(d.sel, 4, "stops at the end");
     }
@@ -2245,9 +2258,55 @@ mod tests {
         let mut s = st(false, false);
         s.nets = vec![net("a"), net("b")];
         let mut d = detail(Page::Wifi);
-        d.sel = 3; // toggle, caption, a, b
+        d.sel = 2; // caption, a, b
         apply(Msg::Nets(vec![net("c"), net("a"), net("b")], true), &mut s, Some(&mut d), &p);
         assert!(matches!(&detail_rows(&d, &s, &p)[d.sel].act, Act::Net(i) if i.id == "b"));
+    }
+
+    /// DUSK_QUICK_PNG=dir cargo test -p dusk-pick quick::tests::pictures
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_QUICK_PNG") else { return };
+        let out = std::path::PathBuf::from(out);
+        let k = Kit::new(&Config::load());
+        let p = k.p.clone();
+        let save = |s: cairo::ImageSurface, n: &str| s.write_to_png(&mut std::fs::File::create(out.join(n)).unwrap()).unwrap();
+        let mut s = st(true, true);
+        s.wifi.ssid = Some("Home".into());
+        s.bt = Some((true, Some("Buds".into())));
+        s.bt_bat = Some(80);
+        s.mic = Some((60, false));
+        s.night = true;
+        s.send_on = true;
+        s.vault = Some(false);
+        s.gpu = gpu::State::Off;
+        s.msi_laptop = true;
+        s.cpu_temp = Some(52);
+        if let Some(m) = &mut s.media {
+            (m.player, m.title, m.artist) = ("mpv".into(), "Weightless".into(), "Marconi Union".into());
+        }
+        let (rows, h) = layout(&s);
+        save(render(&k, &s, &rows, h as u16, (0, 0)).unwrap(), "1-main.png");
+        s.vol = Some((120, false));
+        save(render(&k, &s, &rows, h as u16, (6, 0)).unwrap(), "2-loud.png");
+        s.nets = vec![net("Home"), net("Home 5G"), net("Library"), net("Cafe Corner")];
+        for (n, (i, d, a)) in s.nets.iter_mut().zip([(3, "connected", true), (3, "saved", false), (2, "password", false), (1, "open", false)]) {
+            (n.icon, n.icon_color, n.detail, n.active) = (sources::ic::WIFI[i], if a { p.green } else { p.sapphire }, d.into(), a);
+        }
+        let mut d = detail(Page::Wifi);
+        d.sel = 2;
+        save(render_detail(&k, &s, &d, 388).unwrap(), "3-wifi.png");
+        d.input = Some((Input::NetPassword(net("Library")), "secret12".into()));
+        save(render_detail(&k, &s, &d, 388).unwrap(), "4-password.png");
+        d.input = None;
+        d.share = Some(Share { title: "Share Wi-Fi", ssid: "Home".into(), password: Some("example-only".into()) });
+        save(render_detail(&k, &s, &d, 388).unwrap(), "5-share.png");
+        s.wifi.enabled = false;
+        save(render_detail(&k, &s, &detail(Page::Wifi), 388).unwrap(), "6-off.png");
+        s.hs = Some(hotspot::Hotspot { ssid: "archy".into(), password: "example-only".into(), on: false, ..hotspot::read() });
+        save(render_detail(&k, &s, &detail(Page::Hotspot), 388).unwrap(), "7-hotspot.png");
+        save(render_detail(&k, &s, &detail(Page::Gpu), 388).unwrap(), "8-gpu.png");
+        save(render_detail(&k, &s, &detail(Page::Fans), 388).unwrap(), "9-fans.png");
     }
 
     #[test]
