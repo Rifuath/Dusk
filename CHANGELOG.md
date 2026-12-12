@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.54.0 | Hotspot: see who's connected and pause a device's internet, lock it so nobody new can join, set a data limit for all devices together, and it says when your Wi-Fi's channel doesn't allow a hotspot; notification history shows the files you received with LocalSend, with Open the folder; notifications answer to keys (mod+g); battery and power notifications use Dusk's own icons |
 | 0.53.0 | Settings has a Default apps page: choose which app opens web pages, documents, pictures, video, music, text, folders and archives |
 | 0.52.0 | Packages and Updates are one popup with four views; every question pacman or yay asks comes to you, with what it is about to do; the logo on the bar is centred |
 | 0.51.0 | A new look for every popup, notification and window (the bar stays): clearer text and cards, one header and one key line that says what Enter will do; `?` lists every key; removing things can be undone with `u` (clipboard, Notes); empty and failed lists say what to do next; Settings counts your changes and can undo them |
