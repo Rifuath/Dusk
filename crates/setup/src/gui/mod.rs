@@ -7,6 +7,7 @@
 //! J / K, or 1–9, 0) changes page, / searches every setting, q or Esc closes.
 
 mod barmods;
+mod defapps;
 mod find;
 mod fonts;
 mod icons;
@@ -50,11 +51,12 @@ enum Page {
     Mouse,
     Fonts,
     Panels,
+    Defaults,
     Icons,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 12] = [
+const PAGES: [(Page, &str, &str); 13] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
@@ -65,6 +67,7 @@ const PAGES: [(Page, &str, &str); 12] = [
     (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Panels & alerts"),
+    (Page::Defaults, "\u{f003b}", "Default apps"),
     (Page::Icons, "\u{f024b}", "Apps & icons"),
     (Page::System, "\u{f0493}", "System"),
 ];
@@ -190,6 +193,8 @@ pub(super) struct App {
     clock_open: bool,
     clock_custom: bool,
     pub(super) icons: icons::IconState,
+    /// Which app opens what (the Default apps page).
+    defapps: defapps::State,
     /// The "/" search over every setting.
     search: Option<Search>,
     /// The accent before "Accent from wallpaper" was switched on (switching off brings it back).
@@ -297,6 +302,7 @@ fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
         clock_open: false,
         clock_custom: false,
         icons: icons::IconState::default(),
+        defapps: defapps::State::default(),
         search: None,
         accent_before: None,
         quit_armed: false,
@@ -645,6 +651,9 @@ fn on_key(app: &mut App, st: &mut Persist, inp: &mut Input, (k, ctrl, shift): (x
             if app.browser.is_some() {
                 app.browser = None;
                 st.kbd = None;
+            } else if let Some(button) = app.defapps.close() {
+                st.kbd = Some(button);
+                st.reveal = true;
             } else if dirty && !app.quit_armed {
                 app.quit_armed = true;
                 app.status = ("Not applied yet. q again closes without them, Ctrl+S applies".into(), true);
@@ -741,6 +750,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Mouse => page_mouse(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
         Page::Panels => page_panels(ui, app, area),
+        Page::Defaults => defapps::page(ui, app, area),
         Page::Icons => icons::page(ui, app, area, tx),
         Page::System => page_system(ui, app, area, tx),
     }
@@ -898,6 +908,9 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
     let view = R::new(app.side, 0.0, fw - app.side, fh - FOOTER);
     if app.page_scroll.0 != app.page {
         app.page_scroll = (app.page, 0.0);
+        if app.page == Page::Defaults {
+            defapps::refresh(app);
+        }
     }
     let scroll = app.page_scroll.1;
     // the page sees the pointer in its own (scrolled) coordinates; a click on the footer isn't its
@@ -962,7 +975,7 @@ fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     let sr = R::new(12.0, 54.0, app.side - 24.0, 36.0);
     let (_, sclick) = ui.hit(ui::id("nav/search"), sr);
     k.field(ui.cr, sr.x, sr.y, sr.w, G_SEARCH, "", "Search", FieldState::Rest);
-    // twelve pages, closer together in a low window
+    // thirteen pages, closer together in a low window
     let rh = ((fh - 102.0 - 12.0) / PAGES.len() as f64).floor().clamp(28.0, 36.0);
     for (i, (pg, icon, label)) in PAGES.into_iter().enumerate() {
         let r = R::new(8.0, 102.0 + i as f64 * rh, app.side - 16.0, rh);
@@ -2876,14 +2889,63 @@ mod pictures {
         app.cfg.i3.gaps += 2;
         app.cfg.accent = "pink".into();
         settle(&surf, &mut app, &mut inp, &mut st, &tx);
-        save("13-changed");
+        save("changed");
         open_search(&mut app, 860, &tx);
         app.search.as_mut().unwrap().query = "wall".into();
         settle(&surf, &mut app, &mut inp, &mut st, &tx);
-        save("14-search");
+        save("search");
         app.search.as_mut().unwrap().query = "zzz".into();
         settle(&surf, &mut app, &mut inp, &mut st, &tx);
-        save("15-nothing");
+        save("nothing");
+    }
+
+    /// The Default apps page and its lists: DUSK_SETUP_PAGES=dir cargo test -p dusk-setup default_apps
+    #[test]
+    fn default_apps() {
+        let Ok(dir) = std::env::var("DUSK_SETUP_PAGES") else { return };
+        let (tx, _rx) = channel::<Msg>();
+        let mut app = new_app(Config::load(), &tx, 1920);
+        app.page = Page::Defaults;
+        let surf = cairo::ImageSurface::create(cairo::Format::Rgb24, 860, 600).unwrap();
+        let mut inp = Input { mouse: (-1e4, -1e4), ..Default::default() };
+        let mut st = Persist::default();
+        settle(&surf, &mut app, &mut inp, &mut st, &tx);
+        app.defapps.load_now();
+        let t = std::time::Instant::now();
+        for (n, open) in [("page", None), ("pictures", Some(("Pictures", false))), ("archives", Some(("Archives", false))), ("other", Some(("Archives", true)))] {
+            if let Some((kind, all)) = open {
+                app.defapps.open(kind, all);
+            }
+            settle(&surf, &mut app, &mut inp, &mut st, &tx);
+            st.reveal = false;
+            println!("{n} {:?}", t.elapsed());
+            surf.write_to_png(&mut std::fs::File::create(PathBuf::from(&dir).join(format!("defapps-{n}.png"))).unwrap()).unwrap();
+        }
+        // by keys: Enter opens the list on what's used now, Esc closes just the list
+        app.defapps.close();
+        let press = |k, app: &mut App, st: &mut Persist, inp: &mut Input| {
+            let quit = on_key(app, st, inp, (k, false, false), 860, &tx);
+            settle(&surf, app, inp, st, &tx);
+            st.act = None;
+            st.reveal = false;
+            quit
+        };
+        press(x::Key::Char('g'), &mut app, &mut st, &mut inp);
+        press(x::Key::Enter, &mut app, &mut st, &mut inp);
+        surf.write_to_png(&mut std::fs::File::create(PathBuf::from(&dir).join("defapps-keys.png")).unwrap()).unwrap();
+        assert_eq!(st.kbd, Some(ui::id("defapp0/auto")));
+        assert!(!press(x::Key::Escape, &mut app, &mut st, &mut inp), "closes the list first");
+        assert_eq!(st.kbd, Some(ui::id("defapp0")), "and is back on its button");
+        assert!(press(x::Key::Escape, &mut app, &mut st, &mut inp));
+        // choosing writes the file: only with a config folder of its own (XDG_CONFIG_HOME=tmp)
+        let Ok(conf) = std::env::var("XDG_CONFIG_HOME") else { return };
+        for k in [x::Key::Enter, x::Key::Char('j'), x::Key::Enter] {
+            press(k, &mut app, &mut st, &mut inp);
+        }
+        surf.write_to_png(&mut std::fs::File::create(PathBuf::from(&dir).join("defapps-chosen.png")).unwrap()).unwrap();
+        assert_eq!(st.kbd, Some(ui::id("defapp0")));
+        assert!(!app.status.1, "{}", app.status.0);
+        assert!(std::fs::read_to_string(PathBuf::from(conf).join("mimeapps.list")).unwrap().contains("x-scheme-handler/http="));
     }
 
     #[test]

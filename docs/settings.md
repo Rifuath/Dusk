@@ -45,6 +45,14 @@ reloads in place.
 - **Panels & alerts:** weather city and units, notifications on/off (with a test button), how
   long they stay, Do-Not-Disturb, notification history on/off, the volume/brightness popup
   on/off.
+- **Default apps:** which app opens what when you click a file or a link, in groups: Internet
+  (web browser, email, torrents), Documents (PDF, Word, spreadsheets, presentations, e-books),
+  Pictures, video and music, Text and code, Files and folders. Each list has the apps that say
+  they can open it; *Other apps…* shows the rest, and *Automatic* leaves it to the system again.
+  A choice is saved at once, in `~/.config/mimeapps.list`, which `xdg-open` and every app read
+  (so no Apply, and Undo doesn't cover it). When an app can't open all of a kind's types, the
+  others stay where they were, and the row says so. Terminal apps like Vim open from Thunar,
+  but usually not from links in other apps.
 - **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
   a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
   are kept); your installed icon themes as cards with sample icons; click one to use it.

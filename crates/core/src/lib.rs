@@ -12,6 +12,7 @@ pub mod i3;
 pub mod icons;
 pub mod input;
 pub mod keyboard;
+pub mod mime;
 pub mod notebook;
 pub mod notes;
 pub mod root;
