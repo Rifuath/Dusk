@@ -270,6 +270,13 @@ impl Xc {
         Ok(k.status == GrabStatus::SUCCESS && p.status == GrabStatus::SUCCESS)
     }
 
+    /// Is Caps Lock on right now? Asked of the server, because a key event only carries the
+    /// state from before that key: pressing Caps Lock itself would read the wrong way round.
+    pub fn caps_lock(&self) -> bool {
+        let Ok(c) = self.conn.query_pointer(self.root) else { return false };
+        c.reply().is_ok_and(|r| r.mask.contains(KeyButMask::LOCK))
+    }
+
     /// Let go of the keyboard and pointer (another popup needs them for a while).
     pub fn ungrab(&self) -> Res<()> {
         self.conn.ungrab_keyboard(x11rb::CURRENT_TIME)?;

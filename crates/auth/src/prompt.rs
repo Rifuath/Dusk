@@ -6,7 +6,7 @@
 
 use crate::helper::Outcome;
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+use dusk_core::x::x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask};
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{BtnKind, FieldState, Kit, BTN, EDGE, FOOT, G_ALERT};
 use dusk_core::x::{self, Font, Key, Keymap, Rect, Res, Xc};
@@ -134,11 +134,12 @@ fn render(k: &Kit, req: &Request, why: &[String], h: f64, pass: &str, status: &S
         k.caret(&cr, end + 1.0, cy);
     }
 
-    // ---- what happened
+    // ---- what happened (and Caps Lock, a likely reason for a wrong password)
+    let and_caps = if caps { " · Caps Lock is on" } else { "" };
     let note: Option<(String, Rgb)> = match status {
-        Status::Wrong(_, Some(m)) => Some((m.clone(), p.red)),
-        Status::Wrong(1, None) => Some(("Wrong password, try again".into(), p.red)),
-        Status::Wrong(k, None) => Some((format!("Wrong password, {k} tries so far"), p.red)),
+        Status::Wrong(_, Some(m)) => Some((format!("{m}{and_caps}"), p.red)),
+        Status::Wrong(1, None) => Some((format!("Wrong password, try again{and_caps}"), p.red)),
+        Status::Wrong(k, None) => Some((format!("Wrong password, {k} tries so far{and_caps}"), p.red)),
         Status::Broken(m) => Some((m.clone(), p.red)),
         Status::Idle if caps => Some(("Caps Lock is on".into(), p.peach)),
         _ => None,
@@ -202,7 +203,10 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
         Some(e) => Status::Broken(e.clone()),
         None => Status::Idle,
     };
-    let mut caps = false;
+    // Caps Lock goes off when its key is let go, so hear about that too
+    let events = EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::KEY_RELEASE | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY;
+    xc.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(events))?;
+    let mut caps = xc.caps_lock();
     let mut hover: Option<bool> = None;
     let draw = |pass: &str, status: &Status, caps: bool, hover: Option<bool>| -> Res<()> {
         let surf = render(&k, req, &why, h, pass, status, caps, hover)?;
@@ -234,7 +238,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
         match k.clicks(&keymap, ev) {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {
-                caps = e.state.contains(KeyButMask::LOCK);
+                caps = xc.caps_lock();
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
                 match k {
                     Key::Escape => break,
@@ -256,6 +260,13 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
                     }
                     _ => {}
                 }
+            }
+            Event::KeyRelease(_) => {
+                let now = xc.caps_lock();
+                if now == caps {
+                    continue;
+                }
+                caps = now;
             }
             Event::ButtonPress(e) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
@@ -297,6 +308,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
             pass.clear();
             // events that arrived while checking (keys typed in the wait) are dropped
             while rx.try_recv().is_ok() {}
+            caps = xc.caps_lock();
         }
         draw(&pass, &status, caps, hover)?;
     }
@@ -333,7 +345,7 @@ mod tests {
         let two = vec!["Authentication is needed to run a program as".to_string(), "another user on this computer".to_string()];
         let save = |s: cairo::ImageSurface, n: &str| s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
         save(render(&k, &req, &one, H, "example1", &Status::Idle, true, None).unwrap(), "1-admin");
-        save(render(&k, &req, &two, H + LINE, "", &Status::Wrong(2, None), false, None).unwrap(), "2-wrong");
+        save(render(&k, &req, &two, H + LINE, "", &Status::Wrong(2, None), true, None).unwrap(), "2-wrong");
         let vault = Request { title: "Unlock Bitwarden".into(), app: None, detail: "alex@example.com".into(), label: "Master password".into(), ok: "Unlock".into(), icon: G_LOCK, admin: false, ..req };
         save(render(&k, &vault, &["Your passwords are locked".to_string()], H, "", &Status::Checking, false, None).unwrap(), "3-vault");
     }

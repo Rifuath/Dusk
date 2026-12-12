@@ -99,7 +99,7 @@ pub fn run(preview: bool) -> Res<bool> {
         &CreateWindowAux::new()
             .override_redirect(1)
             .background_pixel(0)
-            .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION)
+            .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::KEY_RELEASE | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION)
             .cursor(cursor),
     )?;
     xc.conn.change_window_attributes(xc.root, &ChangeWindowAttributesAux::new().cursor(cursor))?;
@@ -120,6 +120,7 @@ pub fn run(preview: bool) -> Res<bool> {
 
     let bg = background(wall.then_some(wall_file.as_path()), cfg.lock.blur, &ui.pal, sw, sh, &xc.monitors());
     xc.put_surface(win, gc, &bg, 0, 0)?;
+    ui.caps = xc.caps_lock();
     face::draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
 
     let keymap = Keymap::load(&xc)?;
@@ -146,6 +147,14 @@ pub fn run(preview: bool) -> Res<bool> {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Err("lost the display".into()),
         };
+        // Caps Lock went on or off (it goes off when the key is let go): say so at once
+        if let Some(Msg::X(Event::KeyPress(_) | Event::KeyRelease(_))) = &msg {
+            let caps = xc.caps_lock();
+            if caps != ui.caps {
+                ui.caps = caps;
+                face::draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
+            }
+        }
         let login = ui.login.as_mut().expect("login");
         // an unanswered power button calms down after a few seconds
         if login.armed.is_some() && armed_at.elapsed() > Duration::from_secs(4) {
@@ -178,7 +187,6 @@ pub fn run(preview: bool) -> Res<bool> {
             }
             Some(Msg::X(Event::KeyPress(e))) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                ui.caps = e.state.contains(KeyButMask::LOCK);
                 if ui.status == Status::Checking {
                     continue;
                 }
@@ -283,7 +291,7 @@ pub fn run(preview: bool) -> Res<bool> {
         if let Some(i) = switch_user {
             who = i;
             let login = ui.login.take();
-            ui = Ui { login, ..Ui::new(&cfg, people[who].clone(), avatar_of(&people[who]), wall) };
+            ui = Ui { login, caps: ui.caps, ..Ui::new(&cfg, people[who].clone(), avatar_of(&people[who]), wall) };
         }
         face::draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
     };

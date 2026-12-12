@@ -86,7 +86,7 @@ fn run() -> Res<()> {
         &CreateWindowAux::new()
             .override_redirect(1)
             .background_pixel(rgb_pixel(ui.pal.base))
-            .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::VISIBILITY_CHANGE)
+            .event_mask(EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::KEY_RELEASE | EventMask::VISIBILITY_CHANGE)
             .cursor(invisible_cursor(&xc)?),
     )?;
     xc.set_title(win, "dusk-lock", "dusk-lock")?;
@@ -100,6 +100,7 @@ fn run() -> Res<()> {
     // ---- background (once): blurred, dimmed wallpaper or plain base colour
     let bg = background(wall_path.as_deref(), cfg.lock.blur, &ui.pal, sw, sh, &xc.monitors());
     xc.put_surface(win, gc, &bg, 0, 0)?;
+    ui.caps = xc.caps_lock();
     draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
 
     // Tell xss-lock we're up (it holds suspend until this fd is closed).
@@ -140,6 +141,14 @@ fn run() -> Res<()> {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Err("lost X connection".into()),
         };
+        // Caps Lock went on or off (it goes off when the key is let go): say so at once
+        if let Some(Msg::X(Event::KeyPress(_) | Event::KeyRelease(_))) = &msg {
+            let caps = xc.caps_lock();
+            if caps != ui.caps {
+                ui.caps = caps;
+                draw_screen(&xc, win, gc, &bg, &mon, &ui)?;
+            }
+        }
         let mut redraw = msg.is_none(); // minute tick (the time) or a shake frame
         match msg {
             Some(Msg::X(Event::Expose(e))) if e.count == 0 => {
@@ -153,7 +162,6 @@ fn run() -> Res<()> {
             }
             Some(Msg::X(Event::KeyPress(e))) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
-                ui.caps = e.state.contains(KeyButMask::LOCK);
                 if ui.status == Status::Checking {
                     continue;
                 }

@@ -409,10 +409,11 @@ pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cai
             }
         }
         // under it, in a small dark tag: what went wrong, caps lock, checking
+        let caps = if ui.caps { " · Caps Lock is on" } else { "" };
         let tag = match ui.status {
             Status::Checking => Some(("Checking…".to_string(), ui.dim)),
-            Status::Wrong(1) if !typing => Some(("Wrong password".to_string(), p.red)),
-            Status::Wrong(n) if !typing => Some((format!("Wrong password · {n} tries"), p.red)),
+            Status::Wrong(1) if !typing => Some((format!("Wrong password{caps}"), p.red)),
+            Status::Wrong(n) if !typing => Some((format!("Wrong password · {n} tries{caps}"), p.red)),
             Status::Failed(ref m) if !typing => Some((m.clone(), p.red)),
             _ if ui.caps => Some(("Caps Lock is on".to_string(), p.peach)),
             _ => None,
@@ -632,6 +633,9 @@ mod picture {
         ui.display_name = "Alex Rivera".into();
         if std::env::var("DUSK_LOCK_CAPS").is_ok() {
             (ui.caps, ui.pass) = (true, "example".into());
+            if std::env::var("DUSK_LOCK_WRONG").is_ok() {
+                (ui.status, ui.pass) = (Status::Wrong(2), String::new());
+            }
             ui.media = Some(Media { player: "mpv".into(), playing: true, title: "Weightless".into(), artist: "Marconi Union".into(), art: None });
         }
         let mon = x::Rect { x: 0, y: 0, w: 1920, h: 1080 };
