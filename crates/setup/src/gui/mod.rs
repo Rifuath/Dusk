@@ -966,11 +966,8 @@ fn page_scrolled(ui: &mut Ui, app: &mut App, fw: f64, fh: f64, tx: &Sender<Msg>)
 fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     let (p, k) = (ui.p, &ui.f.k);
     ui.rect(R::new(0.0, 0.0, app.side, fh), 0.0, k.card);
-    ui.cr.new_path();
-    ui.cr.arc(26.0, 31.0, 6.0, 0.0, std::f64::consts::TAU);
-    x::set(ui.cr, p.accent);
-    let _ = ui.cr.fill();
-    k.t.draw(ui.cr, "Settings", 42.0, 31.0, p.text);
+    dusk_core::icons::draw_logo(ui.cr, include_str!("../../../../assets/dusk.svg"), 26.0, 30.0, 26);
+    k.t.draw(ui.cr, "Settings", 46.0, 31.0, p.text);
     k.right(ui.cr, &format!("v{}", env!("CARGO_PKG_VERSION")), app.side - 16.0, 31.0, k.quiet);
     let sr = R::new(12.0, 54.0, app.side - 24.0, 36.0);
     let (_, sclick) = ui.hit(ui::id("nav/search"), sr);

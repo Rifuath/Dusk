@@ -49,6 +49,7 @@ const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the who
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
 const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
 
+const LOGO: &str = include_str!("../../../assets/notes.svg");
 const I_NOTES: &str = "\u{f082e}";
 const I_TAG: &str = "\u{f0423}";
 const I_DATE: &str = "\u{f00ed}";
@@ -1871,8 +1872,8 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
     let h = h - STATUS;
     fill_bg(cr, k.card, app.alpha, 0.0, 0.0, SIDE, h);
 
-    // header: icon, title, where
-    k.circle(cr, (40.0, 38.0, 20.0), I_NOTES, p.accent, p.accent.mix(k.card, 0.8));
+    // header: logo, title, where
+    dusk_core::icons::draw_logo(cr, LOGO, 40.0, 38.0, 36);
     let n = app.shown_notes().len();
     k.t.draw(cr, "Notes", 72.0, 29.0, p.text);
     k.s.draw_clipped(cr, &format!("{} note{} · {}", n, if n == 1 { "" } else { "s" }, app.scope_label()), 72.0, 49.0, SIDE - 92.0, k.quiet);

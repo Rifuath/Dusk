@@ -167,15 +167,7 @@ pub fn lookup(name: &str, size: u32, theme: &str) -> Option<PathBuf> {
 pub fn load(path: &Path, size: u32) -> Option<cairo::ImageSurface> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ext == "svg" || ext == "svgz" {
-        let data = std::fs::read(path).ok()?;
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
-        let mut pm = resvg::tiny_skia::Pixmap::new(size, size)?;
-        let ts = tree.size();
-        let s = (size as f32 / ts.width()).min(size as f32 / ts.height());
-        let tx = (size as f32 - ts.width() * s) / 2.0;
-        let ty = (size as f32 - ts.height() * s) / 2.0;
-        resvg::render(&tree, resvg::tiny_skia::Transform::from_row(s, 0.0, 0.0, s, tx, ty), &mut pm.as_mut());
-        return from_premultiplied_rgba(pm.data(), size, size);
+        return load_svg(&std::fs::read(path).ok()?, size);
     }
     let mut f = std::fs::File::open(path).ok()?;
     let src = cairo::ImageSurface::create_from_png(&mut f).ok()?;
@@ -189,6 +181,34 @@ pub fn load(path: &Path, size: u32) -> Option<cairo::ImageSurface> {
         cr.paint().ok()?;
     }
     Some(out)
+}
+
+/// Draw an SVG into a `size`×`size` ARGB surface.
+pub fn load_svg(data: &[u8], size: u32) -> Option<cairo::ImageSurface> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let mut pm = resvg::tiny_skia::Pixmap::new(size, size)?;
+    let ts = tree.size();
+    let s = (size as f32 / ts.width()).min(size as f32 / ts.height());
+    let tx = (size as f32 - ts.width() * s) / 2.0;
+    let ty = (size as f32 - ts.height() * s) / 2.0;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_row(s, 0.0, 0.0, s, tx, ty), &mut pm.as_mut());
+    from_premultiplied_rgba(pm.data(), size, size)
+}
+
+/// Draw an app's logo (a built-in SVG, in its own colours) `size` px big, centred on (cx, cy).
+pub fn draw_logo(cr: &cairo::Context, svg: &'static str, cx: f64, cy: f64, size: u32) {
+    thread_local! {
+        static DRAWN: std::cell::RefCell<std::collections::HashMap<(*const u8, u32), Option<cairo::ImageSurface>>> = Default::default();
+    }
+    DRAWN.with_borrow_mut(|m| {
+        let Some(s) = m.entry((svg.as_ptr(), size)).or_insert_with(|| load_svg(svg.as_bytes(), size)) else { return };
+        let half = size as f64 / 2.0;
+        let _ = cr.save();
+        if cr.set_source_surface(&*s, (cx - half).round(), (cy - half).round()).is_ok() {
+            let _ = cr.paint();
+        }
+        let _ = cr.restore();
+    });
 }
 
 /// Premultiplied RGBA bytes (tiny-skia) → cairo ARGB32 (premultiplied BGRA in memory).
