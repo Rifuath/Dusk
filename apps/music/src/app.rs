@@ -665,9 +665,8 @@ pub mod tests {
     use super::*;
     use crate::mpv::tests::fake;
 
-    /// An app with a fake player and a made-up folder (its state goes to a folder of its own).
+    /// An app with a fake player and a made-up folder (its state goes to a folder of its own: see state::dir).
     pub fn app() -> App {
-        std::env::set_var("XDG_STATE_HOME", std::env::temp_dir().join(format!("dusk-music-state-{}", std::process::id())));
         let mut a = App::new(State::default(), Some(fake().0), true);
         a.s.folder = Some("/m".into());
         a.dir = "/m".into();

@@ -11,7 +11,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Weak};
 
 /// The cover's side, in px.
-pub const COVER: u16 = 280;
+pub const COVER: u16 = 200;
 /// How many bars the wave has.
 pub const BARS: usize = 84;
 

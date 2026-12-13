@@ -39,10 +39,10 @@ const LIST: f64 = BODY + ui::FIELD + 4.0;
 const CARD: (f64, f64, f64, f64) = (LEFT + 8.0, INSET, W - LEFT - 8.0 - INSET, H - FOOT - INSET * 2.0);
 const IN: (f64, f64) = (CARD.0 + 12.0, CARD.2 - 24.0);
 const MID: f64 = CARD.0 + CARD.2 / 2.0;
-const COVER_Y: f64 = EDGE;
-const SEEK_Y: f64 = 406.0;
-const BTN_Y: f64 = 454.0;
-const VOLUME_Y: f64 = 520.0;
+const COVER_Y: f64 = 48.0;
+const SEEK_Y: f64 = 378.0;
+const BTN_Y: f64 = 434.0;
+const VOLUME_Y: f64 = 508.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Playing", &[("Space", "play, pause"), ("n/p", "next, previous"), (",/.", "back, on 5 s"), ("<", "back 30 s"), (">", "on 30 s"), ("-/+", "quieter, louder"), ("[/]", "slower, faster"), ("r", "repeat: all, one, off"), ("b", "repeat a part"), ("z", "shuffle"), ("S", "stop the player")]),
@@ -157,6 +157,11 @@ fn player(a: &App, k: &Kit, art: &Art, hov: Hit, cr: &cairo::Context) -> Res<()>
         cr.set_source_surface(c, x, COVER_Y)?;
         x::rounded(cr, x, COVER_Y, side, side, ui::RADIUS);
         cr.fill()?;
+        // a hairline, so a dark cover doesn't melt into the card
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.1);
+        cr.set_line_width(1.0);
+        x::rounded(cr, x + 0.5, COVER_Y + 0.5, side - 1.0, side - 1.0, ui::RADIUS - 0.5);
+        cr.stroke()?;
     } else {
         fill_rounded(cr, x, COVER_Y, side, side, ui::RADIUS, p.surface0);
         k.hero.draw_centered(cr, if library::is_video(Path::new(&n.path)) { G_VIDEO } else { G_MUSIC }, MID, COVER_Y + side / 2.0, k.quiet);
@@ -165,10 +170,12 @@ fn player(a: &App, k: &Kit, art: &Art, hov: Hit, cr: &cairo::Context) -> Res<()>
         let w = f.measure(cr, t).0.min(IN.1);
         f.draw_clipped(cr, t, MID - w / 2.0, cy, IN.1, c);
     };
-    middle(&k.t, if playing { &n.title } else { "Nothing playing" }, 324.0, p.text);
-    let (by, from) = if n.artist.is_empty() { (&n.album, "") } else { (&n.artist, n.album.as_str()) };
-    middle(&k.f, if playing { by } else { "Choose a song, or go on with Space" }, 346.0, p.subtext1);
-    middle(&k.s, from, 366.0, k.quiet);
+    let (by, from) = if !playing { ("Choose a song, or go on with Space", "") } else if n.artist.is_empty() { (n.album.as_str(), "") } else { (n.artist.as_str(), n.album.as_str()) };
+    // fewer lines stay in the middle between the cover and the wave
+    let y = 280.0 + [by, from].iter().filter(|t| t.is_empty()).count() as f64 * 10.0;
+    middle(&k.t, if playing { &n.title } else { "Nothing playing" }, y, p.text);
+    middle(&k.f, by, y + 22.0, p.subtext1);
+    middle(&k.s, from, y + 42.0, k.quiet);
 
     let at = if n.long > 0.0 { n.at / n.long } else { 0.0 };
     if art.wave.is_empty() || n.long <= 0.0 {
@@ -180,6 +187,7 @@ fn player(a: &App, k: &Kit, art: &Art, hov: Hit, cr: &cairo::Context) -> Res<()>
             let on = (i as f64 + 0.5) / BARS as f64 <= at;
             fill_rounded(cr, IN.0 + i as f64 * step + 1.0, SEEK_Y - h / 2.0, 2.0, h, 1.0, if on { p.accent } else { p.overlay0 });
         }
+        fill_rounded(cr, IN.0 + (IN.1 * at.clamp(0.0, 1.0)).round() - 1.0, SEEK_Y - 22.0, 2.0, 44.0, 1.0, p.text);
     }
     if n.long > 0.0 {
         for t in [n.part.0, n.part.1].into_iter().flatten() {
@@ -198,16 +206,21 @@ fn player(a: &App, k: &Kit, art: &Art, hov: Hit, cr: &cairo::Context) -> Res<()>
     };
     let icons = [if a.s.shuffle { "\u{f049d}" } else { "\u{f049e}" }, "\u{f04ae}", if playing && !n.paused { G_PAUSE } else { G_PLAY }, "\u{f04ad}", repeat];
     let on = [a.s.shuffle, false, false, false, a.s.repeat != Loop::Off];
+    // one accent button: an empty list's own (Choose a folder) comes first
+    let main = playing || empty(a).is_none_or(|e| e.3.is_empty());
     for (i, icon) in icons.into_iter().enumerate() {
         let (x, h) = (btn_x(i), hov == Hit::Btn(i));
         let (bg, fg) = match i {
-            2 => (if h { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust),
+            2 if main => (if h { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust),
             _ if on[i] => (p.accent.mix(p.base, 0.74), p.accent),
-            1 | 3 => (if h { p.surface1 } else { p.surface0 }, p.text),
+            1 | 3 if !playing => (p.surface0, k.quiet),
+            1..=3 => (if h { p.surface1 } else { p.surface0 }, p.text),
             _ => (if h { p.surface1 } else { p.surface0 }, k.quiet_lit),
         };
         fill_rounded(cr, x, BTN_Y, BTN, BTN, 8.0, bg);
-        k.ih.draw_centered(cr, icon, x + BTN / 2.0, BTN_Y + BTN / 2.0, fg);
+        // (the triangle is heavy at its left: 1 px on looks centred)
+        let nudge = if icon == G_PLAY { 1.0 } else { 0.0 };
+        k.ih.draw_centered(cr, icon, x + BTN / 2.0 + nudge, BTN_Y + BTN / 2.0, fg);
     }
     let vol = if a.player.is_some() { n.volume } else { 100.0 };
     k.i.draw_centered(cr, if vol < 1.0 { "\u{f0581}" } else { "\u{f057e}" }, IN.0 + 9.0, VOLUME_Y, k.quiet);
@@ -579,6 +592,10 @@ mod tests {
             }
         }
         save(&a, &art, Hit::Row(2), "2-files.png");
+        let album = std::mem::take(&mut a.now.album);
+        a.now.paused = true;
+        save(&a, &art, Hit::No, "2-paused.png");
+        (a.now.album, a.now.paused) = (album, false);
         a.show(Tab::Queue);
         a.note = Some(("Took out “Concert in Paris”".into(), false));
         save(&a, &art, Hit::Btn(1), "3-queue.png");

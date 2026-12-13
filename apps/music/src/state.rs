@@ -101,6 +101,10 @@ pub fn now() -> NaiveDateTime {
 }
 
 fn dir() -> PathBuf {
+    // (tests run side by side, each on its own thread: they mustn't write each other's queue)
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("dusk-music-state-{}-{:?}", std::process::id(), std::thread::current().id()));
+    #[cfg(not(test))]
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/state")).join("dusk")
 }
 
