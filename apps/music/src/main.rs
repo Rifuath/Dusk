@@ -7,11 +7,13 @@
 //! Every key: `?` in it, or KEYS below.
 
 mod app;
+mod art;
 mod library;
 mod mpv;
 mod state;
 mod tray;
 
+use art::{Art, BARS, COVER};
 use app::{clock, name, App, Flow, Tab, Typing, TABS};
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1};
 use dusk_core::x::x11rb::connection::Connection;
@@ -24,14 +26,23 @@ use mpv::{name_of, Loop, Mpv};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const W: f64 = 520.0;
+const W: f64 = 780.0;
 const H: f64 = 600.0;
-const SEEK_Y: f64 = 86.0;
-const BTN_Y: f64 = 104.0;
-const TABS_Y: f64 = 152.0;
+/// The list is a popup of its own this wide, at the left; the player is a card right of it.
+const LEFT: f64 = 404.0;
+const TABS_Y: f64 = ui::TOP;
 /// The field in Files; where the other tabs start.
-const BODY: f64 = 192.0;
-const LIST: f64 = 232.0;
+const BODY: f64 = TABS_Y + ui::TABS + 8.0;
+const LIST: f64 = BODY + ui::FIELD + 4.0;
+
+/// The player's card, and where what's in it starts and how wide that is.
+const CARD: (f64, f64, f64, f64) = (LEFT + 8.0, INSET, W - LEFT - 8.0 - INSET, H - FOOT - INSET * 2.0);
+const IN: (f64, f64) = (CARD.0 + 12.0, CARD.2 - 24.0);
+const MID: f64 = CARD.0 + CARD.2 / 2.0;
+const COVER_Y: f64 = EDGE;
+const SEEK_Y: f64 = 406.0;
+const BTN_Y: f64 = 454.0;
+const VOLUME_Y: f64 = 520.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Playing", &[("Space", "play, pause"), ("n/p", "next, previous"), (",/.", "back, on 5 s"), ("<", "back 30 s"), (">", "on 30 s"), ("-/+", "quieter, louder"), ("[/]", "slower, faster"), ("r", "repeat: all, one, off"), ("b", "repeat a part"), ("z", "shuffle"), ("S", "stop the player")]),
@@ -59,16 +70,20 @@ enum Hit {
     Empty,
 }
 
-/// From 0:00 to the end: where the line starts, how long it is.
-const SEEK: (f64, f64) = (76.0, W - 152.0);
-const VOLUME: (f64, f64) = (W - 168.0, 100.0);
+/// Where the volume's line starts, how long it is.
+const VOLUME: (f64, f64) = (IN.0 + 32.0, IN.1 - 72.0);
 
 fn part_of((x0, w): (f64, f64), x: f64) -> f64 {
     ((x - x0) / w).clamp(0.0, 1.0)
 }
 
 fn btn_x(i: usize) -> f64 {
-    EDGE + i as f64 * (BTN + 8.0)
+    // previous, play and next in the middle, shuffle and repeat at the sides
+    match i {
+        0 => IN.0,
+        4 => IN.0 + IN.1 - BTN,
+        _ => MID - BTN / 2.0 + (i as f64 - 2.0) * (BTN + 8.0),
+    }
 }
 
 /// Where a tab's list starts, and how high its rows are.
@@ -85,7 +100,7 @@ fn empty(a: &App) -> Option<(&'static str, String, &'static str, &'static str)> 
     let t = |i, t: &str, s, b| Some((i, t.to_string(), s, b));
     match a.tab {
         Tab::Files if !a.has_mpv => t(ui::G_ALERT, "mpv isn't installed", "It's what plays the music. Install mpv and mpv-mpris", "Open Packages"),
-        Tab::Files if a.s.folder.is_none() => t(G_FOLDER, "Where's your music?", "Songs and videos in that folder, and the folders in it, show here", "Choose a folder"),
+        Tab::Files if a.s.folder.is_none() => t(G_FOLDER, "Where's your music?", "Its songs and videos show here, with the folders in it", "Choose a folder"),
         Tab::Files if !a.rows.is_empty() => None,
         Tab::Files if a.scanning.is_some() => t(G_FOLDER, "Looking for music…", "", ""),
         Tab::Files if a.query.is_empty() => t(G_MUSIC, "No music in this folder", "Nor in the folders in it", "Choose a folder"),
@@ -97,20 +112,20 @@ fn empty(a: &App) -> Option<(&'static str, String, &'static str, &'static str)> 
 
 fn hit(a: &App, px: f64, py: f64) -> Hit {
     let on = |x: f64, w: f64| (x - 6.0..=x + w + 6.0).contains(&px);
-    if (SEEK_Y - 10.0..SEEK_Y + 10.0).contains(&py) && on(SEEK.0, SEEK.1) {
+    if (SEEK_Y - 20.0..SEEK_Y + 20.0).contains(&py) && on(IN.0, IN.1) {
         return Hit::Seek;
     }
-    if (BTN_Y..BTN_Y + BTN).contains(&py) {
-        if on(VOLUME.0, VOLUME.1) {
-            return Hit::Volume;
-        }
-        return (0..5).find(|i| (btn_x(*i)..btn_x(*i) + BTN).contains(&px)).map_or(Hit::No, Hit::Btn);
+    if (VOLUME_Y - 10.0..VOLUME_Y + 10.0).contains(&py) && on(VOLUME.0, VOLUME.1) {
+        return Hit::Volume;
     }
-    if let Some(i) = Kit::tab_at(EDGE, TABS_Y, W - EDGE * 2.0, 3, px, py) {
+    if px >= LEFT {
+        return (0..5).filter(|_| (BTN_Y..BTN_Y + BTN).contains(&py)).find(|i| (btn_x(*i)..btn_x(*i) + BTN).contains(&px)).map_or(Hit::No, Hit::Btn);
+    }
+    if let Some(i) = Kit::tab_at(EDGE, TABS_Y, LEFT - EDGE * 2.0, 3, px, py) {
         return Hit::Tab(i);
     }
     if let Some((.., b)) = empty(a) {
-        let r = Kit::empty_btn(W, (LIST + H - FOOT) / 2.0);
+        let r = Kit::empty_btn(LEFT, (LIST + H - FOOT) / 2.0);
         if !b.is_empty() && (r.0..r.0 + r.2).contains(&px) && (r.1..r.1 + r.3).contains(&py) {
             return Hit::Empty;
         }
@@ -119,7 +134,7 @@ fn hit(a: &App, px: f64, py: f64) -> Hit {
         return Hit::Field;
     }
     let (y0, h) = rows_at(a.tab);
-    if py >= y0 && (INSET..W - INSET).contains(&px) {
+    if py >= y0 && (INSET..LEFT - INSET).contains(&px) {
         let i = ((py - y0) / h) as usize;
         let n = a.top[a.tab as usize] + i;
         if i < a.fits() && n < a.len() {
@@ -129,42 +144,51 @@ fn hit(a: &App, px: f64, py: f64) -> Hit {
     Hit::No
 }
 
-fn draw(a: &App, k: &Kit, hov: Hit) -> Res<cairo::ImageSurface> {
-    let surf = x::new_surface(W as u16, H as u16);
-    let cr = &cairo::Context::new(&surf)?;
+/// The card at the right: the cover, what it is, the wave, the buttons, the volume.
+fn player(a: &App, k: &Kit, art: &Art, hov: Hit, cr: &cairo::Context) -> Res<()> {
     let p = &k.p;
     let n = &a.now;
     let playing = !n.path.is_empty();
-    k.frame(cr, W, H);
+    k.card(cr, CARD.0, CARD.1, CARD.2, CARD.3);
 
-    // what's playing
-    let mut sub: Vec<String> = [&n.artist, &n.album].into_iter().filter(|s| !s.is_empty()).cloned().collect();
-    if playing && n.paused {
-        sub.insert(0, "Paused".into());
+    let side = COVER as f64;
+    let x = MID - side / 2.0;
+    if let Some(c) = &art.cover {
+        cr.set_source_surface(c, x, COVER_Y)?;
+        x::rounded(cr, x, COVER_Y, side, side, ui::RADIUS);
+        cr.fill()?;
+    } else {
+        fill_rounded(cr, x, COVER_Y, side, side, ui::RADIUS, p.surface0);
+        k.hero.draw_centered(cr, if library::is_video(Path::new(&n.path)) { G_VIDEO } else { G_MUSIC }, MID, COVER_Y + side / 2.0, k.quiet);
     }
-    if let Some(t) = a.s.sleep {
-        sub.insert(0, format!("Until {}", t.format("%H:%M")));
-    }
-    if playing && n.speed != 1.0 {
-        sub.push(format!("{}×", n.speed));
-    }
-    match n.part {
-        (Some(s), Some(e)) => sub.push(format!("repeats {} to {}", clock(s), clock(e))),
-        (Some(s), None) => sub.push(format!("repeats from {}", clock(s))),
-        _ => {}
-    }
-    let sub = if a.opening.is_some() { "Opening…".into() } else if sub.is_empty() { if playing { "Playing" } else { "Nothing playing" }.into() } else { sub.join(" · ") };
-    let right = n.pos.filter(|_| playing && n.queue.len() > 1).map(|i| format!("{} of {}", i + 1, n.queue.len())).unwrap_or_default();
-    k.head(cr, W, G_MUSIC, p.accent, if playing { &n.title } else { "Music" }, &sub, &right);
+    let middle = |f: &x::Font, t: &str, cy: f64, c| {
+        let w = f.measure(cr, t).0.min(IN.1);
+        f.draw_clipped(cr, t, MID - w / 2.0, cy, IN.1, c);
+    };
+    middle(&k.t, if playing { &n.title } else { "Nothing playing" }, 324.0, p.text);
+    let (by, from) = if n.artist.is_empty() { (&n.album, "") } else { (&n.artist, n.album.as_str()) };
+    middle(&k.f, if playing { by } else { "Choose a song, or go on with Space" }, 346.0, p.subtext1);
+    middle(&k.s, from, 366.0, k.quiet);
 
     let at = if n.long > 0.0 { n.at / n.long } else { 0.0 };
-    k.s.draw(cr, &clock(n.at), EDGE, SEEK_Y, k.quiet);
-    k.right(cr, &if playing && n.long <= 0.0 { "live".into() } else { clock(n.long) }, W - EDGE, SEEK_Y, k.quiet);
-    k.level(cr, SEEK.0, SEEK_Y, SEEK.1, at, p.accent, n.long > 0.0);
+    if art.wave.is_empty() || n.long <= 0.0 {
+        k.level(cr, IN.0, SEEK_Y, IN.1, at, p.accent, n.long > 0.0);
+    } else {
+        let step = IN.1 / BARS as f64;
+        for (i, v) in art.wave.iter().enumerate() {
+            let h = (*v as f64 / 255.0 * 40.0).max(2.0);
+            let on = (i as f64 + 0.5) / BARS as f64 <= at;
+            fill_rounded(cr, IN.0 + i as f64 * step + 1.0, SEEK_Y - h / 2.0, 2.0, h, 1.0, if on { p.accent } else { p.overlay0 });
+        }
+    }
     if n.long > 0.0 {
         for t in [n.part.0, n.part.1].into_iter().flatten() {
-            fill_rounded(cr, SEEK.0 + SEEK.1 * (t / n.long).clamp(0.0, 1.0) - 1.0, SEEK_Y - 8.0, 2.0, 16.0, 1.0, p.peach);
+            fill_rounded(cr, IN.0 + IN.1 * (t / n.long).clamp(0.0, 1.0) - 1.0, SEEK_Y - 20.0, 2.0, 40.0, 1.0, p.peach);
         }
+    }
+    if playing {
+        k.s.draw(cr, &clock(n.at), IN.0, SEEK_Y + 32.0, k.quiet);
+        k.right(cr, &if n.long <= 0.0 { "live".into() } else { clock(n.long) }, IN.0 + IN.1, SEEK_Y + 32.0, k.quiet);
     }
 
     let repeat = match a.s.repeat {
@@ -180,21 +204,51 @@ fn draw(a: &App, k: &Kit, hov: Hit) -> Res<cairo::ImageSurface> {
             2 => (if h { p.accent.mix(p.text, 0.15) } else { p.accent }, p.crust),
             _ if on[i] => (p.accent.mix(p.base, 0.74), p.accent),
             1 | 3 => (if h { p.surface1 } else { p.surface0 }, p.text),
-            _ => (if h { p.surface0 } else { k.card }, k.quiet),
+            _ => (if h { p.surface1 } else { p.surface0 }, k.quiet_lit),
         };
         fill_rounded(cr, x, BTN_Y, BTN, BTN, 8.0, bg);
         k.ih.draw_centered(cr, icon, x + BTN / 2.0, BTN_Y + BTN / 2.0, fg);
     }
-    let vy = BTN_Y + BTN / 2.0;
     let vol = if a.player.is_some() { n.volume } else { 100.0 };
-    k.i.draw_centered(cr, if vol < 1.0 { "\u{f0581}" } else { "\u{f057e}" }, VOLUME.0 - 20.0, vy, k.quiet);
-    k.level(cr, VOLUME.0, vy, VOLUME.1, vol / 100.0, p.accent, a.player.is_some());
-    k.right(cr, &format!("{vol:.0}"), W - EDGE, vy, k.quiet);
+    k.i.draw_centered(cr, if vol < 1.0 { "\u{f0581}" } else { "\u{f057e}" }, IN.0 + 9.0, VOLUME_Y, k.quiet);
+    k.level(cr, VOLUME.0, VOLUME_Y, VOLUME.1, vol / 100.0, p.accent, a.player.is_some());
+    k.right(cr, &format!("{vol:.0}"), IN.0 + IN.1, VOLUME_Y, k.quiet);
+    Ok(())
+}
+
+fn draw(a: &App, k: &Kit, art: &Art, hov: Hit) -> Res<cairo::ImageSurface> {
+    let surf = x::new_surface(W as u16, H as u16);
+    let cr = &cairo::Context::new(&surf)?;
+    let p = &k.p;
+    let n = &a.now;
+    let playing = !n.path.is_empty();
+    k.frame(cr, W, H);
+
+    // how it's going
+    let mut sub: Vec<String> = vec![];
+    if playing {
+        sub.push(if n.paused { "Paused" } else { "Playing" }.into());
+    }
+    if let Some(t) = a.s.sleep {
+        sub.push(format!("until {}", t.format("%H:%M")));
+    }
+    if playing && n.speed != 1.0 {
+        sub.push(format!("{}×", n.speed));
+    }
+    match n.part {
+        (Some(s), Some(e)) => sub.push(format!("repeats {} to {}", clock(s), clock(e))),
+        (Some(s), None) => sub.push(format!("repeats from {}", clock(s))),
+        _ => {}
+    }
+    let sub = if a.opening.is_some() { "Opening…".into() } else if sub.is_empty() { "Your files, radio and videos".into() } else { ui::capital(&sub.join(" · ")) };
+    let right = n.pos.filter(|_| playing && n.queue.len() > 1).map(|i| format!("{} of {}", i + 1, n.queue.len())).unwrap_or_default();
+    k.head(cr, LEFT, G_MUSIC, p.accent, "Music", &sub, &right);
+    player(a, k, art, hov, cr)?;
 
     let count = |n: usize| if n == 0 { String::new() } else { n.to_string() };
     let planned = [a.s.sleep.is_some(), a.s.start.on, a.s.stop.on].iter().filter(|b| **b).count();
     let tab = if let Hit::Tab(i) = hov { Some(i) } else { None };
-    k.tabs(cr, EDGE, TABS_Y, W - EDGE * 2.0, &[("Files", count(a.all.len())), ("Queue", count(n.queue.len())), ("Schedule", count(planned))], a.tab as usize, tab);
+    k.tabs(cr, EDGE, TABS_Y, LEFT - EDGE * 2.0, &[("Files", count(a.all.len())), ("Queue", count(n.queue.len())), ("Schedule", count(planned))], a.tab as usize, tab);
 
     let nothing = empty(a);
     if a.tab == Tab::Files {
@@ -209,14 +263,14 @@ fn draw(a: &App, k: &Kit, hov: Hit) -> Res<cairo::ImageSurface> {
             Ok(d) if !d.as_os_str().is_empty() => format!("{} › {}", name(root), d.to_string_lossy().replace('/', " › ")),
             _ => name(root),
         };
-        k.field(cr, EDGE, BODY, W - EDGE * 2.0, icon, text, if hint.is_empty() { &here } else { hint }, st);
+        k.field(cr, EDGE, BODY, LEFT - EDGE * 2.0, icon, text, if hint.is_empty() { &here } else { hint }, st);
     }
     let (y0, rh) = rows_at(a.tab);
     if let Some((icon, title, sub, btn)) = &nothing {
         let cy = (LIST + H - FOOT) / 2.0;
-        k.empty(cr, W, cy, icon, title, sub);
+        k.empty(cr, LEFT, cy, icon, title, sub);
         if !btn.is_empty() {
-            k.btn(cr, Kit::empty_btn(W, cy), btn, BtnKind::Main, hov == Hit::Empty, false);
+            k.btn(cr, Kit::empty_btn(LEFT, cy), btn, BtnKind::Main, hov == Hit::Empty, false);
         }
     } else {
         let top = a.top[a.tab as usize];
@@ -224,14 +278,14 @@ fn draw(a: &App, k: &Kit, hov: Hit) -> Res<cairo::ImageSurface> {
             let y = y0 + (i - top) as f64 * rh;
             let cy = y + rh / 2.0;
             let st = RowState::of(i == a.at(), hov == Hit::Row(i));
-            let bg = k.row(cr, INSET, y, W - INSET * 2.0, rh, st);
+            let bg = k.row(cr, INSET, y, LEFT - INSET * 2.0, rh, st);
             if a.tab == Tab::Schedule {
                 let (title, sub, time, on) = a.plan(i);
                 k.circle(cr, (36.0, cy, 16.0), ["\u{f0594}", G_PLAY, "\u{f04db}"][i], p.accent, bg);
-                k.switch(cr, W - EDGE - 36.0, cy - 10.0, on);
+                k.switch(cr, LEFT - EDGE - 36.0, cy - 10.0, on);
                 let tw = k.b.measure(cr, &time).0;
-                k.b.draw(cr, &time, W - EDGE - 48.0 - tw, cy, if on { p.text } else { k.quiet_on(st) });
-                k.two(cr, 64.0, cy, W - EDGE - 60.0 - tw - 64.0, title, &sub, st);
+                k.b.draw(cr, &time, LEFT - EDGE - 48.0 - tw, cy, if on { p.text } else { k.quiet_on(st) });
+                k.two(cr, 64.0, cy, LEFT - EDGE - 60.0 - tw - 64.0, title, &sub, st);
                 continue;
             }
             let (icon, title, right, current) = match a.tab {
@@ -251,14 +305,14 @@ fn draw(a: &App, k: &Kit, hov: Hit) -> Res<cairo::ImageSurface> {
             };
             let icon = if current { if n.paused { G_PAUSE } else { G_PLAY } } else { icon };
             k.i.draw_centered(cr, icon, 30.0, cy, if current || st.lit() { p.accent } else { k.quiet });
-            let rw = k.s.measure(cr, &right).0.min(140.0);
-            k.s.draw_clipped(cr, &right, W - EDGE - rw, cy, rw, k.quiet_on(st));
-            k.one(cr, 48.0, cy, W - EDGE - rw - 12.0 - 48.0, &title, st);
+            let rw = k.s.measure(cr, &right).0.min(110.0);
+            k.s.draw_clipped(cr, &right, LEFT - EDGE - rw, cy, rw, k.quiet_on(st));
+            k.one(cr, 48.0, cy, LEFT - EDGE - rw - 12.0 - 48.0, &title, st);
         }
-        k.scroll(cr, W, y0, rh * a.fits() as f64, top, a.fits(), a.len());
+        k.scroll(cr, LEFT, y0, rh * a.fits() as f64, top, a.fits(), a.len());
     }
     if a.tab == Tab::Schedule {
-        for (i, l) in ["It works with this closed. A laptop that's asleep doesn't", "wake up for it."].iter().enumerate() {
+        for (i, l) in ["It works with this closed. A laptop that's asleep", "doesn't wake up for it."].iter().enumerate() {
             k.s.draw(cr, l, EDGE, BODY + ROW * 3.0 + 20.0 + i as f64 * 17.0, k.quiet);
         }
     }
@@ -308,10 +362,12 @@ fn popup() -> Res<()> {
     let (win, gc) = xc.popup(rect, "dusk music")?;
     let keymap = Keymap::load(&xc)?;
     let mut hov = Hit::No;
+    let mut art = Art::default();
+    art.follow(&a.now.path);
     let mut asked = Instant::now();
     let fd = std::os::fd::AsRawFd::as_raw_fd(xc.conn.stream());
     loop {
-        xc.put_surface(win, gc, &draw(&a, &k, hov)?, 0, 0)?;
+        xc.put_surface(win, gc, &draw(&a, &k, &art, hov)?, 0, 0)?;
         xc.conn.flush()?;
         // the next thing that happens; while it plays, the time moves on twice a second
         let ev = loop {
@@ -320,6 +376,9 @@ fn popup() -> Res<()> {
             }
             if let Some(files) = a.scanning.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 a.scanned(files);
+                break None;
+            }
+            if art.follow(&a.now.path) {
                 break None;
             }
             if a.dirty.is_some_and(|t| t.elapsed() > Duration::from_millis(600)) {
@@ -402,7 +461,7 @@ fn click(a: &mut App, button: u8, px: f64, py: f64) -> Flow {
         a.key(x::Key::Char(c), false)
     };
     match (button, h) {
-        (1, Hit::Seek) => a.seek_to(part_of(SEEK, px)),
+        (1, Hit::Seek) => a.seek_to(part_of(IN, px)),
         (1, Hit::Volume) => a.volume(part_of(VOLUME, px) * 100.0),
         (1, Hit::Btn(i)) => return key(a, ['z', 'p', ' ', 'n', 'r'][i]),
         (1, Hit::Tab(i)) => a.show(TABS[i]),
@@ -482,13 +541,16 @@ mod tests {
         assert_eq!(hit(&a, 100.0, LIST + 2.5 * ROW1), Hit::Row(2));
         assert_eq!(hit(&a, 100.0, LIST + 5.5 * ROW1), Hit::No);
         assert_eq!(hit(&a, 100.0, BODY + 5.0), Hit::Field);
+        // the player's side has no rows, tabs or field
+        assert_eq!(hit(&a, MID, SEEK_Y), Hit::Seek);
+        assert!((0..H as i32).all(|y| !matches!(hit(&a, W - 30.0, y as f64), Hit::Row(_) | Hit::Tab(_) | Hit::Field)));
         assert_eq!(click(&mut a, 1, 100.0, LIST + 4.5 * ROW1), Flow::Stay);
         assert_eq!(a.now.title, "Weightless");
-        click(&mut a, 1, VOLUME.0 + VOLUME.1 / 2.0, BTN_Y + 18.0);
+        click(&mut a, 1, VOLUME.0 + VOLUME.1 / 2.0, VOLUME_Y);
         assert_eq!(a.now.volume, 50.0);
         a.s.folder = None;
         a.rows.clear();
-        let r = Kit::empty_btn(W, (LIST + H - FOOT) / 2.0);
+        let r = Kit::empty_btn(LEFT, (LIST + H - FOOT) / 2.0);
         assert_eq!(click(&mut a, 1, r.0 + 5.0, r.1 + 5.0), Flow::Folder);
     }
 
@@ -498,40 +560,50 @@ mod tests {
         let Some(out) = std::env::var_os("DUSK_MUSIC_PNG").map(PathBuf::from) else { return };
         std::fs::create_dir_all(&out).unwrap();
         let k = Kit::new(&Config::load());
-        let save = |a: &App, hov: Hit, f: &str| draw(a, &k, hov).unwrap().write_to_png(&mut std::fs::File::create(out.join(f)).unwrap()).unwrap();
+        let mut art = Art::default();
+        let save = |a: &App, art: &Art, hov: Hit, f: &str| draw(a, &k, art, hov).unwrap().write_to_png(&mut std::fs::File::create(out.join(f)).unwrap()).unwrap();
         let mut a = app::tests::app();
-        save(&a, Hit::No, "1-rest.png");
+        save(&a, &art, Hit::No, "1-rest.png");
         a.key(Key::Char('G'), false);
         a.key(Key::Enter, false);
         a.key(Key::Char('r'), false);
         a.note = None;
         (a.now.artist, a.now.album, a.now.at, a.now.long) = ("Marconi Union".into(), "Ambient Transmissions".into(), 187.0, 488.0);
         a.now.part = (Some(150.0), Some(260.0));
-        save(&a, Hit::Row(2), "2-files.png");
+        // DUSK_MUSIC_TRACK=file: its cover and wave
+        if let Ok(t) = std::env::var("DUSK_MUSIC_TRACK") {
+            art.follow(&t);
+            while art.wave.is_empty() {
+                std::thread::sleep(Duration::from_millis(50));
+                art.follow(&t);
+            }
+        }
+        save(&a, &art, Hit::Row(2), "2-files.png");
         a.show(Tab::Queue);
         a.note = Some(("Took out “Concert in Paris”".into(), false));
-        save(&a, Hit::Btn(1), "3-queue.png");
+        save(&a, &art, Hit::Btn(1), "3-queue.png");
         a.note = None;
         a.show(Tab::Schedule);
         a.enter();
         a.s.start.on = true;
         a.s.start.days = state::On::Weekdays;
-        save(&a, Hit::No, "4-schedule.png");
+        save(&a, &art, Hit::No, "4-schedule.png");
         for c in "/air zzz".chars() {
             a.key(Key::Char(c), false);
         }
-        save(&a, Hit::No, "5-nothing.png");
+        save(&a, &art, Hit::No, "5-nothing.png");
         a.key(Key::Escape, false);
         a.key(Key::Char('i'), false);
-        save(&a, Hit::No, "6-address.png");
+        save(&a, &art, Hit::No, "6-address.png");
         a.typing = None;
         a.has_mpv = false;
-        save(&a, Hit::No, "7-no-mpv.png");
+        save(&a, &art, Hit::No, "7-no-mpv.png");
         a.has_mpv = true;
         a.s.folder = None;
         a.rows.clear();
         a.now = Default::default();
-        save(&a, Hit::No, "8-no-folder.png");
+        art = Art::default();
+        save(&a, &art, Hit::No, "8-no-folder.png");
         let s = x::new_surface(736, 468);
         k.draw_help(&cairo::Context::new(&s).unwrap(), 736.0, 468.0, "Music", KEYS);
         s.write_to_png(&mut std::fs::File::create(out.join("9-keys.png")).unwrap()).unwrap();

@@ -323,8 +323,8 @@ impl App {
     /// How many rows fit.
     pub fn fits(&self) -> usize {
         match self.tab {
-            Tab::Files => 9,
-            Tab::Queue => 10,
+            Tab::Files => 11,
+            Tab::Queue => 12,
             Tab::Schedule => 3,
         }
     }

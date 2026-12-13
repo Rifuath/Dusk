@@ -4,6 +4,7 @@ Music has its own version, apart from Dusk's (`dusk-music --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 0.2.0 | A new layout: your files, queue and schedule at the left, the player at the right, with the cover, the title, and the sound as a wave you click to go somewhere |
 | 0.1.2 | Every track is as loud as the others, quiet or loud as it was made: the volume bar alone says how loud it is |
 | 0.1.1 | Music shows in the list of background apps (mod+t) while its player runs: Enter opens it, `x` twice quits it |
 | 0.1.0 | First one: files, radio and the sound of videos in a popup with vim keys; a queue, shuffle, repeat (all, one, a part), speed; plays on when it's closed; sleep timer, start and stop at a time |
