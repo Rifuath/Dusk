@@ -95,7 +95,19 @@ the list hidden.
   - Changing: `i a I A o O`, `x r ~ J`, `d c y` with a motion or `iw aw` (`dd cc yy`),
     `D C Y s S`, `> <`, `p P`, `u` and `Ctrl+R`.
   - Selecting and searching: `v V`, `/ ? n N`.
-  - Lists carry on when you press Enter, and Enter on `- [ ] task` ticks it.
+  - Copying: select with `v` or `V`, or drag with the mouse, then Ctrl+C or `y`. It's on the
+    clipboard for every app.
+  - Lists carry on when you press Enter.
+  - **Tick boxes:** `- [ ] task` shows a box. Click it, or press Enter on the line, to tick it.
+    `:todo` makes the line a task, or plain again.
+  - **Tables:** `:table` puts in an empty one (`:table 4x3` for 4 columns and 3 rows), or type
+    `| Name | Marks |` and press Enter. While typing in one, Tab goes to the next cell (and
+    makes a row after the last), Enter starts a row, and Enter on an empty last row leaves the
+    table. `:table` inside one lines it up. `:--`, `:-:` and `--:` under a header align its column.
+  - **Formulas** are LaTeX: `$x^2$` in the text, `$$ … $$` on lines of their own. Nothing to
+    install. One that can't be read stays as you wrote it, in red.
+  - Tables and formulas are drawn until the cursor is in them; then you see what you wrote
+    (and a `$$` formula under it as you type).
   - Markdown is styled as you type: headings, **bold**, *italic*, `code`, links, #tags and
     dates. A picture line (`![name](file.png)`) shows the picture under it.
   - **Ctrl+V** pastes a copied picture into the note (saved next to it), and `:shots` adds
@@ -103,6 +115,14 @@ the list hidden.
   - It saves by itself: when you leave insert mode, and after two quiet seconds of typing.
     `:w` and Ctrl+S also save. `Tab` shows the list and goes to it; `Tab` in the list hides it
     again and goes back to writing.
+- **Mind map:** `gm` in the editor (or `:map`, or `m` in the list) shows the note as a map: the
+  title in the middle, headings and list items as its branches. It's the same note, so changing
+  one changes the other, and text that isn't a heading or a list stays only in the note.
+  - `h j k l` move, `g` goes to the middle, Enter opens the branch's line, Esc goes back.
+  - Tab adds a branch under the lit one, `o` one next to it, `i` renames, `x` takes it out with
+    what's under it, `u` brings it back, Space ticks a task.
+  - `+` `-` `0` change the size; drag or scroll to look around. A click lights a branch, and a
+    second click opens its line.
 - **Revise** (flashcards): `R` in the list goes through the questions in your notes, as
   cards. It revises what the list shows: the class tab, the folder lit in All, or every note
   (`:revise` in the editor does it too). You see the question; Space turns the card over; then

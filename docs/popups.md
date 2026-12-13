@@ -271,3 +271,24 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
   `~/.config/dusk/localsend-favourites.json`.
 - `dusk install` opens port 53317 (TCP and UDP) when ufw or firewalld is installed. Nothing
   listens there while receiving is off.
+
+## Music
+
+**Super+Shift+M** opens Music. [mpv](https://mpv.io) does the playing, so it knows every format
+ffmpeg does. Closing the popup doesn't stop it: the bar, the now playing card, the lock screen and
+the media keys work it as they do any player.
+
+- **Your folder:** `o` chooses it; songs and videos in it and in the folders inside show under
+  **Files**. Of a video, only the sound plays. Enter plays one, and the rest of its folder (or of
+  your search) becomes the queue. `h` `l` go up and into folders, `/` searches all of them.
+- **Addresses:** `i`, then type or paste (Ctrl+V) a radio stream, a file, or a page such as YouTube.
+- **Queue:** `a` adds a song, or a whole folder; `J` `K` move one, `x` takes it out, `u` puts it back.
+- **Playing:** Space pauses, `n` `p` next and previous, `,` `.` 5 s back and on (`<` `>` 30 s),
+  `-` `+` volume, `[` `]` speed, `z` shuffle, `r` repeats the queue, then the one song. `b` repeats a
+  part: press it where the part starts, where it ends, and once more to play on. `S` stops the player.
+- **Schedule:** a sleep timer, a time to start and a time to stop; `h` `l` change the time by 10 minutes
+  (the sleep timer by 15), `H` `L` by one, `d` chooses once, every day, Monday to Friday or the weekend. At the end it fades
+  out. These are systemd user timers, so they work with the popup closed, while you're logged in. They
+  don't wake a sleeping laptop.
+
+It goes on with the queue it had last. `dusk-music start` and `dusk-music stop` do what the schedule does.

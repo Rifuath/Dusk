@@ -16,6 +16,8 @@ pub enum Style {
     Todo,
     /// A date someone wrote ("2026-12-20").
     Date,
+    /// A formula in the text, with its `$`s.
+    Math,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,14 +60,14 @@ pub fn line(text: &str, fenced: bool) -> (Kind, Vec<Span>) {
         kind = Kind::Quote;
         spans.push(Span { start: ind, end: ind + 1, style: Style::Mark });
         body = ind + 1;
-    } else if let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
+    } else if let Some((_, done)) = task(text) {
+        if done {
+            spans.push(Span { start: ind, end: ind + 6, style: Style::Mark });
+            spans.push(Span { start: ind + 6, end: text.len(), style: Style::Done });
+            return (kind, spans);
+        }
         spans.push(Span { start: ind, end: ind + 6, style: Style::Todo });
-        let _ = rest;
         body = ind + 6;
-    } else if t.starts_with("- [x] ") || t.starts_with("- [X] ") {
-        spans.push(Span { start: ind, end: ind + 6, style: Style::Mark });
-        spans.push(Span { start: ind + 6, end: text.len(), style: Style::Done });
-        return (kind, spans);
     } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
         spans.push(Span { start: ind, end: ind + 1, style: Style::Mark });
         body = ind + 2;
@@ -80,6 +82,90 @@ pub fn line(text: &str, fenced: bool) -> (Kind, Vec<Span>) {
     (kind, spans)
 }
 
+/// A task: where its `- [ ] ` starts (it's 6 long), and whether it's ticked.
+pub fn task(line: &str) -> Option<(usize, bool)> {
+    let t = line.trim_start();
+    let b = t.as_bytes();
+    let is = b.len() >= 6 && matches!(b[0], b'-' | b'*' | b'+') && b[1..3] == *b" [" && b[4..6] == *b"] ";
+    (is && matches!(b[3], b' ' | b'x' | b'X')).then(|| (line.len() - t.len(), b[3] != b' '))
+}
+
+/// The styles inside a piece of text that isn't a whole line (a table's cell).
+pub fn spans(text: &str) -> Vec<Span> {
+    let mut v = vec![];
+    inline(text, 0, &mut v);
+    v
+}
+
+/// A line's text without its marks ("## A **b**" is "A b"); formulas keep theirs.
+pub fn plain(line: &str) -> String {
+    // (a ticked task is one struck-through span: look at it as an open one)
+    if let Some((_, true)) = task(line) {
+        return crate::vim::toggle_task(line).map(|l| plain(&l)).unwrap_or_default();
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for s in self::line(line, false).1.iter().filter(|s| matches!(s.style, Style::Mark | Style::Todo)) {
+        out.push_str(&line[at..s.start]);
+        at = s.end;
+    }
+    out.push_str(&line[at..]);
+    out.trim().to_string()
+}
+
+/// `$x$` or `$$x$$` at the start of `rest`: how long it is. Like Pandoc: no space inside the
+/// `$`s and no digit after, so "$5 and $10" is money.
+fn math_len(rest: &str) -> Option<usize> {
+    let d = if rest.starts_with("$$") { 2 } else { 1 };
+    let b = rest.as_bytes();
+    let mut i = d;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'$' => {
+                let inner = &rest[d..i];
+                let ok = !inner.is_empty() && (d == 2 || inner.trim().len() == inner.len());
+                return (ok && rest[i..].starts_with(&"$$"[..d]) && !b.get(i + d).is_some_and(u8::is_ascii_digit)).then_some(i + d);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Formulas on lines of their own, outside code: `$$ … $$`, on one line or over several.
+/// (first line, last line, the LaTeX).
+pub fn math_blocks(lines: &[String], fenced: &[bool]) -> Vec<(usize, usize, String)> {
+    let mut out = vec![];
+    let mut r = 0;
+    while r < lines.len() {
+        let t = lines[r].trim();
+        if let Some(first) = t.strip_prefix("$$").filter(|_| !fenced[r]) {
+            if let Some(tex) = first.strip_suffix("$$") {
+                if !tex.trim().is_empty() && !tex.contains("$$") {
+                    out.push((r, r, tex.trim().to_string()));
+                }
+            } else if !first.contains("$$") {
+                let end = (r + 1..lines.len()).take_while(|&i| !fenced[i]).find(|&i| lines[i].trim_end().ends_with("$$"));
+                if let Some(e) = end {
+                    let last = lines[e].trim_end();
+                    let mut tex = vec![first];
+                    tex.extend(lines[r + 1..e].iter().map(String::as_str));
+                    tex.push(&last[..last.len() - 2]);
+                    let tex = tex.join("\n").trim().to_string();
+                    if !tex.is_empty() && !tex.contains("$$") {
+                        out.push((r, e, tex));
+                    }
+                    r = e;
+                }
+            }
+        }
+        r += 1;
+    }
+    out
+}
+
 fn inline(text: &str, from: usize, out: &mut Vec<Span>) {
     let b = text.as_bytes();
     let mut i = from;
@@ -92,6 +178,18 @@ fn inline(text: &str, from: usize, out: &mut Vec<Span>) {
                 let end = i + 1 + e + 1;
                 out.push(Span { start: i, end, style: Style::Code });
                 i = end;
+                continue;
+            }
+        }
+        // \$ is a dollar; $x^2$ a formula
+        if rest.starts_with("\\$") {
+            i += 2;
+            continue;
+        }
+        if b[i] == b'$' {
+            if let Some(n) = math_len(rest) {
+                out.push(Span { start: i, end: i + n, style: Style::Math });
+                i += n;
                 continue;
             }
         }
@@ -235,6 +333,29 @@ mod tests {
         assert!(s.contains(&("https://x.y", Style::Link)));
         assert!(s.contains(&("2026-12-20", Style::Date)));
         assert!(!s.iter().any(|(t, _)| t.contains("case")));
+    }
+
+    #[test]
+    fn tasks_and_plain_text() {
+        assert_eq!(task("  * [X] a"), Some((2, true)));
+        assert_eq!(task("- [ ] é"), Some((0, false)));
+        assert_eq!(task("- [ ]"), None);
+        assert_eq!(task("- é] ab"), None);
+        assert_eq!(plain("## A **b** [c](d)"), "A b c");
+        assert_eq!(plain("- [ ] do $x_1$"), "do $x_1$");
+        assert_eq!(plain("1. one"), "one");
+    }
+
+    #[test]
+    fn formulas() {
+        assert_eq!(styled("so $x_1^2$, $$y$$"), vec![("$x_1^2$", Style::Math), ("$$y$$", Style::Math)]);
+        assert_eq!(styled("$5 and $10"), vec![]);
+        assert_eq!(styled("$5 é$10"), vec![]);
+        assert_eq!(styled("a \\$x$ b"), vec![]);
+        assert_eq!(styled("`$x$`"), vec![("`$x$`", Style::Code)]);
+        let l: Vec<String> = "$$ a $$\ntext\n$$\nb\nc$$\n$$ open\n\n$x$".lines().map(String::from).collect();
+        assert_eq!(math_blocks(&l, &[false; 8]), vec![(0, 0, "a".into()), (2, 4, "b\nc".into())]);
+        assert_eq!(math_blocks(&l, &[true; 8]), vec![]);
     }
 
     #[test]

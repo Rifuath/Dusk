@@ -53,6 +53,7 @@ asks before it swaps your login manager. Flags, each step, and VMs: [Install](do
 | `mod+o` | quick settings |
 | `mod+x` | contexts and sessions |
 | `mod+y` | Notes: show or hide |
+| `mod+Shift+m` | Music |
 | `mod+Tab` | window switcher |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |

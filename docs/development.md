@@ -14,10 +14,13 @@ crates/notify  dusk-notify (D-Bus notification server, popups, now-playing card)
 crates/lock    dusk-lock (X11 lock screen + small PAM binding); its look (face.rs) is shared with dusk-greet
 crates/osd     dusk-osd (volume / brightness popup, dim before lock)
 crates/clip    dusk-clip (clipboard history recorder)
-crates/notes   dusk-notes (vim editor, Markdown styling, Claude through the claude CLI)
 crates/setup   dusk (Settings GUI + installer)
+apps/notes     dusk-notes (vim editor, Markdown styling, tables, LaTeX through RaTeX, mind map,
+               Claude through the claude CLI); it has its own version and CHANGELOG.md
+apps/music     dusk-music (popup over mpv's JSON socket; systemd user timers for the schedule); its own
+               version and CHANGELOG.md too
 templates/     i3, kitty, zsh, picom, btop, xinitrc, greetd — rendered with your settings
 ```
 
-To build: `cargo build --release`. Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
+To build: `cargo build --release` (everything, Notes and Music too; `bootstrap.sh` does the same). Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
 No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/pam.rs`.

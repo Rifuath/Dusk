@@ -4,9 +4,11 @@
 //! Normal: h j k l, w b e, W B E, 0 ^ $, gg G (with a count: that line), { }, f t F T ; ,
 //! x X r ~ J, d c y with any motion or iw aw (dd cc yy), D C Y s S, > < (>> <<), p P, o O,
 //! i a I A, u Ctrl+R, v V (then a motion and d c y x > <), / ? n N, : commands, Ctrl+D Ctrl+U,
-//! counts (3dd, 5j). Enter on a “- [ ]” line ticks it.
+//! counts (3dd, 5j). Enter on a “- [ ]” line ticks it. Visual: Ctrl+C copies, like y.
 //! Insert: typing, Enter (carries on a list), Backspace, Delete, Tab, Ctrl+W, Ctrl+U, arrows,
-//! Esc.
+//! Esc. In a table Tab goes to the next cell and Enter starts a row, and it's kept lined up.
+
+use crate::{md, table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -181,7 +183,8 @@ impl Ed {
         self.col = self.col.min(self.max_col(self.row));
     }
 
-    fn snap(&mut self) {
+    /// Remember how it is now, for `u`.
+    pub fn snap(&mut self) {
         self.undo.push(Snap { lines: self.lines.clone(), row: self.row, col: self.col });
         if self.undo.len() > 300 {
             self.undo.remove(0);
@@ -239,6 +242,8 @@ impl Ed {
                 self.set_line(r, &cs);
                 self.col += 1;
             }
+            K::Tab if self.in_table() => self.table_key(false),
+            K::Enter if self.in_table() => self.table_key(true),
             K::Tab => {
                 // in a list: indent the item; else two spaces
                 if list_marker(&self.lines[r]).is_some() {
@@ -323,6 +328,82 @@ impl Ed {
             _ => return Effect::None,
         }
         Effect::Changed
+    }
+
+    fn in_table(&self) -> bool {
+        table::is_row(&self.lines[self.row]) && table::cells(&self.lines[self.row]).len() > 1 && !md::fences(&self.lines)[self.row]
+    }
+
+    /// Put these lines in place of `first..=last`.
+    pub fn replace(&mut self, first: usize, last: usize, with: Vec<String>) {
+        self.snap();
+        self.lines.splice(first..=last, with);
+        self.clamp();
+    }
+
+    /// Line the table around the cursor up. False: there's none.
+    pub fn tidy_table(&mut self) -> bool {
+        let Some((a, b)) = table::around(&self.lines, self.row).filter(|_| self.in_table()) else { return false };
+        let t = table::tidy(&self.lines[a..=b]);
+        self.replace(a, b, t);
+        true
+    }
+
+    /// Tab (the next cell, a new row after the last one) or Enter (a new row under this one; on
+    /// an empty last row, out of the table).
+    fn table_key(&mut self, enter: bool) {
+        let Some((a, b)) = table::around(&self.lines, self.row) else { return };
+        let at = byte_at(&self.lines[self.row], self.col);
+        let here = table::cells(&self.lines[self.row]);
+        let cell = here.iter().rposition(|c| c.0 <= at).unwrap_or(0);
+        let empty = here.iter().all(|c| c.0 == c.1);
+        if enter && empty && self.row == b && b > a + 1 {
+            self.lines[b].clear();
+            self.col = 0;
+            return;
+        }
+        let had_rule = b > a && table::aligns(&self.lines[a + 1]).is_some();
+        let mut rows = table::tidy(&self.lines[a..=b]);
+        // (the line under the header may be new, and is never stopped at)
+        let mut i = self.row - a + (!had_rule && self.row > a) as usize;
+        let n = table::cells(&rows[0]).len();
+        let mut c = cell + 1;
+        if enter || c >= n {
+            c = 0;
+            i += 1;
+            if i == 1 {
+                i = 2;
+            }
+            if enter || i >= rows.len() {
+                rows.insert(i, format!("|{}", "  |".repeat(n)));
+                rows = table::tidy(&rows);
+            }
+        }
+        self.lines.splice(a..=b, rows);
+        self.row = a + i;
+        let l = &self.lines[self.row];
+        self.col = l[..table::cells(l)[c].1].chars().count();
+    }
+
+    /// `:todo`: make the line a task, or plain again.
+    pub fn toggle_todo(&mut self) {
+        let l = self.lines[self.row].clone();
+        let ind = l.len() - l.trim_start().len();
+        let (head, body) = l.split_at(ind);
+        let new = match (md::task(&l), list_marker(&l)) {
+            (Some(_), _) => format!("{head}{}", &body[6..]),
+            (_, Some(m)) if m.trim_start() != "> " => format!("{head}- [ ] {}", &l[m.len()..]),
+            _ => format!("{head}- [ ] {body}"),
+        };
+        self.replace(self.row, self.row, vec![new]);
+    }
+
+    /// Tick or untick the task on line `r` (a click on its box).
+    pub fn tick(&mut self, r: usize) {
+        if let Some(t) = self.lines.get(r).and_then(|l| toggle_task(l)) {
+            self.snap();
+            self.lines[r] = t;
+        }
     }
 
     /// Put text in at the cursor as if typed (pasting from the clipboard).
@@ -1181,7 +1262,7 @@ impl Ed {
             }
             K::Ch('d' | 'x') | K::Del => 'd',
             K::Ch('c' | 's') => 'c',
-            K::Ch('y') => 'y',
+            K::Ch('y') | K::Ctrl('c') => 'y',
             K::Ch('>') => '>',
             K::Ch('<') => '<',
             K::Ch(':') => {
@@ -1209,7 +1290,10 @@ impl Ed {
 pub fn list_marker(line: &str) -> Option<&str> {
     let ind = line.len() - line.trim_start().len();
     let rest = &line[ind..];
-    for m in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "> "] {
+    if md::task(line).is_some() {
+        return Some(&line[..ind + 6]);
+    }
+    for m in ["- ", "* ", "+ ", "> "] {
         if rest.starts_with(m) {
             return Some(&line[..ind + m.len()]);
         }
@@ -1222,11 +1306,11 @@ pub fn list_marker(line: &str) -> Option<&str> {
 }
 
 /// The marker for the next item: a ticked task becomes an open one, 1. becomes 2.
-fn next_marker(m: &str) -> String {
+pub fn next_marker(m: &str) -> String {
     let ind = m.len() - m.trim_start().len();
     let rest = m.trim_start();
-    if rest.starts_with("- [x] ") || rest.starts_with("- [X] ") {
-        return format!("{}- [ ] ", &m[..ind]);
+    if md::task(m).is_some() {
+        return format!("{}{} [ ] ", &m[..ind], &rest[..1]);
     }
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     if let Ok(n) = digits.parse::<u64>() {
@@ -1237,13 +1321,12 @@ fn next_marker(m: &str) -> String {
 
 /// "- [ ] x" ⇄ "- [x] x"
 pub fn toggle_task(line: &str) -> Option<String> {
-    let ind = line.len() - line.trim_start().len();
-    let rest = &line[ind..];
-    if let Some(t) = rest.strip_prefix("- [ ] ") {
-        Some(format!("{}- [x] {t}", &line[..ind]))
-    } else {
-        rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")).map(|t| format!("{}- [ ] {t}", &line[..ind]))
-    }
+    let (ind, done) = md::task(line)?;
+    Some(format!("{}[{}] {}", &line[..ind + 2], if done { ' ' } else { 'x' }, &line[ind + 6..]))
+}
+
+fn byte_at(line: &str, col: usize) -> usize {
+    line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
 }
 
 #[cfg(test)]
@@ -1439,6 +1522,55 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_selection() {
+        let mut e = ed("one two\nthree");
+        keys(&mut e, "wve");
+        assert_eq!(e.key(K::Ctrl('c')), Effect::Copy("two".into()));
+        assert_eq!((e.mode, e.col), (Mode::Normal, 4));
+    }
+
+    #[test]
+    fn typing_a_table() {
+        let mut e = ed("");
+        // Enter after the header makes the line under it, and a row
+        keys(&mut e, "i| name | n |\nab");
+        e.key(K::Tab);
+        keys(&mut e, "12");
+        e.key(K::Tab);
+        assert_eq!(e.lines, vec!["| name | n   |", "| ---- | --- |", "| ab   | 12  |", "|      |     |"]);
+        assert_eq!((e.row, e.col), (3, 2));
+        // Tab from the header's last cell skips the line under it
+        (e.row, e.col) = (0, 10);
+        e.key(K::Tab);
+        assert_eq!((e.row, e.col), (2, 4));
+        // Enter on the empty last row leaves the table
+        (e.row, e.col) = (3, 2);
+        keys(&mut e, "\nafter\u{1b}");
+        assert_eq!(e.lines[3], "after");
+        // not a table: in code, or bars in a sentence
+        let mut e = ed("```\n| a | b |\n```");
+        keys(&mut e, "jA\n\u{1b}");
+        assert_eq!(e.lines, vec!["```", "| a | b |", "", "```"]);
+        let mut e = ed("|x| is");
+        keys(&mut e, "A\n\u{1b}");
+        assert_eq!(e.lines, vec!["|x| is", ""]);
+        let mut e = ed("|a|bcd|\n|-|-|\n|é|2|");
+        assert!(e.tidy_table());
+        assert_eq!(e.lines, vec!["| a   | bcd |", "| --- | --- |", "| é   | 2   |"]);
+        keys(&mut e, "u");
+        assert_eq!(e.lines[0], "|a|bcd|");
+    }
+
+    #[test]
+    fn todo() {
+        for (was, is) in [("a", "- [ ] a"), ("  - b", "  - [ ] b"), ("- [x] c", "c"), ("2. d", "- [ ] d"), ("", "- [ ] ")] {
+            let mut e = ed(was);
+            e.toggle_todo();
+            assert_eq!(e.lines[0], is);
+        }
+    }
+
+    #[test]
     fn pasting_text_from_outside() {
         let mut e = ed("ab");
         keys(&mut e, "a");
@@ -1454,6 +1586,8 @@ mod tests {
         assert_eq!(list_marker("plain"), None);
         assert_eq!(next_marker("3. "), "4. ");
         assert_eq!(toggle_task("  - [ ] a"), Some("  - [x] a".into()));
+        assert_eq!(toggle_task("* [X] a"), Some("* [ ] a".into()));
         assert_eq!(toggle_task("- a"), None);
+        assert_eq!(next_marker("* [x] "), "* [ ] ");
     }
 }

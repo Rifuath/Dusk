@@ -20,6 +20,7 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+o` | quick settings panel (right edge) |
 | `mod+y` | Notes: show or hide (today's class while a session runs) |
 | `R` (in Notes' list) | revise: flashcards from the questions in your notes |
+| `mod+Shift+m` | Music: your files, radio and the sound of videos (see [Popups](popups.md#music)) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+n` | notification history |

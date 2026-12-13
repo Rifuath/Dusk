@@ -6,7 +6,10 @@
 //!
 //!   dusk-notes                 today's note of the running session, else every note
 //!   dusk-notes FILE.md         that note
+//!   dusk-notes --version       Notes has its own version, apart from Dusk's
 //!   dusk-notes --claude day|course|all [DIR]   ask Claude to write its note (no window)
+
+mod mindmap;
 
 use cairo::{Context, Format, ImageSurface};
 use dusk_core::notebook::{self, Dated, Note};
@@ -15,8 +18,12 @@ use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, Config, Palette, Rgb};
 use dusk_notes::claude::{self, Scope};
 use dusk_notes::cards::{self, Card, Deck};
+use dusk_notes::math::{self, Formula};
 use dusk_notes::md;
+use dusk_notes::table::{self, Align};
 use dusk_notes::vim::{Ed, Effect, Mode, K};
+use mindmap::MapView;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -36,8 +43,8 @@ const STATUS: f64 = dusk_core::ui::FOOT;
 /// The text is this many characters wide at most: longer lines are hard to read.
 const MEASURE: f64 = 72.0;
 
-const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
-const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
+const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
+const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
 const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
 const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
@@ -121,16 +128,35 @@ enum Hit {
     RevNote,
     /// Write a note (the button while none is open).
     New,
+    /// The tick box on this line.
+    Tick(usize),
+    Map,
 }
 
-/// A line drawn in the editor, for clicks.
+/// A line drawn in the editor (or a cell of a table's), for clicks.
 struct Drawn {
     row: usize,
+    /// The byte of the line it starts at.
+    start: usize,
     x: f64,
     y: f64,
     h: f64,
     layout: pango::Layout,
 }
+
+/// A picture in the text, at this byte: a formula.
+struct Inline {
+    at: usize,
+    f: Formula,
+}
+
+/// A piece of text ready to draw.
+struct Text {
+    l: pango::Layout,
+    maths: Vec<Inline>,
+}
+
+type FormulaKey = (String, bool, u32, (u8, u8, u8));
 
 struct App {
     pal: Palette,
@@ -157,6 +183,14 @@ struct App {
     images: HashMap<(PathBuf, u32), Option<ImageSurface>>,
     hits: Vec<(f64, f64, f64, f64, Hit)>,
     drawn: Vec<Drawn>,
+    /// Formulas drawn before.
+    formulas: RefCell<HashMap<FormulaKey, Result<Formula, String>>>,
+    /// How wide each table's columns are (its rows, the room it has).
+    columns: RefCell<HashMap<(Vec<String>, u32), Vec<f64>>>,
+    /// The open note as a mind map.
+    map: Option<MapView>,
+    /// Where the mouse button went down in the text: (x, y), (row, col).
+    press: Option<((f64, f64), (usize, usize))>,
     mouse: (f64, f64),
     quit: bool,
     /// The open note while it isn't saved yet (today's note before you write in it): listed
@@ -230,6 +264,10 @@ impl App {
             images: HashMap::new(),
             hits: vec![],
             drawn: vec![],
+            formulas: RefCell::default(),
+            columns: RefCell::default(),
+            map: None,
+            press: None,
             mouse: (0.0, 0.0),
             quit: false,
             binned: None,
@@ -417,6 +455,8 @@ impl App {
 
     fn open_path(&mut self, path: &Path, at_line: Option<usize>) {
         self.save();
+        self.map = None;
+        self.press = None;
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut ed = Ed::new(&text);
         let saved = if path.exists() { ed.text() } else { String::new() };
@@ -559,7 +599,7 @@ impl App {
                 };
                 notify(&what, ask.as_ref().map(|_| answer.as_str()).unwrap_or(""));
                 // show it (unless you're typing in another note)
-                let busy = self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Insert && o.path != note);
+                let busy = self.naming() || self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Insert && o.path != note);
                 if !busy {
                     let end = ask.is_some();
                     self.open_path(&note, None);
@@ -593,7 +633,7 @@ impl App {
                 if o.error.is_empty() {
                     let open_is_it = self.open.as_ref().is_some_and(|x| x.path == o.note);
                     let busy = self.open.as_ref().is_some_and(|x| x.ed.mode == Mode::Insert || x.ed.text() != x.saved);
-                    if open_is_it || !busy {
+                    if (open_is_it || !busy) && !self.naming() {
                         self.open_path(&o.note, None);
                     }
                     self.say(format!("Claude wrote its notes on {}", o.label), false);
@@ -645,6 +685,14 @@ impl App {
                 }
                 None => self.say("Claude isn't working on anything", false),
             },
+            "map" | "mindmap" => self.open_map(),
+            "table" => self.make_table(arg),
+            "todo" | "task" | "check" => {
+                if let Some(o) = &mut self.open {
+                    o.ed.toggle_todo();
+                }
+                self.save();
+            }
             "shots" | "pics" => self.insert_shots(),
             "new" => self.new_note(),
             "help" | "keys" => self.want_help = true,
@@ -661,8 +709,29 @@ impl App {
                     }
                 }
             }
-            _ => self.say(format!("Not a command: {cmd}  (try :sum :course :overview :ask … :shots :stop)"), true),
+            _ => self.say(format!("Not a command: {cmd}  (try :map :table :todo :sum :ask … :shots)"), true),
         }
+    }
+
+    /// `:table`, `:table 4x3`: an empty table to fill in; in a table, line it up.
+    fn make_table(&mut self, size: &str) {
+        let Some(o) = &mut self.open else { return };
+        if !o.ed.tidy_table() {
+            let Some(rows) = table::new_table(size) else {
+                self.say("Columns, then rows: :table 4x3", true);
+                return;
+            };
+            let r = o.ed.row;
+            let blank = o.ed.lines[r].trim().is_empty();
+            let first = if blank { r } else { r + 1 };
+            let mut with = if blank { vec![] } else { vec![o.ed.lines[r].clone()] };
+            with.extend(rows);
+            o.ed.replace(r, r, with);
+            o.ed.row = first;
+            o.ed.col = 2;
+            o.ed.mode = Mode::Insert;
+        }
+        self.save();
     }
 
     /// `:shots`: a picture line for each screenshot of the day that the note doesn't show yet.
@@ -737,14 +806,16 @@ impl App {
             self.rev_key(key);
             return;
         }
-        if ctrl && key == Key::Char('b') {
+        if ctrl && key == Key::Char('b') && !self.naming() {
             self.toggle_side();
             return;
         }
         if !self.shows_side() {
             self.focus = Focus::Editor;
         }
-        if self.focus == Focus::Editor && self.open.is_some() {
+        if self.focus == Focus::Editor && self.map.is_some() {
+            self.map_key(key, ctrl);
+        } else if self.focus == Focus::Editor && self.open.is_some() {
             self.editor_key(key, ctrl, tx);
         } else {
             self.list_key(key, ctrl, tx);
@@ -767,6 +838,12 @@ impl App {
                 save_side(true);
             }
             self.focus = Focus::List;
+            return;
+        }
+        // gm: the note as a mind map
+        if o.ed.mode == Mode::Normal && o.ed.pending() == "g" && key == Key::Char('m') {
+            o.ed.key(K::Esc);
+            self.open_map();
             return;
         }
         // gx / gf: open the link or file under the cursor
@@ -831,7 +908,10 @@ impl App {
                 self.save();
                 self.focus = Focus::List;
             }
-            Effect::Copy(t) => copy(&t),
+            Effect::Copy(t) => {
+                copy(&t);
+                self.say("Copied", false);
+            }
             Effect::Paste => self.paste(),
             Effect::Cmd(c) => self.command(&c, tx),
             _ => {}
@@ -897,6 +977,10 @@ impl App {
                 self.searching = true;
             }
             Key::Char('n') => self.new_note(),
+            Key::Char('m') if matches!(self.rows().get(self.sel), Some(Row::Note(_))) => {
+                self.choose();
+                self.open_map();
+            }
             Key::Char('u') => self.undelete(),
             Key::Char('?') => self.want_help = true,
             Key::Char('t') => self.set_view(if self.view == View::Tags { self.home_view() } else { View::Tags }),
@@ -1204,30 +1288,84 @@ impl App {
                 self.tag = None;
                 self.sel = 0;
             }
+            Some(Hit::Map) => {
+                self.focus = Focus::Editor;
+                self.map_click(x, y);
+            }
+            Some(Hit::Tick(r)) => {
+                if let Some(o) = &mut self.open {
+                    o.ed.tick(r);
+                }
+                self.save();
+            }
             Some(Hit::Editor) => {
                 self.focus = Focus::Editor;
-                let at = self.drawn.iter().find(|d| y >= d.y && y < d.y + d.h).map(|d| {
-                    let (inside, idx, trailing) = d.layout.xy_to_index(((x - d.x) * pango::SCALE as f64) as i32, ((y - d.y) * pango::SCALE as f64) as i32);
-                    let _ = inside;
-                    (d.row, idx as usize + trailing as usize)
-                });
-                if let (Some((row, byte)), Some(o)) = (at, &mut self.open) {
-                    if o.ed.mode != Mode::Insert {
+                let insert = self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Insert);
+                let at = self.text_at(x, y, insert);
+                if let (Some((row, col)), Some(o)) = (at, &mut self.open) {
+                    if !insert {
                         o.ed.key(K::Esc);
                     }
-                    let line = &o.ed.lines[row];
-                    o.ed.row = row;
-                    o.ed.col = line[..byte.min(line.len())].chars().count().min(line.chars().count().saturating_sub(1));
+                    (o.ed.row, o.ed.col) = (row, col);
+                    self.press = Some(((x, y), (row, col)));
                 }
             }
             None => {}
         }
     }
 
+    /// The letter at a point of the text (row, col). `between`: the gap nearest to it, where
+    /// typing would go.
+    fn text_at(&self, x: f64, y: f64, between: bool) -> Option<(usize, usize)> {
+        // (a table's cells are side by side)
+        let on_line = || self.drawn.iter().filter(|d| y >= d.y && y < d.y + d.h);
+        let d = on_line().filter(|d| x >= d.x - 12.0).last().or_else(|| on_line().next())?;
+        let (_, idx, trailing) = d.layout.xy_to_index(((x - d.x) * pango::SCALE as f64) as i32, ((y - d.y) * pango::SCALE as f64) as i32);
+        let line = &self.open.as_ref()?.ed.lines.get(d.row)?;
+        let byte = (d.start + idx as usize).min(line.len());
+        let (col, n) = (line[..byte].chars().count(), line.chars().count());
+        Some((d.row, if between { (col + trailing as usize).min(n) } else { col.min(n.saturating_sub(1)) }))
+    }
+
+    /// The mouse moved with its button down: select from where it went down to here.
+    fn drag(&mut self, x: f64, y: f64) {
+        if self.map.is_some() {
+            self.map_drag(x, y);
+            return;
+        }
+        let Some(((px, py), from)) = self.press else { return };
+        let selecting = self.open.as_ref().is_some_and(|o| o.ed.mode == Mode::Visual);
+        // a click that shakes a little isn't a selection
+        if !selecting && (x - px).abs() < 6.0 && (y - py).abs() < 6.0 {
+            return;
+        }
+        // past the last line shown: on to the next one
+        let (top, end) = (self.drawn.first().map_or(0.0, |d| d.y), self.drawn.last().map_or(0.0, |d| d.y + d.h));
+        let to = self.text_at(x, y, false);
+        let Some(o) = &mut self.open else { return };
+        let to = match to {
+            Some(t) => t,
+            None if y < top => (o.ed.row.saturating_sub(1), 0),
+            None if y >= end => {
+                let r = (o.ed.row + 1).min(o.ed.lines.len() - 1);
+                (r, o.ed.lines[r].chars().count().saturating_sub(1))
+            }
+            None => return,
+        };
+        if !selecting {
+            o.ed.key(K::Esc);
+            o.ed.mode = Mode::Visual;
+            o.ed.anchor = from;
+        }
+        (o.ed.row, o.ed.col) = to;
+    }
+
     fn wheel(&mut self, down: bool) {
         if self.mouse.0 < self.side_w() {
             let n = self.rows().len();
             self.sel = if down { (self.sel + 3).min(n.saturating_sub(1)) } else { self.sel.saturating_sub(3) };
+        } else if let Some(m) = &mut self.map {
+            m.pan(0.0, if down { 60.0 } else { -60.0 });
         } else if let Some(o) = &mut self.open {
             let last = o.ed.lines.len() - 1;
             o.top = if down { (o.top + 3).min(last) } else { o.top.saturating_sub(3) };
@@ -1433,27 +1571,179 @@ fn byte_of(line: &str, col: usize) -> usize {
     line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
 }
 
-/// The styled layout of one line of the note.
-fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>) -> (pango::Layout, md::Kind) {
+/// Give `s..e` of the text this much room (pixels) in place of its letters.
+fn squash(list: &pango::AttrList, text: &str, (s, e): (usize, usize), w: f64, (up, down): (f64, f64)) {
+    let u = pango::SCALE as f64;
+    let rect = |w: f64| pango::Rectangle::new(0, (-up * u) as i32, (w * u) as i32, ((up + down) * u) as i32);
+    // each letter gets the room of its attribute: the first all of it, the others none
+    let first = s + text[s..].chars().next().map_or(1, char::len_utf8);
+    for (a, b, w) in [(s, first, w), (first, e, 0.0)] {
+        if a < b {
+            let mut at = pango::AttrShape::new(&rect(w), &rect(w));
+            at.set_start_index(a as u32);
+            at.set_end_index(b as u32);
+            list.insert(at);
+        }
+    }
+}
+
+/// Text at this font size, in pixels.
+fn px_of(font: &Font) -> f64 {
+    font.desc.size() as f64 / pango::SCALE as f64 * 96.0 / 72.0
+}
+
+/// A formula, drawn once and kept.
+fn formula(app: &App, tex: &str, display: bool, px: f64, c: Rgb) -> Result<Formula, String> {
+    let mut seen = app.formulas.borrow_mut();
+    // (typing one makes a new one with each key)
+    if seen.len() > 400 {
+        seen.clear();
+    }
+    seen.entry((tex.to_string(), display, (px * 10.0) as u32, (c.0, c.1, c.2))).or_insert_with(|| math::formula(tex, display, px, c)).clone()
+}
+
+/// The look of each span. Formulas become pictures unless `raw`; the ones to draw are returned.
+fn style_spans(app: &App, list: &pango::AttrList, text: &str, spans: &[md::Span], raw: bool, px: f64, c: Rgb) -> Vec<Inline> {
     let p = &app.pal;
+    let mut maths = vec![];
+    for s in spans {
+        let (a, b) = (s.start, s.end.min(text.len()));
+        if a >= b {
+            continue;
+        }
+        match s.style {
+            md::Style::Mark => fg(list, p.overlay1, a, b),
+            md::Style::Bold => {
+                weight(list, pango::Weight::Bold, a, b);
+                fg(list, c, a, b);
+            }
+            md::Style::Italic => {
+                italic(list, a, b);
+                fg(list, c, a, b);
+            }
+            md::Style::Code => {
+                fg(list, p.peach, a, b);
+                bg(list, p.surface0, a, b);
+            }
+            md::Style::Link => {
+                fg(list, p.blue, a, b);
+                underline(list, a, b);
+            }
+            md::Style::Tag => {
+                fg(list, p.accent, a, b);
+                bg(list, p.accent.mix(p.base, 0.82), a, b);
+            }
+            md::Style::Done => {
+                fg(list, p.overlay2, a, b);
+                strike(list, a, b);
+            }
+            md::Style::Todo => {
+                fg(list, p.accent, a, b);
+                weight(list, pango::Weight::Bold, a, b);
+            }
+            md::Style::Date => {
+                fg(list, p.yellow, a, b);
+                weight(list, pango::Weight::Bold, a, b);
+            }
+            md::Style::Math => {
+                let t = &text[a..b];
+                match formula(app, t.trim_matches('$'), t.starts_with("$$"), px, c) {
+                    Ok(f) if !raw => {
+                        squash(list, text, (a, b), f.surf.width() as f64, (f.ascent, f.surf.height() as f64 - f.ascent));
+                        maths.push(Inline { at: a, f });
+                    }
+                    Ok(_) => fg(list, p.teal, a, b),
+                    // it can't be read: as it's written, marked
+                    Err(_) => {
+                        fg(list, p.red, a, b);
+                        underline(list, a, b);
+                    }
+                }
+            }
+        }
+    }
+    maths
+}
+
+fn text_layout(cr: &Context, font: &Font, text: &str, width: f64) -> pango::Layout {
     let l = pangocairo::functions::create_layout(cr);
-    l.set_font_description(Some(&app.font.sized(1.111).desc));
-    l.set_spacing(9 * pango::SCALE);
+    l.set_font_description(Some(&font.desc));
     l.set_width((width * pango::SCALE as f64) as i32);
     l.set_wrap(pango::WrapMode::WordChar);
-    let shown = if text.is_empty() { " " } else { text };
-    l.set_text(shown);
+    l.set_text(if text.is_empty() { " " } else { text });
+    l
+}
+
+/// A few words in one colour, with their styles and without the marks for them (a table's cell, a branch of the mind map).
+fn piece(cr: &Context, app: &App, font: &Font, text: &str, width: f64, c: Rgb, bold: bool) -> Text {
+    let l = text_layout(cr, font, text, width);
+    let list = pango::AttrList::new();
+    fg(&list, c, 0, text.len().max(1));
+    if bold {
+        weight(&list, pango::Weight::Bold, 0, text.len());
+    }
+    let spans = md::spans(text);
+    let maths = style_spans(app, &list, text, &spans, false, px_of(font), c);
+    for m in spans.iter().filter(|m| m.style == md::Style::Mark) {
+        squash(&list, text, (m.start, m.end), 0.0, (1.0, 0.0));
+    }
+    l.set_attributes(Some(&list));
+    Text { l, maths }
+}
+
+impl Text {
+    fn size(&self) -> (f64, f64) {
+        let (w, h) = self.l.pixel_size();
+        (w as f64, h as f64)
+    }
+
+    fn draw(&self, cr: &Context, x: f64, y: f64) {
+        cr.move_to(x, y);
+        pangocairo::functions::show_layout(cr, &self.l);
+        let u = pango::SCALE as f64;
+        for m in &self.maths {
+            let mut it = self.l.iter();
+            // the line it's on (they're in order: the last that starts before it)
+            let mut base = it.baseline();
+            while it.next_line() && it.index() as usize <= m.at {
+                base = it.baseline();
+            }
+            let mx = x + self.l.index_to_pos(m.at as i32).x() as f64 / u;
+            draw_surf(cr, &m.f.surf, mx, y + base as f64 / u - m.f.ascent);
+        }
+    }
+}
+
+fn draw_surf(cr: &Context, s: &ImageSurface, x: f64, y: f64) {
+    let _ = cr.set_source_surface(s, x.round(), y.round());
+    let _ = cr.paint();
+}
+
+/// The room of a task's `- [ ] ` with a box drawn in its place.
+const TICK_W: f64 = 28.0;
+
+/// The styled layout of one line of the note. `raw`: with its formulas as they're written;
+/// `marker`: a task's `- [ ]` too.
+#[allow(clippy::too_many_arguments)]
+fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>, raw: bool, marker: bool) -> (Text, md::Kind) {
+    let p = &app.pal;
+    let font = app.font.sized(1.111);
+    let l = text_layout(cr, &font, text, width);
+    l.set_spacing(9 * pango::SCALE);
     let list = pango::AttrList::new();
     let (kind, spans) = md::line(text, fenced);
-    let all = shown.len();
+    let all = text.len().max(1);
+    let mut px = px_of(&font);
     match kind {
         md::Kind::Heading(n) => {
-            let mut a = pango::AttrFloat::new_scale(match n {
+            let scale = match n {
                 1 => 1.5,
                 2 => 1.3,
                 3 => 1.15,
                 _ => 1.05,
-            });
+            };
+            px *= scale;
+            let mut a = pango::AttrFloat::new_scale(scale);
             a.set_start_index(0);
             a.set_end_index(all as u32);
             list.insert(a);
@@ -1471,52 +1761,68 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
     if kind == md::Kind::Code && text.trim_start().starts_with("```") {
         fg(&list, p.overlay1, 0, all);
     }
-    for s in spans {
-        let (a, b) = (s.start, s.end.min(text.len()));
-        if a >= b {
-            continue;
-        }
-        match s.style {
-            md::Style::Mark => fg(&list, p.overlay1, a, b),
-            md::Style::Bold => {
-                weight(&list, pango::Weight::Bold, a, b);
-                fg(&list, p.text, a, b);
-            }
-            md::Style::Italic => {
-                italic(&list, a, b);
-                fg(&list, p.text, a, b);
-            }
-            md::Style::Code => {
-                fg(&list, p.peach, a, b);
-                bg(&list, p.surface0, a, b);
-            }
-            md::Style::Link => {
-                fg(&list, p.blue, a, b);
-                underline(&list, a, b);
-            }
-            md::Style::Tag => {
-                fg(&list, p.accent, a, b);
-                bg(&list, p.accent.mix(p.base, 0.82), a, b);
-            }
-            md::Style::Done => {
-                fg(&list, p.overlay2, a, b);
-                strike(&list, a, b);
-            }
-            md::Style::Todo => {
-                fg(&list, p.accent, a, b);
-                weight(&list, pango::Weight::Bold, a, b);
-            }
-            md::Style::Date => {
-                fg(&list, p.yellow, a, b);
-                weight(&list, pango::Weight::Bold, a, b);
-            }
-        }
+    let maths = style_spans(app, &list, text, &spans, raw, px, p.text);
+    if let (Some((at, _)), false, false) = (md::task(text), marker, kind == md::Kind::Code) {
+        squash(&list, text, (at, at + 6), TICK_W, (px, px * 0.3));
     }
     if let Some((a, b)) = sel {
         bg(&list, p.surface2, a, b.min(all).max(a));
     }
     l.set_attributes(Some(&list));
-    (l, kind)
+    (Text { l, maths }, kind)
+}
+
+/// Room inside a table's cells, beside and above the text.
+const CELL: (f64, f64) = (12.0, 8.0);
+
+/// How wide each column of a table is, its cells' room included: as wide as its text, or when
+/// that's too much, the widest ones share what's left.
+fn columns(cr: &Context, app: &App, rows: &[String], width: f64) -> Vec<f64> {
+    let key = (rows.to_vec(), width as u32);
+    if let Some(c) = app.columns.borrow().get(&key) {
+        return c.clone();
+    }
+    let font = app.font.sized(1.111);
+    let n = table::cells(&rows[0]).len();
+    let mut w = vec![24.0f64; n];
+    for (i, r) in rows.iter().enumerate().filter(|(i, _)| *i != 1) {
+        for (w, (a, b)) in w.iter_mut().zip(table::cells(r)) {
+            *w = w.max(piece(cr, app, &font, &r[a..b], 10000.0, app.pal.text, i == 0).size().0 + 1.0);
+        }
+    }
+    let mut by: Vec<usize> = (0..n).collect();
+    by.sort_by(|a, b| w[*a].total_cmp(&w[*b]));
+    let mut left = width - CELL.0 * 2.0 * n as f64;
+    for (i, c) in by.into_iter().enumerate() {
+        w[c] = w[c].min(left / (n - i) as f64).max(12.0);
+        left -= w[c];
+    }
+    let w: Vec<f64> = w.into_iter().map(|w| w + CELL.0 * 2.0).collect();
+    let mut seen = app.columns.borrow_mut();
+    if seen.len() > 60 {
+        seen.clear();
+    }
+    seen.insert(key, w.clone());
+    w
+}
+
+/// What a line of the note looks like, ready to draw.
+struct Look {
+    kind: md::Kind,
+    h: f64,
+    /// Its text: (the byte it starts at, x, y, the text), from the line's corner.
+    parts: Vec<(usize, f64, f64, Text)>,
+    /// A picture's, or `![]()`'s that isn't there (None).
+    img: Option<Option<ImageSurface>>,
+    formula: Option<Result<Formula, String>>,
+    /// A table's row: its columns, and whether it's the header.
+    table: Option<(Vec<f64>, bool)>,
+}
+
+/// Lines that are drawn together when the cursor isn't in them.
+enum Block {
+    Table,
+    Math(String),
 }
 
 fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
@@ -1754,6 +2060,10 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         tx += 22.0;
     }
     k.s.draw_clipped(cr, &format!("{place} › {name}"), tx, 30.0, w - 24.0 - sw - 16.0 - tx, k.quiet);
+    if app.map.is_some() {
+        mindmap::draw(cr, app, (x0, top_h, ew, h - STATUS - top_h));
+        return;
+    }
     app.hits.push((x0, 0.0, ew, h - STATUS, Hit::Editor));
 
     let body_y = top_h + 8.0;
@@ -1764,17 +2074,71 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let o = app.open.as_ref().unwrap();
         (o.ed.lines.clone(), o.ed.row, o.ed.col, o.ed.mode, o.ed.selection(), o.top)
     };
-    let fences = md::fences(&lines);
+    let mut fences = md::fences(&lines);
+    let mut blocks: Vec<(usize, usize, Block)> = table::tables(&lines, &fences).into_iter().map(|(a, b)| (a, b, Block::Table)).collect();
+    for (a, b, tex) in md::math_blocks(&lines, &fences) {
+        // (its source looks like code)
+        fences[a..=b].fill(true);
+        blocks.push((a, b, Block::Math(tex)));
+    }
+    blocks.sort_by_key(|b| b.0);
     let note_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let img_w = (text_w.min(640.0)) as u32;
+    // as it's written where the cursor or the selection is, drawn everywhere else
+    let raw = |a: usize, b: usize| (focused && row >= a && row <= b) || sel.is_some_and(|(s, e)| s.0 <= b && e.0 >= a);
 
-    // heights, for scrolling (pictures count)
-    let height_of = |app: &mut App, r: usize| -> (pango::Layout, f64, Option<ImageSurface>) {
+    // each line, with its height for scrolling (pictures count)
+    let look = |app: &mut App, r: usize| -> Look {
+        let mut v = Look { kind: md::Kind::Text, h: 0.0, parts: vec![], img: None, formula: None, table: None };
+        let mut source = raw(r, r);
+        let block = blocks[..blocks.partition_point(|b| b.0 <= r)].last().filter(|b| b.1 >= r);
+        if let Some((a, b, what)) = block {
+            let raw = raw(*a, *b);
+            source = raw;
+            match what {
+                Block::Table if !raw => {
+                    if r == a + 1 {
+                        return v;
+                    }
+                    let cols = columns(cr, app, &lines[*a..=*b], text_w);
+                    let aligns = table::aligns(&lines[a + 1]).unwrap_or_default();
+                    let mut x = 0.0;
+                    let mut tall = 0.0f64;
+                    for (i, ((s, e), cw)) in table::cells(&lines[r]).into_iter().zip(&cols).enumerate() {
+                        let t = piece(cr, app, &tf, &lines[r][s..e], cw - CELL.0 * 2.0, if r == *a { p.text } else { p.subtext1 }, r == *a);
+                        t.l.set_alignment(match aligns.get(i) {
+                            Some(Align::Right) => pango::Alignment::Right,
+                            Some(Align::Center) => pango::Alignment::Center,
+                            _ => pango::Alignment::Left,
+                        });
+                        tall = tall.max(t.size().1);
+                        v.parts.push((s, x + CELL.0, CELL.1, t));
+                        x += cw;
+                    }
+                    v.h = tall + CELL.1 * 2.0 + if r == *b { 10.0 } else { 0.0 };
+                    v.table = Some((cols, r == *a));
+                    return v;
+                }
+                // the formula goes under its last line: on its own, or while it's being written
+                Block::Math(tex) if r == *b => {
+                    let f = formula(app, tex, true, px_of(&tf) * 1.1, p.text);
+                    if !raw && f.is_ok() {
+                        v.h = f.as_ref().map_or(0.0, |f| f.surf.height() as f64) + 16.0;
+                        v.formula = Some(f);
+                        return v;
+                    }
+                    v.h = f.as_ref().map_or(18.0, |f| f.surf.height() as f64) + 16.0;
+                    v.formula = Some(f);
+                }
+                Block::Math(tex) if !raw && formula(app, tex, true, px_of(&tf) * 1.1, p.text).is_ok() => return v,
+                _ => {}
+            }
+        }
+        let line = &lines[r];
         let sel_r = sel.and_then(|(a, b)| {
             if r < a.0 || r > b.0 {
                 return None;
             }
-            let line = &lines[r];
             if mode == Mode::VisualLine {
                 return Some((0, line.len().max(1)));
             }
@@ -1782,16 +2146,19 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
             let e = if r == b.0 { byte_of(line, b.1 + 1) } else { line.len().max(1) };
             Some((s, e))
         });
-        let (l, kind) = line_layout(cr, app, &lines[r], fences[r], text_w, sel_r);
-        let mut hh = l.pixel_size().1 as f64 + if matches!(kind, md::Kind::Heading(_)) { 14.0 } else { 10.0 };
-        let img = md::image(&lines[r]).and_then(|t| {
+        // (a task's box stays while you write its text)
+        let marker = sel_r.is_some() || (focused && r == row && md::task(line).is_some_and(|(at, _)| byte_of(line, col) < at + 6));
+        let (t, kind) = line_layout(cr, app, line, fences[r], text_w, sel_r, source, marker);
+        v.kind = kind;
+        v.h += t.size().1 + if matches!(kind, md::Kind::Heading(_)) { 14.0 } else { 10.0 };
+        v.parts.push((0, 0.0, 0.0, t));
+        if let Some(t) = md::image(line).filter(|_| kind != md::Kind::Code) {
             let p = expand(t, Some(&note_dir.join("x")));
-            app.images.entry((p.clone(), img_w)).or_insert_with(|| load_image(&p, img_w, 360)).clone()
-        });
-        if let Some(i) = &img {
-            hh += i.height() as f64 + 10.0;
+            let img = app.images.entry((p.clone(), img_w)).or_insert_with(|| load_image(&p, img_w, 360)).clone();
+            v.h += img.as_ref().map_or(0.0, |i| i.height() as f64 + 10.0);
+            v.img = Some(img);
         }
-        (l, hh, img)
+        v
     };
     // keep the cursor's line on screen
     if row < top {
@@ -1799,7 +2166,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     }
     // (a screen never holds 200 lines: start near the cursor after a long jump)
     top = top.max(row.saturating_sub(200));
-    let heights: Vec<f64> = (top..=row).map(|r| height_of(app, r).1).collect();
+    let heights: Vec<f64> = (top..=row).map(|r| look(app, r).h).collect();
     let mut sum: f64 = heights.iter().sum();
     let mut i = 0;
     while sum > body_h && top < row {
@@ -1818,61 +2185,102 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     let mut r = top;
     let mut shown = 0;
     while r < lines.len() && y < body_y + body_h {
-        let (l, hh, img) = height_of(app, r);
-        let (kind, _) = md::line(&lines[r], fences[r]);
+        let v = look(app, r);
+        let hh = v.h;
+        let text_h = v.parts.first().map_or(0.0, |t| t.3.size().1);
         // code blocks get a sunken band; a rule a line
-        if kind == md::Kind::Code {
+        if v.kind == md::Kind::Code {
             x::set(cr, p.crust);
-            cr.rectangle(text_x - 12.0, y - 5.0, text_w + 24.0, hh + 0.5);
+            cr.rectangle(text_x - 12.0, y - 5.0, text_w + 24.0, text_h + 10.5);
             let _ = cr.fill();
         }
-        if kind == md::Kind::Quote {
-            x::fill_rounded(cr, text_x - 14.0, y - 4.0, 3.0, l.pixel_size().1 as f64 + 8.0, 1.5, p.accent);
+        if v.kind == md::Kind::Quote {
+            x::fill_rounded(cr, text_x - 14.0, y - 4.0, 3.0, text_h + 8.0, 1.5, p.accent);
         }
-        if kind == md::Kind::Rule {
+        if v.kind == md::Kind::Rule {
             x::set(cr, p.surface1);
-            cr.rectangle(text_x, y + l.pixel_size().1 as f64 / 2.0, text_w, 1.0);
+            cr.rectangle(text_x, y + text_h / 2.0, text_w, 1.0);
+            let _ = cr.fill();
+        }
+        // a table's row: the header on a card, thin lines around the cells
+        if let Some((cols, head)) = &v.table {
+            let tall = v.parts.iter().map(|t| t.3.size().1).fold(0.0, f64::max) + CELL.1 * 2.0;
+            let wide: f64 = cols.iter().sum();
+            if *head {
+                x::set(cr, app.k.card);
+                cr.rectangle(text_x, y, wide, tall);
+                let _ = cr.fill();
+            }
+            x::set(cr, p.surface1);
+            if *head {
+                cr.rectangle(text_x, y, wide, 1.0);
+            }
+            cr.rectangle(text_x, (y + tall).floor(), wide + 1.0, 1.0);
+            let mut lx = text_x;
+            for w in std::iter::once(&0.0).chain(cols) {
+                lx += w;
+                cr.rectangle(lx.floor(), y, 1.0, tall);
+            }
             let _ = cr.fill();
         }
         // the cursor (under the text, so the letter stays readable)
-        if r == row && focused {
-            let b = byte_of(&lines[r], col);
-            let pos = l.index_to_pos(b as i32);
+        if let Some((_, _, _, t)) = v.parts.first().filter(|_| r == row && v.table.is_none()) {
             let s = pango::SCALE as f64;
+            let pos = t.l.index_to_pos(byte_of(&lines[r], col) as i32);
             let (cx, cy, ch) = (text_x + pos.x() as f64 / s, y + pos.y() as f64 / s, (pos.height() as f64 / s).max(14.0));
             let cw = if pos.width() > 0 { pos.width() as f64 / s } else { em };
-            match mode {
-                Mode::Insert => {
-                    x::set(cr, p.accent);
-                    cr.rectangle(cx, cy, 2.0, ch);
-                }
-                _ => {
-                    x::set(cr, p.accent.mix(p.base, 0.45));
-                    cr.rectangle(cx, cy, cw, ch);
-                }
-            }
-            let _ = cr.fill();
-        } else if r == row {
-            x::set(cr, p.surface1);
-            let pos = l.index_to_pos(byte_of(&lines[r], col) as i32);
-            let s = pango::SCALE as f64;
-            cr.rectangle(text_x + pos.x() as f64 / s, y + pos.y() as f64 / s, 2.0, pos.height() as f64 / s);
+            let (cw, c) = match mode {
+                _ if !focused => (2.0, p.surface1),
+                Mode::Insert => (2.0, p.accent),
+                _ => (cw, p.accent.mix(p.base, 0.45)),
+            };
+            x::set(cr, c);
+            cr.rectangle(cx, cy, cw, ch);
             let _ = cr.fill();
         }
-        cr.move_to(text_x, y);
-        pangocairo::functions::show_layout(cr, &l);
-        let lh = l.pixel_size().1 as f64;
-        app.drawn.push(Drawn { row: r, x: text_x, y, h: hh, layout: l });
-        if let Some(i) = img {
-            let iy = y + lh + 5.0;
-            cr.save().ok();
-            x::rounded(cr, text_x, iy, i.width() as f64, i.height() as f64, 8.0);
-            cr.clip();
-            let _ = cr.set_source_surface(&i, text_x, iy);
-            let _ = cr.paint();
-            cr.restore().ok();
-        } else if md::image(&lines[r]).is_some() {
-            app.k.s.draw(cr, "This picture isn't there any more", text_x, y + lh + 4.0, p.overlay2);
+        // a task's box, where its "- [ ]" is
+        if let (Some((at, done)), Some((_, _, _, t)), md::Kind::Text) = (md::task(&lines[r]), v.parts.first(), v.kind) {
+            let s = pango::SCALE as f64;
+            let pos = t.l.index_to_pos(at as i32);
+            if (pos.width() as f64 / s - TICK_W).abs() < 1.0 {
+                let (bx, by) = ((text_x + pos.x() as f64 / s).round(), (y + (pos.y() + pos.height() / 2) as f64 / s - 9.0).round());
+                app.k.tick(cr, bx, by, done);
+                app.hits.push((bx - 4.0, by - 4.0, 26.0, 26.0, Hit::Tick(r)));
+            }
+        }
+        for (start, dx, dy, t) in v.parts {
+            t.draw(cr, text_x + dx, y + dy);
+            app.drawn.push(Drawn { row: r, start, x: text_x + dx, y: y + dy, h: hh, layout: t.l });
+        }
+        match v.img {
+            Some(Some(i)) => {
+                let iy = y + text_h + 5.0;
+                cr.save().ok();
+                x::rounded(cr, text_x, iy, i.width() as f64, i.height() as f64, 8.0);
+                cr.clip();
+                let _ = cr.set_source_surface(&i, text_x, iy);
+                let _ = cr.paint();
+                cr.restore().ok();
+            }
+            Some(None) => {
+                app.k.s.draw(cr, "This picture isn't there any more", text_x, y + text_h + 4.0, p.overlay2);
+            }
+            None => {}
+        }
+        match v.formula {
+            Some(Ok(f)) => {
+                let fy = if text_h > 0.0 { y + text_h + 14.0 } else { y + 4.0 };
+                // in the middle, or from the left edge when it's wider than the text
+                draw_surf(cr, &f.surf, text_x + ((text_w - f.surf.width() as f64) / 2.0).max(0.0), fy);
+                if text_h == 0.0 {
+                    // a click on it goes into its source
+                    app.drawn.push(Drawn { row: r, start: 0, x: text_x, y, h: hh, layout: text_layout(cr, &tf, "", text_w) });
+                }
+            }
+            Some(Err(e)) => {
+                app.k.s.draw_clipped(cr, &format!("Can't read this formula: {e}"), text_x, y + text_h + 20.0, text_w, p.red);
+            }
+            None => {}
         }
         y += hh;
         r += 1;
@@ -2053,6 +2461,15 @@ fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
             return;
         }
     }
+    if let Some(m) = app.map.as_ref().filter(|_| app.focus == Focus::Editor) {
+        let naming = m.typing.is_some();
+        let x = x + k.badge(cr, x, cy, if naming { "INSERT" } else { "MAP" }, if naming { p.green } else { p.accent }) + 14.0;
+        match (naming, m.sel) {
+            (true, _) => line(x, "Writes it in the note".into(), &[("⏎", "done"), ("Tab", "and one under it"), ("Esc", "cancel")]),
+            (_, at) => line(x, at.map_or("The note".into(), |l| format!("Opens line {}", l + 1)), &[("⏎", "open"), ("Tab", "branch"), ("o", "next to it"), ("i", "rename"), ("?", "all keys")]),
+        }
+        return;
+    }
     if let Some(o) = app.open.as_ref().filter(|_| app.focus == Focus::Editor) {
         // : and / typing take the whole line
         if matches!(o.ed.mode, Mode::Command | Mode::Search) {
@@ -2060,7 +2477,7 @@ fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
             let tw = k.b.draw(cr, &format!("{lead}{}", o.ed.cmdline), x + 8.0, cy, p.text);
             k.caret(cr, x + 9.0 + tw, cy);
             if o.ed.mode == Mode::Command && o.ed.cmdline.is_empty() {
-                let cmds = if app.notes.claude { "sum   course   ask …   shots   delete   w   q   help" } else { "shots   new   folder   delete   w   q   help" };
+                let cmds = if app.notes.claude { "map   table   todo   sum   course   ask …   shots   delete   help" } else { "map   table   todo   shots   new   folder   delete   help" };
                 k.s.draw_clipped(cr, cmds, x + 28.0 + tw, cy, w - x - tw - 48.0, k.quiet);
             }
             return;
@@ -2077,8 +2494,9 @@ fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
         let sum = (":sum", "ask Claude");
         match (o.ed.mode, app.notes.claude) {
             (Mode::Insert, _) => line(x, left, &[("Ctrl+V", "picture"), ("Esc", "back to moving")]),
-            (_, true) => line(x, left, &[("Tab", "list"), sum, ("gx", "open link"), (":help", "all keys")]),
-            (_, false) => line(x, left, &[("Tab", "list"), ("gx", "open link"), (":help", "all keys")]),
+            (Mode::Visual | Mode::VisualLine, _) => line(x, left, &[("y", "copy"), ("d", "cut"), ("Esc", "let go")]),
+            (_, true) => line(x, left, &[("Tab", "list"), sum, ("gm", "mind map"), (":help", "all keys")]),
+            (_, false) => line(x, left, &[("Tab", "list"), ("gm", "mind map"), (":help", "all keys")]),
         }
         return;
     }
@@ -2286,6 +2704,10 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--claude") {
         std::process::exit(headless(&args));
     }
+    if args.get(1).is_some_and(|a| a == "--version") {
+        println!("dusk-notes {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // --show: never hide (the session menu's "Today's notes")
     let keep = args.iter().any(|a| a == "--show");
     args.retain(|a| a != "--show");
@@ -2474,10 +2896,16 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                 }
                 Msg::X(Event::MotionNotify(e)) => {
                     app.mouse = (e.event_x as f64, e.event_y as f64);
+                    if e.state.contains(KeyButMask::BUTTON1) {
+                        app.drag(app.mouse.0, app.mouse.1);
+                    }
                     redraw = true;
                 }
                 Msg::X(Event::ButtonPress(e)) => {
                     app.mouse = (e.event_x as f64, e.event_y as f64);
+                    if e.detail == 1 {
+                        app.press = None;
+                    }
                     match e.detail {
                         1 => app.click(app.mouse.0, app.mouse.1),
                         4 => app.wheel(false),
@@ -2491,7 +2919,12 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                     if key != Key::Other {
                         app.key(key, ctrl, &tx);
                         if std::mem::take(&mut app.want_help) {
-                            app.k.open_help(&xc, win, "Notes", if app.notes.claude { KEYS_CLAUDE } else { KEYS })?;
+                            let (name, keys) = match (&app.map, app.focus, app.notes.claude) {
+                                (Some(_), Focus::Editor, _) => ("the mind map", mindmap::KEYS),
+                                (.., true) => ("Notes", KEYS_CLAUDE),
+                                (.., false) => ("Notes", KEYS),
+                            };
+                            app.k.open_help(&xc, win, name, keys)?;
                         }
                         redraw = true;
                     }
@@ -2784,6 +3217,125 @@ mod tests {
         assert!(!app.shows_side() && app.focus == Focus::Editor);
         // the edit was saved
         assert!(std::fs::read_to_string(day.join("Notes.md")).unwrap().contains("typing here #exam"));
+    }
+
+    const RICH: &str = "# Integrals\n#calculus\n\nThe area is $\\int_a^b f(x)\\,dx$, and $\\frac{1}{2}$ of it costs $5. A second line follows so that this paragraph wraps around, with $x_1^2$ at its end.\n\n$$\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n$$\n\n## To do\n- [x] Read chapter 5\n- [ ] Problems 1 to 12 with $u = g(x)$\n  - [ ] The hard ones\n- a plain item\n\n| Rule | Formula | Marks |\n|---|:-:|--:|\n| Power | $\\frac{x^{n+1}}{n+1}$ | 5 |\n| **Parts** | $uv - \\int v\\,du$, which is the one that needs more than a line to say what it is for | 12 |\n\n## Broken\n$$ \\frac{1 $$\nafter\n";
+
+    /// An app on a note of its own (nothing of yours is touched), drawn once.
+    fn rich(name: &str) -> (App, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dusk-notes-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("N.md"), RICH).unwrap();
+        let mut app = App::new(Config::default().palette(), "JetBrainsMono Nerd Font 9", Default::default());
+        app.side = false;
+        app.open_path(&dir.join("N.md"), None);
+        see(&mut app, None);
+        (app, dir)
+    }
+
+    fn see(app: &mut App, name: Option<&str>) {
+        let surf = x::new_surface(1000, 860);
+        render(&Context::new(&surf).unwrap(), app, 1000.0, 860.0);
+        if let (Some(n), Ok(out)) = (name, std::env::var("DUSK_NOTES_PNG")) {
+            surf.write_to_png(&mut std::fs::File::create(Path::new(&out).join(format!("{n}.png"))).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn selecting_with_the_mouse() {
+        let (mut app, dir) = rich("mouse");
+        see(&mut app, Some("20-rich"));
+        let spot = |app: &App, r: usize| app.drawn.iter().find(|d| d.row == r).map(|d| (d.x, d.y + 8.0)).unwrap();
+        let em = app.font.sized(1.111).measure(&Context::new(&x::new_surface(9, 9)).unwrap(), "m").0;
+        // "- a plain item": "plain"
+        let (x0, y0) = spot(&app, 13);
+        app.click(x0 + em * 4.5, y0);
+        app.drag(x0 + em * 5.0, y0);
+        assert_eq!(app.open.as_ref().unwrap().ed.mode, Mode::Normal, "a small shake isn't a selection");
+        see(&mut app, None);
+        app.drag(x0 + em * 8.5, y0);
+        let ed = &app.open.as_ref().unwrap().ed;
+        assert_eq!((ed.mode, ed.selection()), (Mode::Visual, Some(((13, 4), (13, 8)))));
+        // over the table: it's shown as written, selected
+        see(&mut app, None);
+        let (x1, y1) = spot(&app, 17);
+        app.drag(x1 + em * 3.0, y1);
+        see(&mut app, Some("21-selected"));
+        assert_eq!(app.open.as_mut().unwrap().ed.key(K::Ctrl('c')), Effect::Copy("plain item\n\n| Rule | Formula | Marks |\n|---|:-:|--:|\n| Powe".into()));
+        // a click lets go of it, and goes into a cell
+        app.open.as_mut().unwrap().ed.row = 0;
+        see(&mut app, None);
+        let d = app.drawn.iter().rfind(|d| d.row == 17).map(|d| (d.x + 400.0, d.y + 8.0, d.start)).unwrap();
+        app.click(d.0 - 390.0, d.1);
+        let ed = &app.open.as_ref().unwrap().ed;
+        assert_eq!((ed.row, ed.mode), (17, Mode::Normal));
+        assert!(ed.col >= ed.lines[17][..d.2].chars().count());
+        see(&mut app, Some("22-table-source"));
+        // the box is ticked by a click, and saved
+        let (hx, hy, ..) = *app.hits.iter().find(|h| h.4 == Hit::Tick(12)).unwrap();
+        app.click(hx + 9.0, hy + 9.0);
+        assert!(std::fs::read_to_string(dir.join("N.md")).unwrap().contains("  - [x] The hard ones"));
+        // inside a formula: its source, and how it looks under it
+        app.open.as_mut().unwrap().ed.row = 6;
+        see(&mut app, Some("23-formula-source"));
+        // every line can have the cursor without trouble
+        for r in 0..app.open.as_ref().unwrap().ed.lines.len() {
+            app.open.as_mut().unwrap().ed.row = r;
+            see(&mut app, None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mind_map() {
+        let (mut app, dir) = rich("map");
+        let (tx, _rx) = channel::<Msg>();
+        let mut press = |app: &mut App, keys: &str| {
+            for c in keys.chars() {
+                let k = match c {
+                    '\n' => Key::Enter,
+                    '\t' => Key::Tab,
+                    '\u{1b}' => Key::Escape,
+                    c => Key::Char(c),
+                };
+                app.key(k, false, &tx);
+                see(app, None);
+            }
+        };
+        let saved = || std::fs::read_to_string(dir.join("N.md")).unwrap();
+        press(&mut app, "gm");
+        assert!(app.map.is_some());
+        see(&mut app, Some("24-map"));
+        // To do is on the right; a branch under it, one under that
+        press(&mut app, "l\tRevise\tsums $x^2$");
+        see(&mut app, Some("25-map-typing"));
+        press(&mut app, "\n");
+        assert!(saved().contains("- a plain item\n- Revise\n  - sums $x^2$\n\n| Rule"), "{}", saved());
+        // renamed, taken out, brought back; an empty new one leaves nothing
+        press(&mut app, "hi now\n");
+        assert!(saved().contains("\n- Revise now\n"));
+        press(&mut app, "x");
+        assert!(!saved().contains("Revise") && !saved().contains("sums") && saved().contains("| Rule"));
+        press(&mut app, "u");
+        let before = saved();
+        assert!(before.contains("- Revise now\n  - sums"));
+        press(&mut app, "o\n");
+        assert_eq!(saved(), before);
+        press(&mut app, "o\u{1b}");
+        assert_eq!(saved(), before);
+        // a click lights one, a second opens its line
+        press(&mut app, "g");
+        assert_eq!(app.map.as_ref().unwrap().sel, Some(0));
+        press(&mut app, "l\n");
+        assert!(app.map.is_none());
+        assert_eq!(app.open.as_ref().unwrap().ed.row, 9);
+        // an empty note starts with its file's name in the middle
+        app.open_path(&dir.join("New.md"), None);
+        press(&mut app, "gm");
+        see(&mut app, Some("26-map-empty"));
+        press(&mut app, "\tone\nitwo\noten\n");
+        assert_eq!(std::fs::read_to_string(dir.join("New.md")).unwrap().trim(), "## onetwo\n\n## ten");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

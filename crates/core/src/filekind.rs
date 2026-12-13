@@ -6,7 +6,7 @@ use std::path::Path;
 pub const PICTURES: &[&str] =
     &["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "svg", "ico", "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "jxl"];
 pub const VIDEOS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts"];
-pub const MUSIC: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "alac", "aiff", "mid", "midi", "amr"];
+pub const MUSIC: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "alac", "aiff", "mid", "midi", "amr", "aif", "m4b", "mka", "oga", "weba", "ape", "wv", "tta", "tak", "mpc", "mp2", "ac3", "dts", "dsf", "dff", "au", "caf", "spx"];
 pub const DOCUMENTS: &[&str] =
     &["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub", "mobi", "json", "xml", "html", "htm", "tex", "log", "vcf", "ics"];
 pub const ARCHIVES: &[&str] = &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso"];

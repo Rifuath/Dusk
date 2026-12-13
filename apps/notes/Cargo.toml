@@ -1,7 +1,8 @@
 [package]
 name = "dusk-notes"
 description = "Notes for dusk: Markdown with vim keys, #tags, pictures, and Claude's notes on your classes"
-version.workspace = true
+# its own version: Notes doesn't follow Dusk's (see CHANGELOG.md here)
+version = "1.0.0"
 edition.workspace = true
 license.workspace = true
 
@@ -18,3 +19,8 @@ pangocairo.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# LaTeX formulas (a Rust port of KaTeX, its fonts built in: no TeX needed)
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-types = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
