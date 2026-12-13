@@ -80,6 +80,8 @@ impl Mpv {
         // (mpv, and Music in the list of background apps: see tray.rs)
         c.arg(std::env::current_exe().map_err(|e| e.to_string())?).arg("player");
         c.args(["--no-config", "--no-terminal", "--idle=yes", "--vid=no", "--audio-display=no", "--ytdl-format=bestaudio/best", "--audio-client-name=Music", "--reset-on-next-file=ab-loop-a,ab-loop-b"]);
+        // (every track as loud as the others, so the volume bar alone says how loud it is)
+        c.arg("--af=lavfi=[loudnorm=I=-14:TP=-1:LRA=11]");
         c.arg(format!("--input-ipc-server={}", socket().display()));
         if let Some(p) = ["/usr/lib/mpv-mpris/mpris.so", "/etc/mpv/scripts/mpris.so"].into_iter().find(|p| Path::new(p).exists()) {
             c.arg(format!("--script={p}"));

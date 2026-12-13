@@ -287,6 +287,7 @@ background apps (`mod+t`): Enter opens it, `x` twice quits it.
 - **Playing:** Space pauses, `n` `p` next and previous, `,` `.` 5 s back and on (`<` `>` 30 s),
   `-` `+` volume, `[` `]` speed, `z` shuffle, `r` repeats the queue, then the one song. `b` repeats a
   part: press it where the part starts, where it ends, and once more to play on. `S` stops the player.
+- **Same loudness:** quiet and loud songs all play equally loud, so the volume bar alone says how loud it is.
 - **Schedule:** a sleep timer, a time to start and a time to stop; `h` `l` change the time by 10 minutes
   (the sleep timer by 15), `H` `L` by one, `d` chooses once, every day, Monday to Friday or the weekend. At the end it fades
   out. These are systemd user timers, so they work with the popup closed, while you're logged in. They
