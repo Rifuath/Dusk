@@ -76,7 +76,9 @@ impl Mpv {
         // (a socket left by one that crashed)
         let _ = std::fs::remove_file(socket());
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--collect", "--quiet", "--unit=dusk-music-player", "/usr/bin/mpv"]);
+        c.args(["--user", "--collect", "--quiet", "--unit=dusk-music-player"]);
+        // (mpv, and Music in the list of background apps: see tray.rs)
+        c.arg(std::env::current_exe().map_err(|e| e.to_string())?).arg("player");
         c.args(["--no-config", "--no-terminal", "--idle=yes", "--vid=no", "--audio-display=no", "--ytdl-format=bestaudio/best", "--audio-client-name=Music", "--reset-on-next-file=ab-loop-a,ab-loop-b"]);
         c.arg(format!("--input-ipc-server={}", socket().display()));
         if let Some(p) = ["/usr/lib/mpv-mpris/mpris.so", "/etc/mpv/scripts/mpris.so"].into_iter().find(|p| Path::new(p).exists()) {

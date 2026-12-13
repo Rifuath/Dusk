@@ -276,7 +276,8 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
 
 **Super+Shift+M** opens Music. [mpv](https://mpv.io) does the playing, so it knows every format
 ffmpeg does. Closing the popup doesn't stop it: the bar, the now playing card, the lock screen and
-the media keys work it as they do any player.
+the media keys work it as they do any player. While the player runs, Music is in the list of
+background apps (`mod+t`): Enter opens it, `x` twice quits it.
 
 - **Your folder:** `o` chooses it; songs and videos in it and in the folders inside show under
   **Files**. Of a video, only the sound plays. Enter plays one, and the rest of its folder (or of

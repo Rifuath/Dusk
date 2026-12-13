@@ -10,6 +10,7 @@ mod app;
 mod library;
 mod mpv;
 mod state;
+mod tray;
 
 use app::{clock, name, App, Flow, Tab, Typing, TABS};
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1};
@@ -450,6 +451,8 @@ fn main() {
     let r = match std::env::args().nth(1).as_deref() {
         None => popup().map_err(|e| e.to_string()),
         Some("start") => start(),
+        // (what the player's service runs)
+        Some("player") => tray::player(std::env::args().skip(2)),
         Some("stop") => Mpv::running().map_or(Ok(()), |mut m| m.fade_out(Duration::from_secs(8))),
         Some("--version" | "-V") => {
             println!("dusk-music {}", env!("CARGO_PKG_VERSION"));
