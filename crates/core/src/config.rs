@@ -312,11 +312,13 @@ pub struct PanelsConfig {
     pub clipboard: bool,
     /// Keep notifications for the history picker (mod+n).
     pub notify_history: bool,
+    /// Count the time in each app for Your day (mod+Shift+t).
+    pub screen_time: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), clipboard: true, notify_history: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), clipboard: true, notify_history: true, screen_time: true }
     }
 }
 

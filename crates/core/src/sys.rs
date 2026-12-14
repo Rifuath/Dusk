@@ -339,6 +339,13 @@ pub fn caffeine_file() -> std::path::PathBuf {
     cache_dir().join("caffeine")
 }
 
+/// The lock screen is up.
+pub fn locked() -> bool {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| matches!(c.trim(), "dusk-lock" | "i3lock"))
+    })
+}
+
 /// X screensaver timers for an idle lock after `idle_minutes`: (saver, cycle, dpms) seconds.
 /// With dimming, the screensaver starts 10 s early (xss-lock runs `dusk-osd dim` then) and
 /// the lock follows one cycle later; any input in between cancels both.

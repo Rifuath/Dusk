@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod ctx;
+pub mod day;
 pub mod filekind;
 pub mod gamma;
 pub mod glyphs;
@@ -15,6 +16,7 @@ pub mod keyboard;
 pub mod mime;
 pub mod notebook;
 pub mod notes;
+pub mod now;
 pub mod root;
 pub mod storage;
 pub mod sys;

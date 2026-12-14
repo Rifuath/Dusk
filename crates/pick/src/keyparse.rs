@@ -285,6 +285,8 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             "audio" | "sound" => g("Apps", "Sound output"),
             "power" => g("System", "Power menu"),
             "close" => g("Windows", "Close window"),
+            "day" => g("Apps", "Your day: screen time"),
+            "now" | "timer" => g("Apps", "Now: timers, reminders, what's running"),
             "tray" | "background" => g("Apps", "Apps in the background (tray)"),
             "packages" | "pkg" | "install" => g("Apps", "Packages"),
             "updates" | "update" => g("System", "Updates"),

@@ -35,6 +35,7 @@ volume_sound = true     # a click for each volume / brightness step
 click_sound = ""        # your own click (wav, ogg, flac); empty = the built-in gear click
 clipboard = true        # clipboard history (dusk-clip)
 notify_history = true   # notification history (mod+n)
+screen_time = true      # time in each app for Your day (mod+Shift+t); kept 14 days
 
 [gtk]
 icon_theme = "Papirus-Dark"

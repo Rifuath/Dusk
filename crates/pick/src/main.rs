@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages | ctx
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages | ctx | now | day
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -11,6 +11,7 @@ mod calc;
 mod calendar;
 mod confirm;
 mod ctx;
+mod day;
 mod color;
 mod drop;
 mod clip;
@@ -23,6 +24,7 @@ mod keys;
 mod list;
 mod lsend;
 mod notes;
+mod now;
 mod packages;
 mod panels;
 mod power;
@@ -93,7 +95,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx|now|day> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     // zenity's own options (apps call `zenity …`, which runs `dusk-pick zenity …`), and
@@ -140,6 +142,10 @@ fn run(args: Args) -> Res<()> {
     if matches!(args.kind.as_str(), "ctx" | "context" | "contexts") && args.mode.is_some() {
         return ctx::headless(&args);
     }
+    // the buttons of a timer's notification
+    if args.kind == "now" && args.mode.is_some() {
+        return now::headless(&args);
+    }
     if args.kind == "question" {
         return question::run(Xc::connect()?, &Config::load(), &args);
     }
@@ -165,6 +171,10 @@ fn run(args: Args) -> Res<()> {
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
         // the apps running in the background, with their menus
         "tray" | "background" => tray::run(xc, &cfg, &args),
+        // screen time
+        "day" => day::run(xc, &cfg, &args),
+        // timers, reminders and what's running (the bar's context pill while something is)
+        "now" | "timer" => now::run(xc, &cfg, &args),
         // search, install, uninstall; what's installing in the background; "updates" opens it
         // on the waiting updates and the Arch news
         "packages" | "pkg" | "install" | "updates" | "update" => packages::run(xc, &cfg, &args),

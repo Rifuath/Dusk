@@ -8,6 +8,7 @@ use crate::note;
 use crate::proto::{self, FileMeta, Info, Peer, Prepare, Prepared, API, PORT};
 use crate::sort;
 use crate::tls::Res;
+use dusk_core::now;
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -135,6 +136,7 @@ fn route(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<Str
                 // the file in flight is removed by upload() when its connection drops;
                 // finished files stay (they're complete and you accepted them)
                 let s = s.take().unwrap();
+                now::set_transfer(None);
                 note::show_with(s.note, ICON, &format!("{} cancelled", s.from), "Nothing more will arrive.", 6, &[&note::about(&s.key)]);
             }
             (200, None)
@@ -244,6 +246,13 @@ fn upload(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<St
                 if s.last_note.elapsed() > Duration::from_millis(900) && s.total > 0 {
                     s.last_note = Instant::now();
                     let pct = ((s.done_bytes + n) * 100 / s.total).min(100);
+                    let cats: Vec<&str> = s.files.values().map(|f| sort::category(&f.meta.file_name, &f.meta.file_type)).collect();
+                    now::set_transfer(Some(&now::Transfer {
+                        title: format!("{} from {}", sort::describe(&cats), s.from),
+                        detail: format!("{} of {}", sort::human(s.done_bytes + n), sort::human(s.total)),
+                        percent: Some(pct as u8),
+                        receiving: true,
+                    }));
                     note::show_with(s.note, ICON, &format!("Receiving from {}", s.from), &format!("{pct}% · {} of {}", sort::human(s.done_bytes + n), sort::human(s.total)), 600, &[note::PASSING]);
                 }
             }
@@ -254,6 +263,7 @@ fn upload(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<St
     let n = match result {
         Ok(n) => n,
         Err(_) => {
+            now::set_transfer(None);
             let _ = std::fs::remove_file(&part);
             return (500, None);
         }
@@ -276,6 +286,7 @@ fn upload(req: &Req, r: &mut Reader, ip: IpAddr, sh: &Shared) -> (u16, Option<St
         return (200, None);
     }
     let s = g.take().unwrap();
+    now::set_transfer(None);
     drop(g);
     finished(&s, &sh.root, &from, note_id);
     (200, None)

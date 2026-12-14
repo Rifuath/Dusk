@@ -6,6 +6,7 @@ use crate::note;
 use crate::proto::{self, FileMeta, Peer, Prepare, Prepared};
 use crate::sort;
 use crate::tls::Res;
+use dusk_core::now;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -38,6 +39,15 @@ fn post(url: &str, body: Option<&[u8]>, file: Option<&PathBuf>, timeout: u32) ->
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (resp, code) = text.rsplit_once('\n').unwrap_or(("", &text));
     Ok((code.trim().parse().unwrap_or(0), resp.to_string()))
+}
+
+/// Takes the progress off the bar however the sending ends.
+struct Progress;
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        now::set_transfer(None);
+    }
 }
 
 pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
@@ -110,9 +120,17 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
     let mut ids: Vec<&String> = prepared.files.keys().filter(|k| paths.contains_key(*k)).collect();
     ids.sort_by_key(|k| metas[*k].size);
     let mut sent = 0u64;
+    let _progress = Progress;
     for (i, id) in ids.iter().enumerate() {
         let m = &metas[*id];
-        note::show(n, ICON, &format!("Sending to {to}"), &format!("{} of {} · {} · {}%", i + 1, ids.len(), m.file_name, (sent * 100).checked_div(total).unwrap_or(0)), 600);
+        let pct = (sent * 100).checked_div(total).unwrap_or(0);
+        now::set_transfer(Some(&now::Transfer {
+            title: format!("{} to {to}", sort::describe(&cats)),
+            detail: format!("{} of {} · {}", i + 1, ids.len(), m.file_name),
+            percent: (i > 0).then_some(pct.min(100) as u8),
+            receiving: false,
+        }));
+        note::show(n, ICON, &format!("Sending to {to}"), &format!("{} of {} · {} · {pct}%", i + 1, ids.len(), m.file_name), 600);
         let url = format!("{}?sessionId={}&fileId={}&token={}", peer.url("upload"), prepared.session_id, id, prepared.files[*id]);
         let (code, _) = post(&url, None, Some(&paths[*id]), 24 * 3600)?;
         if code != 200 {

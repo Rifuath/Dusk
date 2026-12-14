@@ -113,6 +113,43 @@ it under the clock.
 | `r` | fetch the weather again |
 | Esc, `q`, a click outside | close |
 
+## Now
+
+`mod+z` lists what's running and what's coming: timers, files on their way (LocalSend), the
+package being installed, your reminders and today's classes. `i` (or a click on the field) adds
+one, written like you'd say it:
+
+| You write | You get |
+|---|---|
+| `tea in 5 min`, `laundry 1h30` | a timer |
+| `call mum 6pm`, `dentist tomorrow 9:30`, `party 20 dec 8pm` | a reminder |
+| `report friday` | a reminder at 9 that morning |
+| `focus 25` | a timer with Do not disturb on until it ends |
+
+`⏎` pauses a timer, ticks off a reminder or opens the rest; `+` gives more time, `x` stops it
+and `u` brings it back.
+
+- **On the bar**, the context (“Normal”) shows the most urgent one while something runs, with a
+  thin line for how far it is and “+2” for the others. Click it for the list, right-click it for
+  contexts. Reminders and classes appear five minutes before.
+- **When it's time** there's a sound and a notification with Done and 5 more min, and the bar
+  stays peach until you answer. The bar does the ringing, so it needs to be running; what came
+  due while the computer was off rings when you log in.
+- They're kept in `~/.local/share/dusk/now.json`.
+
+## Your day
+
+`mod+Shift+t` shows your screen time: the day as a ribbon in the colours of your contexts, then
+the apps. `h` / `l` (or the wheel on the ribbon) go to the day before and after, `Tab` shows the
+last 7 days, where `⏎` opens one.
+
+- Time counts for the app you're in and the context whose session runs; without one it's
+  “Normal”. It stops when the screen locks, the computer sleeps, or nothing was touched for five
+  minutes (unless something plays).
+- The bar does the counting. It keeps the app's name and the times, **never window titles**, in
+  `~/.local/share/dusk/days`; nothing leaves the computer and days are deleted after 14.
+- Turn it off in Settings → Panels & alerts → *Screen time*; delete that folder to forget it all.
+
 ## Tray
 
 Apps that keep running in the background (launchers, chat apps, Steam, Nextcloud, …) don't

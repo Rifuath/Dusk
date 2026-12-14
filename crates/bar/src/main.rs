@@ -17,8 +17,10 @@
 //! the clock wakes once a minute; cpu/mem/disk every `sys_interval` s, the rest every
 //! `slow_interval` s. Nothing is redrawn unless a value changed.
 
+mod day;
 mod drives;
 mod icons;
+mod now;
 mod sysbus;
 mod tray;
 
@@ -54,8 +56,11 @@ enum Msg {
     Tray(Vec<tray::Item>),
     /// Waiting updates and whether there's Arch news to read first.
     Updates(usize, bool),
-    /// A package job running in the background: (what to show, waiting for an answer).
-    Pkg(Option<(String, bool)>),
+    /// A package job running in the background: (what to show, waiting for an answer); and it
+    /// and the transfers as the context pill shows them.
+    Pkg(Option<(String, bool)>, Vec<now::Thing>),
+    /// Timers and reminders to show now.
+    Now(Vec<now::Thing>),
     /// The session running (its icon and "College › Mathematics · 42 min"), or the next
     /// class today ("Mathematics 9:00", on now).
     Ctx(CtxShow),
@@ -67,6 +72,8 @@ enum CtxShow {
     #[default]
     Idle,
     Next(String, bool),
+    /// A class about to start: "Mathematics in 5 min".
+    Soon(String),
     Running(String, String),
 }
 
@@ -74,9 +81,10 @@ fn ctx_show() -> CtxShow {
     use dusk_core::ctx;
     match ctx::active() {
         Some(a) => CtxShow::Running(a.icon.clone(), a.label()),
-        None => match ctx::next_today(ctx::now()) {
-            Some((t, on)) => CtxShow::Next(t, on),
-            None => CtxShow::Idle,
+        None => match (now::class_soon(ctx::now()), ctx::next_today(ctx::now())) {
+            (Some(t), _) => CtxShow::Soon(t),
+            (_, Some((t, on))) => CtxShow::Next(t, on),
+            _ => CtxShow::Idle,
         },
     }
 }
@@ -139,6 +147,9 @@ struct State {
     updates: (usize, bool),
     /// The package job running now (dusk-pkg), if any.
     pkg: Option<(String, bool)>,
+    /// That job and files on their way; timers and reminders.
+    jobs: Vec<now::Thing>,
+    plans: Vec<now::Thing>,
 }
 
 fn main() {
@@ -229,6 +240,7 @@ fn run() -> Res<()> {
     }
     let (power_tx, power_rx) = channel::<()>();
     let power_tx2 = power_tx.clone();
+    let (now_tx, now_rx) = channel::<()>();
     {
         let poke = poke_tx.clone();
         std::thread::spawn(move || loop {
@@ -238,6 +250,7 @@ fn run() -> Res<()> {
                 break;
             }
             let _ = power_tx.send(());
+            let _ = now_tx.send(());
         });
     }
     // the charger in or out (the kernel says at once): the bar and the power thread look now
@@ -261,8 +274,11 @@ fn run() -> Res<()> {
     spawn_drives(tx.clone(), child_of.is_none());
     // the tray host lives on the main bar (one app per session can be it)
     spawn_pkg(tx.clone());
+    // every bar shows the timers, the main one rings them
+    now::spawn(tx.clone(), now_rx, child_of.is_none(), cfg.bar.clock_format.clone());
     if child_of.is_none() {
         spawn_focus_keeper(xc.clone());
+        day::spawn(xc.clone());
         tray::spawn(tx.clone());
         spawn_updates(tx.clone());
         spawn_reminders();
@@ -363,7 +379,8 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
         Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
-        Msg::Pkg(j) => replace(&mut st.pkg, j),
+        Msg::Pkg(j, things) => replace(&mut st.pkg, j) | replace(&mut st.jobs, things),
+        Msg::Now(p) => replace(&mut st.plans, p),
         Msg::Ctx(c) => replace(&mut st.ctx, c),
     })
 }
@@ -694,10 +711,10 @@ fn ask(title: &str, body: &str, action: &str, cmd: &str) {
     ));
 }
 
-/// A package job (dusk-pkg) in the background: a short line for the bar, every second while
-/// one runs, every 3 s otherwise (a file check).
+/// A package job (dusk-pkg) in the background and files on their way (dusk-send): a short line
+/// for the bar, every second while one runs, every 3 s otherwise (a file check).
 fn spawn_pkg(tx: Sender<Msg>) {
-    let mut last: Option<Option<(String, bool)>> = None;
+    let mut last: Option<(Option<(String, bool)>, Vec<now::Thing>)> = None;
     std::thread::spawn(move || loop {
         let j = dusk_pkg::current();
         let show = j.as_ref().map(|j| {
@@ -712,11 +729,17 @@ fn spawn_pkg(tx: Sender<Msg>) {
             };
             (text, j.question.is_some())
         });
-        let busy = show.is_some();
+        let mut things = now::transfers();
+        if let (Some((text, asking)), Some(j)) = (&show, &j) {
+            let what = if *asking { now::What::Asking } else { now::What::Pkg };
+            things.push(now::Thing { what, text: text.clone(), percent: j.percent.filter(|_| !asking).map(|p| p as u8) });
+        }
+        let busy = !things.is_empty();
+        let show = (show, things);
         // only when it changed: an unchanged "nothing running" needn't wake the bar
         if last.as_ref() != Some(&show) {
             last = Some(show.clone());
-            if tx.send(Msg::Pkg(show)).is_err() {
+            if tx.send(Msg::Pkg(show.0, show.1)).is_err() {
                 return;
             }
         }
@@ -1070,6 +1093,8 @@ enum Look {
     Status(Vec<(String, Rgb, String, Action)>),
     /// Calm clock: a dim date, then the time in bold.
     Clock { date: String, time: String },
+    /// Something running, in the context pill: the most urgent, and how many others.
+    Now(now::Thing, usize),
     Workspaces,
     Windows,
     Media,
@@ -1195,12 +1220,17 @@ impl Bar {
                     .collect()
             }
             "context" => {
+                let mut things = now::most_urgent_first(st);
+                if !things.is_empty() {
+                    let first = things.remove(0);
+                    return vec![(Look::Now(first, things.len()), Some(Action::Picker("now")))];
+                }
                 let quiet = if self.quiet() { p.subtext0 } else { p.mauve };
                 let l = match &st.ctx {
                     CtxShow::Running(icon, text) => Look::Pill { icon: icon.clone(), color: p.accent, text: truncate(text, 48) },
                     // Normal (no session), with the next class today when there is one
                     CtxShow::Next(text, on) => Look::Pill { icon: icons::NORMAL.into(), color: if *on { p.peach } else { quiet }, text: format!("Normal · {}", truncate(text, 32)) },
-                    CtxShow::Idle => Look::Pill { icon: icons::NORMAL.into(), color: quiet, text: "Normal".into() },
+                    CtxShow::Idle | CtxShow::Soon(_) => Look::Pill { icon: icons::NORMAL.into(), color: quiet, text: "Normal".into() },
                 };
                 vec![(l, Some(Action::Picker("ctx")))]
             }
@@ -1249,6 +1279,11 @@ impl Bar {
             // a package installing in the background: what it's doing; peach when it's
             // waiting for an answer
             "packages" => {
+                // the context pill says so when there is one
+                let b = &self.cfg.bar;
+                if [&b.left, &b.center, &b.right].iter().any(|s| s.iter().any(|m| m == "context")) {
+                    return None;
+                }
                 let (text, asking) = st.pkg.clone()?;
                 (pill(icons::PKG_JOB, if asking { p.peach } else { tint(p.sky, Some(p.accent)) }, text), Some(Action::Picker("packages")))
             }
@@ -1432,6 +1467,11 @@ impl Bar {
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
             Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
+            Look::Now(t, more) => {
+                let f = if t.what == now::What::Rang { &self.bold } else { &self.font };
+                let others = if *more > 0 { 8.0 + self.font.measure(cr, &format!("+{more}")).0 } else { 0.0 };
+                10.0 + self.icon.measure(cr, t.what.icon()).0 + 7.0 + f.measure(cr, &truncate(&t.text, 48)).0 + others + 11.0
+            }
             Look::Logo => ph + 14.0,
             Look::Workspaces => {
                 let cells: f64 = st.ws.iter().map(|w| self.ws_cell(cr, &w.name)).sum();
@@ -1465,6 +1505,27 @@ impl Bar {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
+            }
+            Look::Now(t, more) => {
+                let rang = t.what == now::What::Rang;
+                let c = t.what.colour(p);
+                fill_rounded(cr, x, pad, w, ph, r, if rang { c.mix(p.base, if hot { 0.62 } else { 0.72 }) } else { cell });
+                let mut tx = x + 10.0;
+                tx += self.icon.draw(cr, t.what.icon(), tx, cy, c) + 7.0;
+                tx += (if rang { &self.bold } else { &self.font }).draw(cr, &truncate(&t.text, 48), tx, cy, p.text);
+                if *more > 0 {
+                    self.font.draw(cr, &format!("+{more}"), tx + 8.0, cy, p.subtext0);
+                }
+                // how far it is, along the bottom
+                if let Some(pc) = t.percent {
+                    let _ = cr.save();
+                    x::rounded(cr, x, pad, w, ph, r);
+                    cr.clip();
+                    x::set(cr, c);
+                    cr.rectangle(x, pad + ph - 2.0, w * pc.min(100) as f64 / 100.0, 2.0);
+                    let _ = cr.fill();
+                    let _ = cr.restore();
+                }
             }
             Look::Icon { icon, fg, on } if calm => {
                 if hot || *on {
@@ -1741,6 +1802,9 @@ impl Bar {
                 sys::set_caffeine(st.caffeine, &self.cfg);
                 return true;
             }
+            // the context pill is two things: the other one is a right-click away
+            (Action::Picker("now"), 3) => self.picker("ctx", hit),
+            (Action::Picker("ctx"), 3) => self.picker("now", hit),
             (Action::Picker(p), 1) => {
                 self.picker(p, hit);
                 let _ = poke.send(());
@@ -1862,6 +1926,60 @@ mod tests {
         // placed by hand (here: the tray on the left): not added again
         cfg.bar.left.push("tray".into());
         assert!(!with_newer_modules(&cfg, &cfg.bar.right).contains(&"tray".to_string()));
+    }
+
+    /// DUSK_PILL_PNG=file cargo test -p dusk-bar pill_picture
+    #[test]
+    fn pill_picture() {
+        let Ok(out) = std::env::var("DUSK_PILL_PNG") else { return };
+        let cfg = Config::load();
+        let f = Font::new(&cfg.font);
+        let (w, h) = (560u16, cfg.bar.height as u16);
+        let bar = Bar {
+            xc: Arc::new(Xc::connect().unwrap()),
+            win: 0,
+            gc: 0,
+            w,
+            h,
+            pal: cfg.palette(),
+            bold: f.bold(),
+            icon: f.sized(1.2),
+            logo: f.sized(1.5),
+            font: f,
+            cfg,
+            hits: vec![],
+            mon_x: 0,
+            bar_y: 0,
+            output: None,
+            depth: 24,
+            opacity: 1.0,
+            composited: false,
+            spans: vec![],
+            hover: None,
+            hover_hit: None,
+        };
+        use now::What;
+        let all = [
+            vec![],
+            vec![(What::Timer, "Tea 4:12", Some(16))],
+            vec![(What::Transfer, "3 photos to Pixel 8 62%", Some(62))],
+            vec![(What::Timer, "Tea 4:12", Some(90)), (What::Pkg, "obs-studio 42%", Some(42)), (What::Paused, "Focus 9:00", None)],
+            vec![(What::Class, "Academic Writing in 5 min", None)],
+            vec![(What::Rang, "Tea: time is up", None)],
+        ];
+        let surf = x::new_surface(w, h * all.len() as u16);
+        let cr = cairo::Context::new(&surf).unwrap();
+        x::set(&cr, bar.pal.base);
+        cr.paint().unwrap();
+        for things in all {
+            let st = State { plans: things.into_iter().map(|(what, text, percent)| now::Thing { what, text: text.into(), percent }).collect(), ..State::default() };
+            for (l, a) in bar.looks("context", &st) {
+                bar.paint(&cr, 10.0, &l, a, &st, &mut vec![]);
+            }
+            cr.translate(0.0, h as f64);
+        }
+        drop(cr);
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
     }
 
     #[test]

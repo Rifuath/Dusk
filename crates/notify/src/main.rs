@@ -165,7 +165,7 @@ impl Server {
                 sid: self.sid,
                 id,
                 urgency,
-                missed: (urgency < 2 && dnd()) || locked(),
+                missed: (urgency < 2 && dnd()) || sys::locked(),
                 app: app_name.clone(),
                 summary: summary.clone(),
                 body: body.clone(),
@@ -225,13 +225,6 @@ fn now_ms() -> u64 {
 
 fn dnd() -> bool {
     sys::dnd_file().exists()
-}
-
-/// The lock screen is up (dusk-lock is running).
-fn locked() -> bool {
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
-        e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "dusk-lock")
-    })
 }
 
 enum Kind {
@@ -377,7 +370,7 @@ fn run() -> Res<()> {
             Some(Cmd::Show(n)) => {
                 // nothing over the lock screen (it would show for a moment before the lock
                 // raises itself again); it's kept in the history as missed
-                if (dnd() && n.urgency < 2) || locked() {
+                if (dnd() && n.urgency < 2) || sys::locked() {
                     continue;
                 }
                 let pic = n.image.as_ref().and_then(|p| icons::from_rgba_rows(&p.data, p.w, p.h, p.rowstride, p.channels)).or_else(|| {
@@ -458,7 +451,7 @@ fn run() -> Res<()> {
                 let started = last_track.as_ref().map(|l| !l.playing && t.playing).unwrap_or(t.playing);
                 let visible = pops.iter().any(|p| p.kind.id() == MEDIA_ID);
                 last_track = Some(t.clone());
-                if ((!same_song && t.playing) || started) && !dnd() && !locked() {
+                if ((!same_song && t.playing) || started) && !dnd() && !sys::locked() {
                     let pic = cover(&t.art);
                     upsert(&xc, &mut pops, Kind::Media(t), pic, &k, x0, start_y)?;
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {

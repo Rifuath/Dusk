@@ -103,6 +103,7 @@ fn arm_file() -> PathBuf {
 enum Sound {
     Tick,
     Warn,
+    Ring,
 }
 
 /// The step click for brightness (volume clicks by itself when it changes).
@@ -110,10 +111,15 @@ pub fn click() {
     play(Sound::Tick);
 }
 
+/// A timer or reminder is due (also with the slider sounds off).
+pub fn ring() {
+    play(Sound::Ring);
+}
+
 /// Play the beep in the background (on the default sink, so at the new volume).
 fn play(s: Sound) {
     let cfg = crate::Config::load();
-    if !cfg.panels.volume_sound {
+    if !cfg.panels.volume_sound && !matches!(s, Sound::Ring) {
         return;
     }
     // a held key: one beep per ~70 ms is plenty
@@ -165,6 +171,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
     let name = match s {
         Sound::Tick => "click-gear-2.wav",
         Sound::Warn => "volume-warn-1.wav",
+        Sound::Ring => "ring-1.wav",
     };
     let path = sys::cache_dir().join(name);
     if !path.exists() {
@@ -172,6 +179,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
         let bytes = match s {
             Sound::Tick => CLICK.to_vec(),
             Sound::Warn => wav(&warn()),
+            Sound::Ring => wav(&chime()),
         };
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes).ok()?;
@@ -203,6 +211,15 @@ fn warn() -> Vec<i16> {
     let mut v = tone(90, 560.0, 540.0, 0.05, 0.4);
     v.extend(std::iter::repeat(0.0).take((RATE / 1000 * 50) as usize));
     v.extend(tone(90, 440.0, 420.0, 0.05, 0.4));
+    pcm(&v)
+}
+
+/// Three rising notes, twice: "it's time".
+fn chime() -> Vec<i16> {
+    let three: Vec<f64> = [659.0, 784.0, 988.0].iter().flat_map(|f| tone(220, *f, *f, 0.12, 0.45)).collect();
+    let mut v = three.clone();
+    v.extend(std::iter::repeat(0.0).take((RATE / 1000 * 300) as usize));
+    v.extend(three);
     pcm(&v)
 }
 
