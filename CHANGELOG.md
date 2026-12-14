@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.55.0 | Now (`mod+z`): timers and reminders written like you say them (“tea in 5 min”, “call mum 6pm”, “focus 25”), with transfers, installs and today's classes in one list; the context on the bar shows the most urgent one while it runs, and it rings when it's time. Your day (`mod+Shift+t`): the time in each app by context, for today and the last 7 days, kept only on this computer and off in Settings if you like. Music (`mod+Shift+m`): your files, radio and the sound of videos, with a queue, sleep timer and schedule. Settings and Notes show their own logo |
 | 0.54.0 | Hotspot: see who's connected and pause a device's internet, lock it so nobody new can join, set a data limit for all devices together, and it says when your Wi-Fi's channel doesn't allow a hotspot; notification history shows the files you received with LocalSend, with Open the folder; notifications answer to keys (mod+g); battery and power notifications use Dusk's own icons |
 | 0.53.0 | Settings has a Default apps page: choose which app opens web pages, documents, pictures, video, music, text, folders and archives |
 | 0.52.0 | Packages and Updates are one popup with four views; every question pacman or yay asks comes to you, with what it is about to do; the logo on the bar is centred |
