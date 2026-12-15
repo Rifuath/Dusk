@@ -316,15 +316,16 @@ pub fn brightness() -> Option<u8> {
     None
 }
 
-/// Short human size: 9.2G, 512M.
+/// Short human size: 9.2G, 512M. Powers of 1000, like Storage and file managers, so the
+/// bar's "free" is the same number they show.
 pub fn human(bytes: f64) -> String {
-    let g = bytes / 1073741824.0;
+    let g = bytes / 1e9;
     if g >= 100.0 {
         format!("{:.0}G", g)
     } else if g >= 1.0 {
         format!("{:.1}G", g)
     } else {
-        format!("{:.0}M", bytes / 1048576.0)
+        format!("{:.0}M", bytes / 1e6)
     }
 }
 

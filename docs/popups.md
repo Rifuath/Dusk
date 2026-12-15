@@ -55,7 +55,8 @@
   most of it. `h j k l` move between apps, `x` twice asks one to quit (the desktop's own
   programs can't be ended), `b` or Enter opens btop. It measures only while open.
 - **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
-  can go, each with its size: Rust build folders (test builds; release builds stay), old
+  can go, each with its size: Rust build folders (`l` opens them by project: tick each one's
+  test builds or release build; test builds are ticked, release builds stay), old
   package downloads, AUR build leftovers, thumbnails, old temporary files, crash reports, app
   caches, system logs, unused packages and the Trash. What comes back by itself is ticked;
   one button cleans the ticked ones (it asks first; the password ones share one prompt).

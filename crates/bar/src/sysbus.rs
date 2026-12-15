@@ -143,6 +143,29 @@ pub fn watch_bluetooth(poke: std::sync::mpsc::Sender<()>) {
     });
 }
 
+/// A network device changing state (Wi-Fi connecting, connected, gone): the bar looks again at
+/// once (`poke`) instead of at its next look up to 20 s later.
+pub fn watch_network(poke: std::sync::mpsc::Sender<()>) {
+    std::thread::spawn(move || {
+        let Some(bus) = SysBus::connect() else { return };
+        let Ok(rule) = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(NM)
+            .and_then(|r| r.interface(DEV))
+            .and_then(|r| r.member("StateChanged"))
+            .map(|r| r.build())
+        else {
+            return;
+        };
+        let Ok(signals) = zbus::blocking::MessageIterator::for_match_rule(rule, &bus.conn, Some(64)) else { return };
+        for _ in signals.flatten() {
+            if poke.send(()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

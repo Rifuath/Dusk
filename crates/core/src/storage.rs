@@ -256,6 +256,32 @@ pub fn rust_parts(target: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(target).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n != "release" && n != "CACHEDIR.TAG")).collect()).unwrap_or_default()
 }
 
+/// One Rust project's build files of one kind: its test builds (all of `target` but
+/// `release`) or its release build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RustBuild {
+    pub project: PathBuf,
+    pub release: bool,
+    pub paths: Vec<PathBuf>,
+    pub size: u64,
+}
+
+/// Each project's test builds and release build (empty ones left out), biggest project first.
+pub fn rust_builds(s: &Scan) -> Vec<RustBuild> {
+    let size = |p: &PathBuf| s.root.size_of(p.strip_prefix(&s.root_path).unwrap_or(p)).unwrap_or_else(|| du(p));
+    let mut v = vec![];
+    for (t, _) in &s.rust {
+        let release: Vec<PathBuf> = Some(t.join("release")).filter(|p| p.exists()).into_iter().collect();
+        for (is_release, paths) in [(false, rust_parts(t)), (true, release)] {
+            let n: u64 = paths.iter().map(size).sum();
+            if n > 0 {
+                v.push(RustBuild { project: t.parent().unwrap_or(t).to_path_buf(), release: is_release, paths, size: n });
+            }
+        }
+    }
+    v
+}
+
 /// Temporary files of yours older than TEMP_AGE (top level of /tmp and /var/tmp).
 fn old_temp() -> Vec<PathBuf> {
     let uid = unsafe { libc::getuid() };
@@ -365,16 +391,16 @@ pub fn measure(id: &str, scan: Option<&Scan>) -> Option<(u64, String)> {
     let h = home();
     let rel = |p: &str| scan.and_then(|s| s.root.size_of(Path::new(p)));
     Some(match id {
+        // all of it, test and release: the picker ticks each project's builds (`rust_builds`)
         "rust" => {
             let s = scan?;
-            let parts: u64 = s.rust.iter().map(|(t, _)| rust_parts(t).iter().map(|p| s.root.size_of(p.strip_prefix(&s.root_path).unwrap_or(p)).unwrap_or_else(|| du(p))).sum::<u64>()).sum();
-            let n = s.rust.len();
-            let sub = match n {
+            let all: u64 = rust_builds(s).iter().map(|b| b.size).sum();
+            let sub = match s.rust.len() {
                 0 => "No Rust projects in your home folder".to_string(),
-                1 => format!("Test builds in {} · release builds kept", s.rust[0].0.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                n => format!("Test builds in {n} projects · release builds kept"),
+                1 => format!("In {} · l to choose test or release builds", s.rust[0].0.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                n => format!("In {n} projects · l to choose each one's builds"),
             };
-            (parts, sub)
+            (all, sub)
         }
         "pacman" => (pacman_size(), String::new()),
         "aur" => (rel(".cache/yay").unwrap_or_else(|| du(&h.join(".cache/yay"))), String::new()),
@@ -437,21 +463,16 @@ fn each(paths: &[PathBuf], f: fn(&Path) -> std::io::Result<()>) -> std::io::Resu
     last
 }
 
-/// Clean the ones that don't need a password. Returns what went wrong, if anything.
-pub fn clean_user(id: &str, scan: Option<&Scan>) -> Result<(), String> {
+/// Delete these (all of them, even after one fails): the Rust builds ticked.
+pub fn remove_all(paths: &[PathBuf]) -> Result<(), String> {
+    each(paths, remove).map_err(|e| e.to_string())
+}
+
+/// Clean the ones that don't need a password (not "rust": see `remove_all`). Returns what went
+/// wrong, if anything.
+pub fn clean_user(id: &str) -> Result<(), String> {
     let h = home();
     let r = match id {
-        "rust" => {
-            let mut res = Ok(());
-            for (t, _) in scan.map(|s| s.rust.clone()).unwrap_or_default() {
-                for p in rust_parts(&t) {
-                    if let Err(e) = remove(&p) {
-                        res = Err(e);
-                    }
-                }
-            }
-            res
-        }
         "aur" => empty(&h.join(".cache/yay")),
         "thumbs" => empty(&h.join(".cache/thumbnails")),
         "temp" => each(&old_temp(), remove),
@@ -542,6 +563,11 @@ mod tests {
         let debug = s.root.size_of(Path::new("proj/target/debug")).unwrap();
         assert!((2_000_000..2_100_000).contains(&debug), "hard link counted once: {debug}");
         assert_eq!(rust_parts(&s.rust[0].0).len(), 1, "only debug goes");
+        let b = rust_builds(&s);
+        assert_eq!(b.iter().map(|b| (b.release, b.paths.len())).collect::<Vec<_>>(), [(false, 1), (true, 1)]);
+        assert_eq!(b[0].size, debug);
+        assert!((1_500_000..1_600_000).contains(&b[1].size), "release: {}", b[1].size);
+        assert_eq!(b[1].project, d.join("proj"));
         let mut root = s.root.clone();
         let before = root.size;
         let gone = root.forget(Path::new("proj/target/debug"));

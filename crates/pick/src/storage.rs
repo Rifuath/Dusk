@@ -4,12 +4,13 @@
 //!   1 2 3 / Tab   Clean · Space · Big files
 //!   j k  g G      move          Ctrl+D / Ctrl+U   page
 //!   Clean:        Space tick · c or ⏎ clean (twice: it asks first) · j past the end: the button
+//!                 l / h on Rust build files: each project's test and release builds, to tick
 //!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x delete (twice)
 //!   Big files:    ⏎ open · o show in Files · x delete (twice)
 //!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
-use dusk_core::storage::{self, human, Cleaner, Scan};
+use dusk_core::storage::{self, human, Cleaner, RustBuild, Scan};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
@@ -31,7 +32,7 @@ const PATH_Y: f64 = 174.0;
 
 const CLEAN_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Tab", "next view"), ("1-3", "that view")]),
-    ("Clean", &[("Space", "tick it"), ("c", "clean (twice)")]),
+    ("Clean", &[("Space", "tick it"), ("l/h", "each Rust project, fold"), ("c", "clean (twice)")]),
     ("Anywhere", ANY),
 ];
 const SPACE_KEYS: &[ui::Keys] = &[
@@ -51,6 +52,8 @@ const G_FOLDER: &str = "\u{f024b}";
 const G_FILE: &str = "\u{f0214}";
 const G_FILES: &str = "\u{f0222}";
 const G_UP: &str = "\u{f0141}";
+const G_OPEN: &str = "\u{f0143}";
+const G_SHUT: &str = "\u{f0140}";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -73,6 +76,13 @@ enum Msg {
     Deleted(PathBuf, Result<(), String>),
 }
 
+/// A row of the Clean list: a cleaner, or (folded open under Rust) one project's builds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum CRow {
+    Cleaner(usize),
+    Build(usize),
+}
+
 /// A row of the Space list.
 #[derive(Clone)]
 enum Entry {
@@ -87,6 +97,10 @@ struct St {
     files_seen: u64,
     cleaners: Vec<Cleaner>,
     ticked: Vec<bool>,
+    /// Each Rust project's test and release builds, ticked or not.
+    builds: Vec<(RustBuild, bool)>,
+    /// The builds shown under Rust build files.
+    rust_open: bool,
     /// The folder shown on the Space tab, below home.
     cwd: Vec<String>,
     sel: [usize; 3],
@@ -174,9 +188,42 @@ fn size_of(e: &Entry) -> u64 {
     }
 }
 
+fn rust_i(st: &St) -> Option<usize> {
+    st.cleaners.iter().position(|c| c.id == "rust")
+}
+
+fn clean_rows(st: &St) -> Vec<CRow> {
+    let mut v = vec![];
+    for (i, c) in st.cleaners.iter().enumerate() {
+        v.push(CRow::Cleaner(i));
+        if c.id == "rust" && st.rust_open {
+            v.extend((0..st.builds.len()).map(CRow::Build));
+        }
+    }
+    v
+}
+
+/// The keyboard is on Rust build files or one of its builds.
+fn on_rust(st: &St) -> bool {
+    match clean_rows(st).get(st.sel[0]) {
+        Some(CRow::Cleaner(i)) => Some(*i) == rust_i(st),
+        Some(CRow::Build(_)) => true,
+        None => false,
+    }
+}
+
+/// Show or hide the builds under Rust build files; the keyboard stays on its row (or the
+/// Rust one, when its build folds away).
+fn fold(st: &mut St, open: bool) {
+    let was = clean_rows(st).get(st.sel[0]).copied();
+    st.rust_open = open && !st.builds.is_empty();
+    let rows = clean_rows(st);
+    st.sel[0] = rows.iter().position(|r| Some(*r) == was).or_else(|| rust_i(st)).unwrap_or(0);
+}
+
 fn count(st: &St) -> usize {
     match st.tab {
-        Tab::Clean => st.cleaners.len(),
+        Tab::Clean => clean_rows(st).len(),
         Tab::Space => entries(st).len(),
         Tab::Big => st.scan.as_ref().map(|s| s.big.len()).unwrap_or(0),
     }
@@ -184,7 +231,8 @@ fn count(st: &St) -> usize {
 
 /// Bytes the ticked ones would free (measured so far).
 fn ticked_size(st: &St) -> u64 {
-    st.cleaners.iter().zip(&st.ticked).filter(|(_, t)| **t).filter_map(|(c, _)| c.size).sum()
+    let rust = st.builds.iter().filter(|b| b.1).map(|b| b.0.size).sum();
+    st.cleaners.iter().zip(&st.ticked).filter(|(_, t)| **t).filter_map(|(c, _)| if c.id == "rust" && !st.builds.is_empty() { Some(rust) } else { c.size }).sum()
 }
 
 fn ago(t: u64) -> String {
@@ -228,7 +276,7 @@ fn free_now() -> (u64, u64) {
 /// Clean the ticked ones (on a thread): yours first, then the password ones together.
 fn clean(tx: &Sender<Msg>, st: &St) {
     let ids: Vec<(&'static str, &'static str, bool)> = st.cleaners.iter().zip(&st.ticked).filter(|(c, t)| **t && c.size.unwrap_or(0) > 0).map(|(c, _)| (c.id, c.title, c.root)).collect();
-    let scan = st.scan.clone();
+    let builds: Vec<PathBuf> = st.builds.iter().filter(|b| b.1).flat_map(|b| b.0.paths.clone()).collect();
     let tx = tx.clone();
     std::thread::spawn(move || {
         let before = free_now().1;
@@ -247,7 +295,8 @@ fn clean(tx: &Sender<Msg>, st: &St) {
                 }
                 continue;
             }
-            if let Err(e) = storage::clean_user(id, scan.as_ref()) {
+            let r = if *id == "rust" { storage::remove_all(&builds) } else { storage::clean_user(id) };
+            if let Err(e) = r {
                 errs.push(format!("{title}: {e}"));
             }
         }
@@ -288,7 +337,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         Some("big") => Tab::Big,
         _ => Tab::Clean,
     };
-    let mut st = St { tab: start, scan: None, files_seen: 0, cleaners, ticked, cwd: vec![], sel: [0; 3], top: [0; 3], hover: None, on_btn: false, hot_btn: false, armed: None, busy: Some("Looking".into()), note: None, free: free_now() };
+    let mut st = St { tab: start, scan: None, files_seen: 0, cleaners, ticked, builds: vec![], rust_open: false, cwd: vec![], sel: [0; 3], top: [0; 3], hover: None, on_btn: false, hot_btn: false, armed: None, busy: Some("Looking".into()), note: None, free: free_now() };
     look(&tx);
 
     let draw = |st: &St| -> Res<()> {
@@ -335,6 +384,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::Progress(n) => st.files_seen = n,
             Msg::Scanned(s) => {
                 st.files_seen = s.files;
+                // test builds ticked (when Rust is), release builds not
+                let on = rust_i(&st).is_some_and(|i| st.ticked[i]);
+                st.builds = storage::rust_builds(&s).into_iter().map(|b| { let t = on && !b.release; (b, t) }).collect();
+                let open = st.rust_open;
+                fold(&mut st, open);
                 st.scan = Some(*s);
                 st.busy = None;
                 st.free = free_now();
@@ -447,6 +501,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         let r = st.sel[0];
                         tick(&mut st, r);
                     }
+                    (Key::Char('l') | Key::Right, false) if st.tab == Tab::Clean && on_rust(&st) => fold(&mut st, true),
+                    (Key::Char('h') | Key::Left, false) if st.tab == Tab::Clean && on_rust(&st) => fold(&mut st, false),
                     (Key::Char('c'), false) if st.tab == Tab::Clean => {
                         st.on_btn = true;
                         press_clean(&mut st, armed, &tx);
@@ -509,6 +565,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                             st.sel[i] = r;
                             st.on_btn = false;
                             match (st.tab, e.detail) {
+                                // the arrow at the right of Rust build files folds
+                                (Tab::Clean, _) if x >= W - EDGE - 24.0 && clean_rows(&st)[r] == CRow::Cleaner(rust_i(&st).unwrap_or(usize::MAX)) => {
+                                    let open = !st.rust_open;
+                                    fold(&mut st, open);
+                                }
                                 (Tab::Clean, _) => tick(&mut st, r),
                                 (Tab::Space, 1) => {
                                     if let Some(Entry::Dir(name, _)) = entries(&st).get(r) {
@@ -570,9 +631,26 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     Ok(())
 }
 
+/// Tick row `r` of the Clean list. Rust build files ticks its projects' test builds (or
+/// none); a build ticks itself, and Rust build files is ticked while any build is.
 fn tick(st: &mut St, r: usize) {
-    if st.cleaners.get(r).is_some_and(|c| c.size != Some(0)) {
-        st.ticked[r] = !st.ticked[r];
+    let Some(i) = rust_i(st) else { return };
+    match clean_rows(st).get(r) {
+        Some(&CRow::Build(b)) => {
+            st.builds[b].1 = !st.builds[b].1;
+            st.ticked[i] = st.builds.iter().any(|b| b.1);
+        }
+        Some(&CRow::Cleaner(c)) if st.cleaners[c].size != Some(0) => {
+            st.ticked[c] = !st.ticked[c];
+            if c == i && !st.builds.is_empty() {
+                let on = st.ticked[i];
+                for b in &mut st.builds {
+                    b.1 = on && !b.0.release;
+                }
+                st.ticked[i] = st.builds.iter().any(|b| b.1);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -722,7 +800,14 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let es = if st.tab == Tab::Space { entries(st) } else { vec![] };
     match st.tab {
         Tab::Clean if st.on_btn => k.foot(cr, W, H, "It asks once more", p.subtext0, &[("⏎", "clean"), ("k", "the list"), ("?", "all keys")]),
-        Tab::Clean => k.foot(cr, W, H, st.cleaners.get(st.sel[0]).map_or("", |c| c.title), p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
+        Tab::Clean => match clean_rows(st).get(st.sel[0]) {
+            Some(&CRow::Build(b)) => k.foot(cr, W, H, &tilde_path(&st.builds[b].0.project), p.subtext0, &[("Space", "tick"), ("h", "fold"), ("c", "clean"), ("?", "all keys")]),
+            Some(&CRow::Cleaner(c)) if Some(c) == rust_i(st) && !st.builds.is_empty() && !st.rust_open => {
+                k.foot(cr, W, H, st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("l", "each project"), ("c", "clean"), ("?", "all keys")])
+            }
+            Some(&CRow::Cleaner(c)) => k.foot(cr, W, H, st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
+            None => k.foot(cr, W, H, "", p.subtext0, &[("?", "all keys")]),
+        },
         Tab::Space => {
             let here = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).map_or(0, |d| d.size);
             match es.get(st.sel[1]) {
@@ -759,15 +844,38 @@ const COLOURS: fn(&Palette) -> [Rgb; 5] = |p| [p.sky, p.lavender, p.peach, p.yel
 
 fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let p = &k.p;
-    for (n, r) in (st.top[0]..st.cleaners.len()).take(visible(Tab::Clean)).enumerate() {
-        let c = &st.cleaners[r];
+    let rows = clean_rows(st);
+    for (n, r) in (st.top[0]..rows.len()).take(visible(Tab::Clean)).enumerate() {
         let y = list_y(Tab::Clean) + n as f64 * ROW;
         let s = RowState::of(r == st.sel[0] && !st.on_btn, st.hover == Some(r));
-        let empty = c.size == Some(0);
         row_bg(cr, k, y, ROW, s, false);
         let cy = y + ROW / 2.0;
-        let on = st.ticked[r] && !empty;
+        let i = match rows[r] {
+            CRow::Cleaner(i) => i,
+            CRow::Build(b) => {
+                // one project's builds, a step in
+                let (b, on) = (&st.builds[b].0, st.builds[b].1);
+                k.tick(cr, EDGE + 28.0, y + 15.0, on);
+                let size = human(b.size);
+                let f = if on { &k.b } else { &k.f };
+                let sw = f.measure(cr, &size).0;
+                f.draw(cr, &size, W - EDGE - 22.0 - sw, cy, if on { p.text } else { p.subtext0 });
+                let name = b.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let what = if b.release { "Release build · you'd build it again to run it" } else { "Test builds · made again on the next build" };
+                k.two(cr, 80.0, cy, W - EDGE - 22.0 - sw - 80.0 - 12.0, &name, what, s);
+                continue;
+            }
+        };
+        let c = &st.cleaners[i];
+        let empty = c.size == Some(0);
+        let on = st.ticked[i] && !empty;
         k.tick(cr, EDGE, y + 15.0, on);
+        // Rust build files: an arrow to show each project's builds
+        let folds = c.id == "rust" && !st.builds.is_empty();
+        if folds {
+            k.i.draw_centered(cr, if st.rust_open { G_OPEN } else { G_SHUT }, W - EDGE - 8.0, cy, k.quiet_on(s));
+        }
+        let right = W - EDGE - if folds { 22.0 } else { 0.0 };
         let size = match c.size {
             None => "…".to_string(),
             Some(0) => "nothing".to_string(),
@@ -775,8 +883,8 @@ fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         };
         let f = if on { &k.b } else if empty { &k.s } else { &k.f };
         let sw = f.measure(cr, &size).0;
-        f.draw(cr, &size, W - EDGE - sw, cy, if on { p.text } else if empty { k.quiet_on(s) } else { p.subtext0 });
-        k.two(cr, 52.0, cy, W - EDGE - sw - 52.0 - 12.0, c.title, &c.sub, s);
+        f.draw(cr, &size, right - sw, cy, if on { p.text } else if empty { k.quiet_on(s) } else { p.subtext0 });
+        k.two(cr, 52.0, cy, right - sw - 52.0 - 12.0, c.title, &c.sub, s);
     }
     // the button
     let n = ticked_size(st);
@@ -885,6 +993,28 @@ mod tests {
         assert_eq!(tilde(&["Dev".into(), "rust".into()]), "~/Dev/rust");
         assert_eq!(tilde_path(&home().join("Downloads/x.iso")), "~/Downloads/x.iso");
         assert_eq!(ago(0), format!("{} years ago", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86400 / 365));
+    }
+
+    #[test]
+    fn rust_builds_fold_and_tick() {
+        let cleaners = storage::cleaners();
+        let ticked = cleaners.iter().map(|c| c.default_on).collect();
+        let b = |release, size| (RustBuild { project: home().join("p"), release, paths: vec![], size }, !release);
+        let mut st = St { tab: Tab::Clean, scan: None, files_seen: 0, cleaners, ticked, builds: vec![b(false, 10), b(true, 5)], rust_open: false, cwd: vec![], sel: [0; 3], top: [0; 3], hover: None, on_btn: false, hot_btn: false, armed: None, busy: None, note: None, free: (0, 0) };
+        st.cleaners[0].size = Some(15);
+        assert_eq!(ticked_size(&st), 10, "test builds only, to start with");
+        fold(&mut st, true);
+        assert_eq!(clean_rows(&st)[1..3], [CRow::Build(0), CRow::Build(1)]);
+        tick(&mut st, 2); // the release build
+        assert!(st.builds[1].1 && st.ticked[0]);
+        tick(&mut st, 1);
+        tick(&mut st, 2);
+        assert!(!st.ticked[0], "no build ticked: Rust isn't");
+        tick(&mut st, 0);
+        assert_eq!((st.builds[0].1, st.builds[1].1), (true, false), "the row ticks test builds");
+        st.sel[0] = 2;
+        fold(&mut st, false);
+        assert_eq!((st.sel[0], clean_rows(&st).len()), (0, st.cleaners.len()), "back on Rust");
     }
 
     #[test]

@@ -262,6 +262,8 @@ fn run() -> Res<()> {
     }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2), uses("context"));
     if uses("volume") || uses("status") {
+    // Wi-Fi or wired connecting and going (after a wake it reconnects ~10 s later): at once
+    sysbus::watch_network(poke_tx.clone());
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
     }
     if uses("media") {
