@@ -43,7 +43,7 @@ const STATUS: f64 = dusk_core::ui::FOOT;
 /// The text is this many characters wide at most: longer lines are hard to read.
 const MEASURE: f64 = 72.0;
 
-const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
+const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("f", "new folder"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
 const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
 const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
@@ -175,6 +175,8 @@ struct App {
     tag: Option<String>,
     query: String,
     searching: bool,
+    /// f in the list: a new folder in Normal, its name being typed.
+    new_folder: Option<String>,
     sel: usize,
     list_top: usize,
     open: Option<Open>,
@@ -257,6 +259,7 @@ impl App {
             tag: None,
             query: String::new(),
             searching: false,
+            new_folder: None,
             sel: 0,
             list_top: 0,
             open: None,
@@ -537,6 +540,7 @@ impl App {
             _ => None,
         };
         let p = match &lit {
+            Some((c, s)) if c.is_empty() => notebook::new_note_in(&notebook::normal_dir().join(s)),
             Some((c, s)) => match ctx::session(c, s) {
                 Some((_, x)) => {
                     notebook::new_note_in(&x.dir)
@@ -907,7 +911,12 @@ impl App {
             }
             Effect::Quit | Effect::SaveQuit => {
                 self.save();
-                self.focus = Focus::List;
+                // with the list hidden there's nothing to go back to: hide Notes, like q in the list
+                if self.side {
+                    self.focus = Focus::List;
+                } else {
+                    self.quit = true;
+                }
             }
             Effect::Copy(t) => {
                 copy(&t);
@@ -921,6 +930,23 @@ impl App {
 
     fn list_key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
         let n = self.rows().len();
+        if let Some(name) = &mut self.new_folder {
+            match key {
+                Key::Escape => self.new_folder = None,
+                Key::Char('c' | '[') if ctrl => self.new_folder = None,
+                Key::Backspace => {
+                    name.pop();
+                }
+                Key::Char('u') if ctrl => name.clear(),
+                Key::Char(c) if !ctrl && c != '/' => name.push(c),
+                Key::Enter => {
+                    let name = self.new_folder.take().unwrap_or_default();
+                    self.make_folder(name.trim());
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.searching {
             match key {
                 Key::Escape => {
@@ -978,6 +1004,7 @@ impl App {
                 self.searching = true;
             }
             Key::Char('n') => self.new_note(),
+            Key::Char('f') => self.new_folder = Some(String::new()),
             Key::Char('m') if matches!(self.rows().get(self.sel), Some(Row::Note(_))) => {
                 self.choose();
                 self.open_map();
@@ -1034,6 +1061,25 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// A folder in Normal, with its first note open (a folder shows once a note is in it).
+    fn make_folder(&mut self, name: &str) {
+        if name.is_empty() || name.starts_with('.') {
+            return self.say("Give the folder a name", true);
+        }
+        let dir = notebook::normal_dir().join(name);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.say(format!("Couldn't make {name}: {e}"), true);
+        }
+        self.open_path(&notebook::new_note_in(&dir), None);
+        if let Some(o) = &mut self.open {
+            o.ed.key(K::Ch('i'));
+            for c in "# ".chars() {
+                o.ed.key(K::Ch(c));
+            }
+        }
+        self.say(format!("{name} is in Normal; it stays once this note has words"), false);
     }
 
     /// `x` / `:delete`: the note goes to the bin, and `u` brings it back.
@@ -1726,7 +1772,8 @@ const TICK_W: f64 = 28.0;
 /// The styled layout of one line of the note. `raw`: with its formulas as they're written;
 /// `marker`: a task's `- [ ]` too.
 #[allow(clippy::too_many_arguments)]
-fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>, raw: bool, marker: bool) -> (Text, md::Kind) {
+/// `here`: the cursor is on the line, so a heading's #s show.
+fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, sel: Option<(usize, usize)>, raw: bool, marker: bool, here: bool) -> (Text, md::Kind) {
     let p = &app.pal;
     let font = app.font.sized(1.111);
     let l = text_layout(cr, &font, text, width);
@@ -1750,6 +1797,10 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
             list.insert(a);
             weight(&list, pango::Weight::Bold, 0, all);
             fg(&list, p.text, 0, all);
+            if !here {
+                let ind = text.len() - text.trim_start().len();
+                squash(&list, text, (ind, ind + n as usize + 1), 0.0, (px, px * 0.3));
+            }
         }
         md::Kind::Quote => {
             fg(&list, p.subtext0, 0, all);
@@ -1905,7 +1956,18 @@ fn draw_side(cr: &Context, app: &mut App, h: f64) {
 
     // search and filters
     let mut y = 120.0;
-    if app.searching || !app.query.is_empty() || app.tag.is_some() {
+    if let Some(name) = &app.new_folder {
+        k.field_box(cr, 20.0, y, SIDE - 40.0, G_SEARCH, FieldState::Typing);
+        let (cy, qx, room) = (y + 18.0, 58.0, SIDE - 20.0 - 16.0 - 58.0);
+        let w = if name.is_empty() {
+            k.f.draw_clipped(cr, "New folder in Normal", qx + 5.0, cy, room, k.quiet);
+            0.0
+        } else {
+            k.f.draw_clipped(cr, name, qx, cy, room, p.text).min(room)
+        };
+        k.caret(cr, qx + w + 1.0, cy);
+        y += 44.0;
+    } else if app.searching || !app.query.is_empty() || app.tag.is_some() {
         k.field_box(cr, 20.0, y, SIDE - 40.0, G_SEARCH, if app.searching { FieldState::Typing } else { FieldState::Rest });
         let cy = y + 18.0;
         let mut qx = 58.0;
@@ -2149,7 +2211,8 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         });
         // (a task's box stays while you write its text)
         let marker = sel_r.is_some() || (focused && r == row && md::task(line).is_some_and(|(at, _)| byte_of(line, col) < at + 6));
-        let (t, kind) = line_layout(cr, app, line, fences[r], text_w, sel_r, source, marker);
+        let here = sel_r.is_some() || focused && r == row;
+        let (t, kind) = line_layout(cr, app, line, fences[r], text_w, sel_r, source, marker, here);
         v.kind = kind;
         v.h += t.size().1 + if matches!(kind, md::Kind::Heading(_)) { 14.0 } else { 10.0 };
         v.parts.push((0, 0.0, 0.0, t));

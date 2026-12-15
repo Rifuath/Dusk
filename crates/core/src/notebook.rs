@@ -119,6 +119,12 @@ pub fn all() -> Vec<Note> {
     for f in md_files(&normal_dir()) {
         v.extend(read(f, String::new(), String::new(), None));
     }
+    // Normal's own folders (made with f in Notes' list)
+    for d in subdirs(&normal_dir()) {
+        for f in md_files(&d) {
+            v.extend(read(f, String::new(), file_name(&d), None));
+        }
+    }
     for c in ctx::contexts() {
         for s in ctx::sessions(&c) {
             for f in md_files(&s.dir) {
