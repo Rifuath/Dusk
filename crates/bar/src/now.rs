@@ -4,7 +4,7 @@
 use crate::{Msg, State};
 use chrono::NaiveDateTime;
 use dusk_core::now::{self, Kind, Plan};
-use dusk_core::{ctx, sys, volume, Palette, Rgb};
+use dusk_core::{ctx, shelf, sys, volume, Palette, Rgb};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -14,6 +14,9 @@ const SOON: i64 = 5 * 60;
 /// The most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum What {
+    /// Files held over the bar, or just let go there.
+    Drop,
+    Kept,
     /// Time is up: stays until you answer.
     Rang,
     /// A package job waits for an answer.
@@ -32,6 +35,7 @@ impl What {
         use crate::icons::*;
         match self {
             What::Rang | What::Soon => BELL,
+            What::Drop | What::Kept => SHELF,
             What::Timer => TIMER,
             What::Paused => PAUSE,
             What::Class => SCHOOL,
@@ -42,7 +46,7 @@ impl What {
     pub fn colour(self, p: &Palette) -> Rgb {
         match self {
             What::Rang | What::Asking | What::Soon => p.peach,
-            What::Timer => p.accent,
+            What::Timer | What::Drop | What::Kept => p.accent,
             What::Class => p.teal,
             What::Transfer => p.sky,
             What::Pkg => p.green,
@@ -59,12 +63,25 @@ pub struct Thing {
 }
 
 pub fn most_urgent_first(st: &State) -> Vec<Thing> {
-    let mut v: Vec<Thing> = st.plans.iter().chain(&st.jobs).cloned().collect();
+    let mut v: Vec<Thing> = st.shelf.iter().chain(&st.plans).chain(&st.jobs).cloned().collect();
     if let crate::CtxShow::Soon(text) = &st.ctx {
         v.push(Thing { what: What::Class, text: text.clone(), percent: None });
     }
     v.sort_by_key(|t| t.what);
     v
+}
+
+/// Files were let go on the bar: onto the shelf. What to say about it.
+pub fn keep(paths: &[std::path::PathBuf]) -> Thing {
+    let mut items = shelf::load();
+    let n = shelf::add(&mut items, paths, now::unix());
+    let text = match (n, shelf::save(&items)) {
+        (0, _) => "Those files aren’t there".into(),
+        (_, Err(_)) => "Couldn’t save the shelf".into(),
+        (1, _) => "1 file on the shelf".into(),
+        (n, _) => format!("{n} files on the shelf"),
+    };
+    Thing { what: What::Kept, text, percent: None }
 }
 
 /// "Mathematics in 5 min", for a class with reminders on.

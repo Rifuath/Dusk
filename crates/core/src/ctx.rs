@@ -549,7 +549,7 @@ fn unfinished(name: &str) -> bool {
 }
 
 /// `dir/name`, or `dir/name (2).ext`… when taken.
-fn free_name(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if fs::symlink_metadata(&p).is_err() {
         return p;

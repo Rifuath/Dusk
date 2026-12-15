@@ -1,7 +1,7 @@
 //! dusk-pick — small popup pickers.
 //!
 //!   dusk-pick apps | wifi | bluetooth | audio | power | calendar | clock | screenshot | quick
-//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages | ctx | now | day
+//!             | emoji | clip | windows | color | keys | notes | drop | send [FILE…] | tray | vault | updates | packages | ctx | now | day | shelf
 //!             [--x N] [--y N] [--up] [--mode screen|area|5|10]
 //!
 //! Each picker is a short-lived process: it opens, you choose, it exits. Nothing stays
@@ -32,6 +32,7 @@ mod hotspot;
 mod qr;
 mod question;
 mod quick;
+mod shelf;
 mod shot;
 mod sources;
 mod secret;
@@ -95,7 +96,7 @@ fn parse_args() -> Option<Args> {
     Some(a)
 }
 
-const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx|now|day> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
+const USAGE: &str = "usage: dusk-pick <apps|wifi|bluetooth|audio|power|calendar|clock|screenshot|quick|emoji|clip|windows|color|keys|notes|drop|confirm|send|tray|vault|updates|packages|ctx|now|day|shelf> [--x N] [--y N] [--up] [--mode screen|area|5|10|color]";
 
 fn main() {
     // zenity's own options (apps call `zenity …`, which runs `dusk-pick zenity …`), and
@@ -142,6 +143,10 @@ fn run(args: Args) -> Res<()> {
     if matches!(args.kind.as_str(), "ctx" | "context" | "contexts") && args.mode.is_some() {
         return ctx::headless(&args);
     }
+    // "Keep on the shelf" in the file manager: no popup
+    if args.kind == "shelf" && !args.files.is_empty() {
+        return shelf::keep_and_tell(&args.files);
+    }
     // the buttons of a timer's notification
     if args.kind == "now" && args.mode.is_some() {
         return now::headless(&args);
@@ -171,6 +176,11 @@ fn run(args: Args) -> Res<()> {
         "send" | "localsend" => lsend::run(xc, &cfg, &args),
         // the apps running in the background, with their menus
         "tray" | "background" => tray::run(xc, &cfg, &args),
+        // files you're carrying somewhere
+        "shelf" => {
+            drop(xc);
+            shelf::run(&cfg, &args)
+        }
         // screen time
         "day" => day::run(xc, &cfg, &args),
         // timers, reminders and what's running (the bar's context pill while something is)

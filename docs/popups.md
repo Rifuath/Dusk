@@ -151,6 +151,29 @@ last 7 days, where `⏎` opens one.
   `~/.local/share/dusk/days`; nothing leaves the computer and days are deleted after 14.
 - Turn it off in Settings → Panels & alerts → *Screen time*; delete that folder to forget it all.
 
+## The shelf
+
+Files you're carrying from one place to another. Put them on it in any of these ways:
+
+- drag them onto the bar and let go (the context at its left says “Drop to keep”);
+- right-click in Thunar → **Keep on the shelf** (or `dusk-pick shelf FILE…`);
+- `y` in Dusk's file picker, or `i` on the shelf itself.
+
+The shelf only remembers where they are: **nothing moves until you say so**. `mod+Shift+f` opens
+it. `Space` marks files, and the keys take the marked ones, or the lit one when none is marked:
+
+| Key | Does |
+|---|---|
+| `⏎` | moves them into the running session's folder for today; without a session it asks where |
+| `m` | moves them to a folder you choose |
+| `s` | sends them with LocalSend (files, not folders) |
+| `y` | copies the files, to paste in a file manager |
+| `o` | opens the lit one |
+| `x` | takes them off the shelf; the files stay where they are |
+| `u` | undoes the last `x` or move |
+
+A move never replaces a file that's there: yours becomes “name (2)”.
+
 ## Tray
 
 Apps that keep running in the background (launchers, chat apps, Steam, Nextcloud, …) don't

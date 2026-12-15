@@ -25,6 +25,7 @@ mod sysbus;
 mod tray;
 
 use chrono::Local;
+use dusk_core::dnd::{Dnd, DndEvent};
 use dusk_core::i3::{self, WinInfo, Workspace, I3};
 use dusk_core::sys::{self, Battery, WifiStatus};
 use dusk_core::x::x11rb::connection::Connection;
@@ -61,6 +62,8 @@ enum Msg {
     Pkg(Option<(String, bool)>, Vec<now::Thing>),
     /// Timers and reminders to show now.
     Now(Vec<now::Thing>),
+    /// Enough said about the files that were dropped.
+    ShelfSaid,
     /// The session running (its icon and "College › Mathematics · 42 min"), or the next
     /// class today ("Mathematics 9:00", on now).
     Ctx(CtxShow),
@@ -149,6 +152,8 @@ struct State {
     pkg: Option<(String, bool)>,
     /// That job and files on their way; timers and reminders.
     jobs: Vec<now::Thing>,
+    /// Files held over the bar, or just kept (for a few seconds).
+    shelf: Option<now::Thing>,
     plans: Vec<now::Thing>,
 }
 
@@ -257,13 +262,13 @@ fn run() -> Res<()> {
     spawn_power_events(poke_tx.clone(), power_tx2);
     // Bluetooth devices connecting and going: the bar at once, and a notification
     sysbus::watch_bluetooth(poke_tx.clone());
+    // Wi-Fi or wired connecting and going (after a wake it reconnects ~10 s later): at once
+    sysbus::watch_network(poke_tx.clone());
     if child_of.is_none() {
         spawn_power(cfg.clone(), power_rx);
     }
     spawn_slow(tx.clone(), poke_rx, cfg.bar.slow_interval.max(2), uses("context"));
     if uses("volume") || uses("status") {
-    // Wi-Fi or wired connecting and going (after a wake it reconnects ~10 s later): at once
-    sysbus::watch_network(poke_tx.clone());
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
     }
     if uses("media") {
@@ -291,6 +296,7 @@ fn run() -> Res<()> {
         spawn_updates_follow(tx.clone());
     }
 
+    let takes_files = uses("context");
     let (fam, size) = cfg.font_parts();
     let mut st = State { caffeine: sys::caffeine_file().exists(), kb: dusk_core::keyboard::current(), ..Default::default() };
     let mut bar = Bar {
@@ -315,14 +321,16 @@ fn run() -> Res<()> {
         spans: vec![],
         hover: None,
         hover_hit: None,
+        // the context pill says what happens to them
+        dnd: if takes_files { Some(Dnd::new(&xc, win)?) } else { None },
     };
     bar.draw(&st)?;
     loop {
         let Ok(msg) = rx.recv() else { break };
-        let mut dirty = apply(&mut st, msg, &mut bar, &poke_tx)?;
+        let mut dirty = apply(&mut st, msg, &mut bar, &poke_tx, &tx)?;
         // Coalesce bursts (e.g. many workspace events) into one repaint.
         while let Ok(m) = rx.try_recv() {
-            dirty |= apply(&mut st, m, &mut bar, &poke_tx)?;
+            dirty |= apply(&mut st, m, &mut bar, &poke_tx, &tx)?;
         }
         if dirty {
             bar.draw(&st)?;
@@ -331,7 +339,7 @@ fn run() -> Res<()> {
     Ok(())
 }
 
-fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool> {
+fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender<Msg>) -> Res<bool> {
     Ok(match msg {
         Msg::X(Event::Expose(e)) => e.count == 0,
         Msg::X(Event::ConfigureNotify(e)) if e.window == bar.win => {
@@ -347,6 +355,14 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         // hover highlight: only repaint when the pointer moves onto another module
         Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(e.event_x as f64)),
         Msg::X(Event::LeaveNotify(_)) => bar.set_hover(None),
+        Msg::X(Event::ClientMessage(e)) => {
+            let ev = bar.dnd.as_mut().map_or(DndEvent::None, |d| d.client_message(&bar.xc, bar.win, &e));
+            dropped(st, ev, bar, tx)
+        }
+        Msg::X(Event::SelectionNotify(e)) => {
+            let ev = bar.dnd.as_mut().map_or(DndEvent::None, |d| d.selection_notify(&bar.xc, bar.win, &e));
+            dropped(st, ev, bar, tx)
+        }
         Msg::X(_) => false,
         Msg::XGone => std::process::exit(0),
         Msg::Workspaces(mut w, wins) => {
@@ -383,8 +399,29 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>) -> Res<bool
         Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
         Msg::Pkg(j, things) => replace(&mut st.pkg, j) | replace(&mut st.jobs, things),
         Msg::Now(p) => replace(&mut st.plans, p),
+        Msg::ShelfSaid => st.shelf.as_ref().is_some_and(|t| t.what == now::What::Kept) && replace(&mut st.shelf, None),
         Msg::Ctx(c) => replace(&mut st.ctx, c),
     })
+}
+
+/// Files over the bar: say where they'd go; let go: keep them on the shelf.
+fn dropped(st: &mut State, ev: DndEvent, bar: &Bar, tx: &Sender<Msg>) -> bool {
+    match ev {
+        DndEvent::None => false,
+        DndEvent::Redraw => {
+            let over = bar.dnd.as_ref().is_some_and(|d| d.over);
+            replace(&mut st.shelf, over.then(|| now::Thing { what: now::What::Drop, text: "Drop to keep".into(), percent: None }))
+        }
+        DndEvent::Dropped(paths) => {
+            st.shelf = Some(now::keep(&paths));
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(4));
+                let _ = tx.send(Msg::ShelfSaid);
+            });
+            true
+        }
+    }
 }
 
 fn replace<T: PartialEq>(slot: &mut T, v: T) -> bool {
@@ -1078,6 +1115,7 @@ struct Bar {
     hover: Option<(f64, f64)>,
     /// The click area under the pointer (for modules with several buttons, like media).
     hover_hit: Option<(f64, f64)>,
+    dnd: Option<Dnd>,
 }
 
 /// What a module looks like.
@@ -1225,7 +1263,8 @@ impl Bar {
                 let mut things = now::most_urgent_first(st);
                 if !things.is_empty() {
                     let first = things.remove(0);
-                    return vec![(Look::Now(first, things.len()), Some(Action::Picker("now")))];
+                    let opens = if matches!(first.what, now::What::Drop | now::What::Kept) { "shelf" } else { "now" };
+                    return vec![(Look::Now(first, things.len()), Some(Action::Picker(opens)))];
                 }
                 let quiet = if self.quiet() { p.subtext0 } else { p.mauve };
                 let l = match &st.ctx {
@@ -1470,7 +1509,7 @@ impl Bar {
             }
             Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
             Look::Now(t, more) => {
-                let f = if t.what == now::What::Rang { &self.bold } else { &self.font };
+                let f = if matches!(t.what, now::What::Rang | now::What::Drop) { &self.bold } else { &self.font };
                 let others = if *more > 0 { 8.0 + self.font.measure(cr, &format!("+{more}")).0 } else { 0.0 };
                 10.0 + self.icon.measure(cr, t.what.icon()).0 + 7.0 + f.measure(cr, &truncate(&t.text, 48)).0 + others + 11.0
             }
@@ -1509,7 +1548,7 @@ impl Bar {
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
             }
             Look::Now(t, more) => {
-                let rang = t.what == now::What::Rang;
+                let rang = matches!(t.what, now::What::Rang | now::What::Drop);
                 let c = t.what.colour(p);
                 fill_rounded(cr, x, pad, w, ph, r, if rang { c.mix(p.base, if hot { 0.62 } else { 0.72 }) } else { cell });
                 let mut tx = x + 10.0;
@@ -1959,6 +1998,7 @@ mod tests {
             spans: vec![],
             hover: None,
             hover_hit: None,
+            dnd: None,
         };
         use now::What;
         let all = [
@@ -1967,6 +2007,7 @@ mod tests {
             vec![(What::Transfer, "3 photos to Pixel 8 62%", Some(62))],
             vec![(What::Timer, "Tea 4:12", Some(90)), (What::Pkg, "obs-studio 42%", Some(42)), (What::Paused, "Focus 9:00", None)],
             vec![(What::Class, "Academic Writing in 5 min", None)],
+            vec![(What::Drop, "Drop to keep", None)],
             vec![(What::Rang, "Tea: time is up", None)],
         ];
         let surf = x::new_surface(w, h * all.len() as u16);

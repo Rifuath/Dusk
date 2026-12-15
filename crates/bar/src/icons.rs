@@ -46,6 +46,7 @@ pub const USB: &str = "\u{f129e}"; // usb-flash-drive
 pub const TIMER: &str = "\u{f051b}";
 pub const BELL: &str = "\u{f009a}";
 pub const SCHOOL: &str = "\u{f0474}";
+pub const SHELF: &str = "\u{f0120}";
 pub const SEND: &str = "\u{f048a}";
 
 /// Normal: no session running.

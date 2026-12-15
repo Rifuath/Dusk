@@ -30,20 +30,20 @@ const KIND_W: f64 = 132.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("l", "into the folder"), ("h", "up a folder"), ("~", "home"), ("Tab", "places, files"), ("1-9", "that place")]),
-    ("Files", &[("⏎", "open or choose"), ("Space", "mark (several)"), ("c", "choose this folder"), ("n", "new folder"), ("f", "next file type"), (".", "hidden files"), ("/", "filter, or a path")]),
+    ("Files", &[("⏎", "open or choose"), ("Space", "mark (several)"), ("c", "choose this folder"), ("y", "keep on the shelf"), ("n", "new folder"), ("f", "next file type"), (".", "hidden files"), ("/", "filter, or a path")]),
     ("Anywhere", &[("?", "this list"), ("Esc", "cancel"), ("q", "cancel")]),
 ];
 
 const G_FOLDER: &str = "\u{f024b}";
 const G_FOLDER_OPEN: &str = "\u{f0770}";
 const G_FILE: &str = "\u{f0214}";
-const G_IMAGE: &str = "\u{f021f}";
+pub const G_IMAGE: &str = "\u{f021f}";
 const G_HOME: &str = "\u{f02dc}";
 const G_DOWN: &str = "\u{f01da}";
-const G_DOCS: &str = "\u{f0219}";
+pub const G_DOCS: &str = "\u{f0219}";
 const G_DESK: &str = "\u{f01c4}";
-const G_MUSIC: &str = "\u{f075a}";
-const G_VIDEO: &str = "\u{f0567}";
+pub const G_MUSIC: &str = "\u{f075a}";
+pub const G_VIDEO: &str = "\u{f0567}";
 const G_DRIVE: &str = "\u{f02ca}";
 const G_USB: &str = "\u{f129e}";
 const G_CTX: &str = "\u{f00d6}";
@@ -246,7 +246,7 @@ fn read(dir: &Path) -> Option<Vec<Entry>> {
     Some(v)
 }
 
-fn size(n: u64) -> String {
+pub fn size(n: u64) -> String {
     let n = n as f64;
     if n < 1024.0 {
         format!("{n} B")
@@ -635,6 +635,12 @@ impl State {
                 }
             }
             Key::Enter if ctrl && self.opts.mode == Mode::Folder => return Flow::Done(vec![self.dir.clone()]),
+            Key::Char('y') if self.focus == Focus::Files => {
+                let paths: Vec<PathBuf> = if self.marked.is_empty() { self.lit().map(|e| e.path.clone()).into_iter().collect() } else { self.marked.iter().cloned().collect() };
+                if !paths.is_empty() {
+                    self.note = Some(crate::shelf::keep(&paths).map_or_else(|e| (e, true), |t| (t, false)));
+                }
+            }
             Key::Char('c') if self.opts.mode == Mode::Folder => return Flow::Done(vec![self.dir.clone()]),
             Key::Enter if !self.marked.is_empty() => return self.choose(),
             Key::Enter | Key::Char(' ') if self.opts.mode == Mode::Save => {
@@ -776,11 +782,11 @@ struct Hover {
     btn: Option<usize>,
 }
 
-fn file_icon(e: &Entry) -> &'static str {
-    if e.dir {
+pub fn file_icon(name: &str, dir: bool) -> &'static str {
+    if dir {
         return G_FOLDER;
     }
-    let ext = e.name.rsplit('.').next().unwrap_or("").to_lowercase();
+    let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "heic" => G_IMAGE,
         "mp4" | "mkv" | "webm" | "mov" | "avi" => G_VIDEO,
@@ -886,7 +892,7 @@ fn draw(st: &State, k: &Kit, hov: Hover) -> Res<cairo::ImageSurface> {
         // saving: files are there to show what's in the folder (and lend their name)
         let quiet = st.opts.mode == Mode::Save && !e.dir;
         let cy = y + ROW / 2.0;
-        k.i.draw_centered(&cr, if marked { ui::G_CHECK } else { file_icon(e) }, lx + 20.0, cy, if marked { p.accent } else if e.dir { p.blue } else { k.quiet });
+        k.i.draw_centered(&cr, if marked { ui::G_CHECK } else { file_icon(&e.name, e.dir) }, lx + 20.0, cy, if marked { p.accent } else if e.dir { p.blue } else { k.quiet });
         let tx = lx + 40.0;
         let room = right - dw - 16.0 - sw - 12.0 - tx;
         if quiet {

@@ -67,7 +67,8 @@ impl Received {
     }
 }
 
-fn percent(b: &[u8]) -> String {
+/// A path as it goes in a file:// address.
+pub fn percent(b: &[u8]) -> String {
     let mut o = String::with_capacity(b.len());
     for &c in b {
         if c.is_ascii_alphanumeric() || b"/._-".contains(&c) {
@@ -79,7 +80,7 @@ fn percent(b: &[u8]) -> String {
     o
 }
 
-fn unpercent(s: &str) -> Vec<u8> {
+pub fn unpercent(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut o = Vec::with_capacity(b.len());
     let mut i = 0;

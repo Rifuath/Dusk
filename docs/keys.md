@@ -37,6 +37,7 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+Escape` / `mod+Shift+e` | power menu: Lock, Suspend, Log out, Restart, Shut down (`h` / `l` or `1`–`5`; log out, restart and shut down ask first, so press twice) |
 | `mod+Shift+x` | lock the screen |
 | `mod+x` | contexts and sessions (start, end, switch, this week) |
+| `mod+Shift+f` | the shelf: files you're carrying somewhere (drop them on the bar to put them there) |
 | `mod+Shift+t` | your day: the time in each app, by context (`Tab`: 7 days) |
 | `mod+z` | now: timers, reminders and what's running (`i`, then “tea in 5 min”, “call mum 6pm” or “focus 25”) |
 | `Print` | screenshot panel: whole screen, drag an area, or the screen in 5 s / 10 s |

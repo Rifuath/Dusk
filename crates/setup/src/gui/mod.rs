@@ -21,6 +21,7 @@ mod work;
 
 use crate::detect::{detect, Hw};
 use crate::render;
+use dusk_core::dnd::DndEvent;
 use dusk_core::theme::ACCENTS;
 use dusk_core::x::{self, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
@@ -357,7 +358,7 @@ pub fn run() -> Res<()> {
     xc.conn.map_window(win)?;
     xc.conn.flush()?;
     let keymap = Keymap::load(&xc)?;
-    let mut dnd = fonts::Dnd::new(&xc, win)?;
+    let mut dnd = dusk_core::dnd::Dnd::new(&xc, win)?;
 
     let (tx, rx) = channel::<Msg>();
     {
@@ -2145,12 +2146,12 @@ fn drop_overlay(ui: &mut Ui, fw: f64, fh: f64) {
 }
 
 /// React to a drag-and-drop event; returns whether to repaint.
-fn on_drop(app: &mut App, ev: fonts::DndEvent, over: bool, tx: &Sender<Msg>) -> bool {
+fn on_drop(app: &mut App, ev: DndEvent, over: bool, tx: &Sender<Msg>) -> bool {
     app.drop_over = over;
     match ev {
-        fonts::DndEvent::None => false,
-        fonts::DndEvent::Redraw => true,
-        fonts::DndEvent::Dropped(paths) => {
+        DndEvent::None => false,
+        DndEvent::Redraw => true,
+        DndEvent::Dropped(paths) => {
             // a single picture or video → wallpaper; anything else → fonts
             if let [one] = paths.as_slice() {
                 if wallconv::is_image(one) || wallconv::is_video(one) {
