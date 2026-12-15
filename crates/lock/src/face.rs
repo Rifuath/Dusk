@@ -348,7 +348,7 @@ pub fn paint_screen(bg: &cairo::ImageSurface, mon: &x::Rect, ui: &Ui) -> Res<cai
         // ---- you, in the middle: picture, name, then the hint or the password field
         let (r, ay) = avatar_at(mh);
         rgba(&cr, Rgb(0, 0, 0), 0.18);
-        cr.arc(cx, ay + 2.0, r + 3.0, 0.0, std::f64::consts::TAU);
+        cr.arc(cx, ay, r + 3.0, 0.0, std::f64::consts::TAU);
         cr.fill()?;
         match &ui.avatar {
             Some(a) => circle_image(&cr, a, cx, ay, r)?,

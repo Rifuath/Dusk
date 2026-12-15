@@ -421,6 +421,8 @@ pub enum Key {
     End,
     /// F1 … F12
     F(u8),
+    /// A volume or brightness key, as `dusk-osd` takes it: ("volume", "up").
+    Media(&'static str, &'static str),
     Other,
 }
 
@@ -484,6 +486,11 @@ impl Keymap {
             0xff0d | 0xff8d => Key::Enter,
             0xff1b => Key::Escape,
             0xffbe..=0xffc9 => Key::F((sym - 0xffbe + 1) as u8),
+            0x1008ff13 => Key::Media("volume", "up"),
+            0x1008ff11 => Key::Media("volume", "down"),
+            0x1008ff12 => Key::Media("volume", "mute"),
+            0x1008ff02 => Key::Media("brightness", "up"),
+            0x1008ff03 => Key::Media("brightness", "down"),
             0xff08 => Key::Backspace,
             0xffff => Key::Delete,
             0xff09 | 0xfe20 => Key::Tab,

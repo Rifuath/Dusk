@@ -187,6 +187,13 @@ pub fn run(preview: bool) -> Res<bool> {
             }
             Some(Msg::X(Event::KeyPress(e))) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                // volume and brightness keys work here too: dusk-osd changes them and shows its card
+                if let Key::Media(what, how) = k {
+                    if let Ok(mut c) = std::process::Command::new("dusk-osd").args([what, how]).spawn() {
+                        std::thread::spawn(move || c.wait()); // no zombies left behind
+                    }
+                    continue;
+                }
                 if ui.status == Status::Checking {
                     continue;
                 }

@@ -1334,13 +1334,18 @@ fn detail_rows(d: &Detail, st: &State, p: &Palette) -> Vec<Row> {
             v.push(Row::header("Networks", if st.scanning { "looking…".to_string() } else { format!("{} found", st.nets.len()) }, p));
             for n in &st.nets {
                 v.push(Row { active: n.active, ..Row::item(n.icon, n.icon_color, n.label.clone(), n.detail.clone(), Act::Net(n.clone())) });
+                // sharing goes right under the network it shares
+                if n.active && st.wifi.ssid.as_deref() == Some(n.id.as_str()) {
+                    v.push(Row::item(G_QR, p.mauve, format!("Share {}", n.label), "QR code", Act::Share));
+                }
             }
             if st.nets.is_empty() && !st.scanning {
                 v.push(Row::note("", p.overlay2, "None in reach. Press r to look again."));
             }
-            if let Some(s) = &st.wifi.ssid {
+            // connected but not in the list (yet): Share at the end, as before
+            if let Some(ssid) = st.wifi.ssid.as_ref().filter(|_| !v.iter().any(|r| matches!(r.act, Act::Share))) {
                 v.push(Row::header("", "", p));
-                v.push(Row::item(G_QR, p.mauve, format!("Share {s}"), "QR code", Act::Share));
+                v.push(Row::item(G_QR, p.mauve, format!("Share {ssid}"), "QR code", Act::Share));
             }
         }
         Page::Bt if st.bt.as_ref().is_some_and(|b| b.0) => {
@@ -2309,6 +2314,11 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
                 k.s.draw_clipped(&cr, &row.detail, right - dw, cy, dw + 1.0, if row.active && link { p.green } else if matches!(&row.act, Act::HsDev(d) if d.paused) { p.peach } else { k.quiet_on(s) });
                 right -= dw + 10.0;
             }
+            // a network that asks for a password
+            if matches!(&row.act, Act::Net(n) if !n.extra.is_empty() && n.extra != "--") {
+                k.i.draw_centered(&cr, G_LOCK, right - 7.0, cy, k.quiet_on(s));
+                right -= 22.0;
+            }
             k.one(&cr, 48.0, cy, right - 48.0, &row.label, s);
         }
         k.scroll(&cr, W, TOP, vis as f64 * ROW_H, d.scroll, vis, rows.len());
@@ -2476,19 +2486,19 @@ mod tests {
         let mut s = st(false, false);
         s.wifi.ssid = Some("home".into());
         s.nets = vec![net("home"), net("cafe")];
+        s.nets[0].active = true;
         let mut d = detail(Page::Wifi);
         let rows = detail_rows(&d, &s, &p);
-        // "Networks" caption, home, cafe, a gap, share
-        assert_eq!(rows.len(), 5);
+        // "Networks" caption, home, share (right under the network it shares), cafe
+        assert_eq!(rows.len(), 4);
+        assert!(matches!(rows[2].act, Act::Share));
         fix_sel(&mut d, &rows, 1);
         move_sel(&mut d, &rows, 1);
         assert_eq!(d.sel, 2);
-        move_sel(&mut d, &rows, 1);
-        assert_eq!(d.sel, 4, "j jumps over the gap");
+        move_sel(&mut d, &rows, 10);
+        assert_eq!(d.sel, 3, "stops at the end");
         move_sel(&mut d, &rows, -1);
         assert_eq!(d.sel, 2);
-        move_sel(&mut d, &rows, 10);
-        assert_eq!(d.sel, 4, "stops at the end");
     }
 
     #[test]
