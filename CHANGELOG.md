@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.59.1 | Setup installs Music's logo, and its launcher entry uses it |
 | 0.59.0 | Music can be your default music app: it's in Default apps and file managers' Open with, and plays the songs you open (Music 0.3.0) |
 | 0.58.1 | The now-playing notification and the lock screen show the cover for Dusk Music too, not only for browsers |
 | 0.58.0 | Quick settings: the music card shows how far in you are, with the time and length; the played part waves while it plays; `H`/`L` on the music buttons seek 10 s back or on, and a click on the line goes there |
