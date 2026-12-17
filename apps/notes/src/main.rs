@@ -827,6 +827,15 @@ impl App {
         }
     }
 
+    /// Text is being typed (not commands): only then does Caps Lock change letters.
+    fn typing(&self) -> bool {
+        let in_editor = self.focus == Focus::Editor || !self.shows_side();
+        self.naming()
+            || self.searching
+            || self.new_folder.is_some()
+            || (in_editor && self.map.is_none() && self.open.as_ref().is_some_and(|o| matches!(o.ed.mode, Mode::Insert | Mode::Command | Mode::Search)))
+    }
+
     fn editor_key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
         let Some(o) = &mut self.open else { return };
         let normal = o.ed.mode == Mode::Normal && o.ed.pending().is_empty();
@@ -2985,7 +2994,9 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                     redraw = true;
                 }
                 Msg::X(Event::KeyPress(e)) => {
-                    let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                    // Caps Lock left on mustn't turn j into J: it counts only while typing text
+                    let state = if app.typing() { e.state } else { e.state.remove(KeyButMask::LOCK) };
+                    let (key, ctrl) = keymap.lookup(e.detail, state);
                     if key != Key::Other {
                         app.key(key, ctrl, &tx);
                         if std::mem::take(&mut app.want_help) {
@@ -3435,4 +3446,17 @@ mod tests {
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("%é"), "%é");
     }
+    #[test]
+    fn caps_lock_only_counts_while_typing() {
+        let (mut app, dir) = rich("caps");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        assert!(!app.typing(), "Normal: keys are commands");
+        app.key(Key::Char('i'), false, &tx);
+        assert!(app.typing());
+        app.key(Key::Escape, false, &tx);
+        app.key(Key::Char(':'), false, &tx);
+        assert!(app.typing());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.2.0 | Caps Lock left on no longer changes the keys: `j` stays `j` in Normal and the list; it still types capitals in Insert, `:`, `/` and names |
 | 1.1.2 | Notes no longer closes on a note with a digit next to a wide character like `…` (it looked like big notes crashed it) |
 | 1.1.1 | Esc in Normal hides Notes when the list is hidden |
 | 1.1.0 | Headings hide their `#`s until the cursor is on the line; folders in Normal (`f` in the list, then `n` adds notes to the lit one); `:q` hides Notes when the list is hidden (it did nothing) |
