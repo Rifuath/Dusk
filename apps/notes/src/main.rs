@@ -40,8 +40,8 @@ const ROW: f64 = 48.0;
 const TREE_ROW: f64 = 36.0;
 /// The key line along the bottom.
 const STATUS: f64 = dusk_core::ui::FOOT;
-/// The text is this many characters wide at most: longer lines are hard to read.
-const MEASURE: f64 = 72.0;
+/// The line between the line numbers and the text, this far left of the text.
+const GUTTER: f64 = 22.0;
 
 const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("f", "new folder"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
 const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":set nu/rnu/nonu", "line numbers"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
@@ -2139,12 +2139,18 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         return;
     };
 
-    // the text: wide margins when there's room
-    let pad = if ew >= 560.0 { 64.0 } else { 28.0 } + if app.numbers > 0 && ew < 560.0 { 18.0 } else { 0.0 };
-    let text_x = x0 + pad;
+    // the text uses the width, with margins that grow on a big window (full screen) and room
+    // on the left for line numbers
+    let pad = if ew >= 900.0 { ew * 0.15 } else if ew >= 560.0 { 64.0 } else { 28.0 };
+    let left = if app.numbers > 0 { pad.max(72.0) } else { pad };
+    let text_x = x0 + left;
     let tf = app.font.sized(1.111);
     let em = tf.measure(cr, "mmmmmmmmmm").0 / 10.0;
-    let text_w = (ew - pad - 28.0).min(em * MEASURE + 2.0).max(100.0);
+    let text_w = (ew - left - pad.max(28.0)).max(100.0);
+    // typing breaks lines where they'd wrap on screen
+    if let Some(o) = &mut app.open {
+        o.ed.width = ((text_w / em) as usize).max(20);
+    }
 
     // the strip over it: where this note is, and whether it's saved
     let place = app.open_note().map(|n| n.place()).or_else(|| scope_of_path(&path).map(|s| s.label())).unwrap_or_else(|| short_path(path.parent().unwrap_or(&path)));
@@ -2281,6 +2287,11 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     cr.save().ok();
     cr.rectangle(x0, top_h, ew, h - STATUS - top_h);
     cr.clip();
+    if app.numbers > 0 {
+        x::set(cr, p.surface1);
+        cr.rectangle(text_x - GUTTER, body_y, 1.0, body_h);
+        let _ = cr.fill();
+    }
     let mut y = body_y;
     let mut r = top;
     let mut shown = 0;
@@ -2288,12 +2299,16 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let v = look(app, r);
         let hh = v.h;
         let text_h = v.parts.first().map_or(0.0, |t| t.3.size().1);
-        // the line's number in the margin, by its first line of text
+        // the line's number in a gutter, apart from the text by a thin line (so a list's "1." isn't
+        // read with it); the cursor's line has its number bright and an accent mark on that line
         if let (1..=2, Some(t)) = (app.numbers, v.parts.first()) {
             let n = if app.numbers == 2 && r != row { r.abs_diff(row) } else { r + 1 }.to_string();
             let lh = t.3.l.line_readonly(0).map_or(text_h, |l| l.pixel_extents().1.height() as f64);
             let nw = app.k.s.measure(cr, &n).0;
-            app.k.s.draw(cr, &n, text_x - 22.0 - nw, y + t.2 + lh / 2.0, if r == row { p.subtext1 } else { p.overlay2 });
+            app.k.s.draw(cr, &n, text_x - GUTTER - 12.0 - nw, y + t.2 + lh / 2.0, if r == row { p.text } else { p.overlay2 });
+            if r == row {
+                x::fill_rounded(cr, text_x - GUTTER - 1.0, y + t.2, 3.0, lh, 1.5, p.accent);
+            }
         }
         // code blocks get a sunken band; a rule a line
         if v.kind == md::Kind::Code {

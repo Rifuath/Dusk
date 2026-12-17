@@ -10,8 +10,6 @@
 
 use crate::{md, table};
 
-/// The text column, in characters: typing past it (or a sentence past half of it) starts a new line.
-const WRAP: usize = 72;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -76,6 +74,9 @@ struct Snap {
 
 pub struct Ed {
     pub lines: Vec<String>,
+    /// The text column, in characters (as drawn): typing past it, or a sentence past half of
+    /// it, starts a new line.
+    pub width: usize,
     pub row: usize,
     /// In characters.
     pub col: usize,
@@ -144,6 +145,7 @@ impl Ed {
             col: 0,
             mode: Mode::Normal,
             cmdline: String::new(),
+            width: 72,
             anchor: (0, 0),
             message: None,
             page: 30,
@@ -351,9 +353,9 @@ impl Ed {
         let marker = list_marker(&line).map_or(line.len() - t.len(), str::len);
         let last = body.rsplit(' ').next().unwrap_or("");
         // "e.g." and "..." aren't the end of a sentence
-        let (head, tail) = if n > WRAP / 2 && body.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
+        let (head, tail) = if n > self.width / 2 && body.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
             (body, String::new())
-        } else if n > WRAP {
+        } else if n > self.width {
             match body.rfind(' ').filter(|&i| i > marker) {
                 Some(i) => (&body[..i], format!("{} ", &body[i + 1..])),
                 None => return,

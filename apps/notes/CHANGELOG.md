@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.7.0 | Line numbers in their own gutter, apart from the text by a thin line, the cursor's line marked; the text uses the window's width with margins that grow in full screen, and typing breaks lines where they'd wrap on screen |
 | 1.6.0 | The `**` and `*` around bold and italic words hide until the cursor is on the line, like a heading's `#`s |
 | 1.5.0 | Line numbers, relative by default (`:set nu`, `:set rnu`, `:set nonu`, kept for next time); `%` goes to the matching bracket (also `d%`, `y%`); `*` and `#` find the word under the cursor; `dF`/`dT` keep the character under the cursor, like vim |
 | 1.4.0 | Mind maps fold: `z` folds the lit branch (it shows how many it hides, `+4`) or opens it, `Z` folds every main branch or opens them all; adding a branch under a folded one opens it |
