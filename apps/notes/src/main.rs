@@ -845,6 +845,12 @@ impl App {
             self.focus = Focus::List;
             return;
         }
+        // Esc in Normal with the list hidden: nothing to go back to, so hide Notes (like :q)
+        if normal && !self.side && (key == Key::Escape || (ctrl && key == Key::Char('['))) {
+            self.save();
+            self.quit = true;
+            return;
+        }
         // gm: the note as a mind map
         if o.ed.mode == Mode::Normal && o.ed.pending() == "g" && key == Key::Char('m') {
             o.ed.key(K::Esc);
