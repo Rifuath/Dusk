@@ -1842,6 +1842,14 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
         fg(&list, p.overlay1, 0, all);
     }
     let maths = style_spans(app, &list, text, &spans, raw, px, p.text);
+    // the ** and * around bold and italic words show only on the cursor's line, like a heading's #s
+    if !here && kind != md::Kind::Code {
+        for s in spans.iter().filter(|s| matches!(s.style, md::Style::Bold | md::Style::Italic)) {
+            for m in spans.iter().filter(|m| m.style == md::Style::Mark && (m.end == s.start || m.start == s.end)) {
+                squash(&list, text, (m.start, m.end), 0.0, (px, px * 0.3));
+            }
+        }
+    }
     if let (Some((at, _)), false, false) = (md::task(text), marker, kind == md::Kind::Code) {
         squash(&list, text, (at, at + 6), TICK_W, (px, px * 0.3));
     }
