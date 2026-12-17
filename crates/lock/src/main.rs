@@ -343,41 +343,9 @@ fn follow_media(tx: Sender<Msg>) -> Option<u32> {
     Some(pid)
 }
 
-/// Album art from an MPRIS artUrl (file:// directly, http(s) downloaded once into the cache).
+/// Album art from an MPRIS artUrl.
 fn cover(url: &str) -> Option<image::RgbaImage> {
-    let path = if let Some(p) = url.strip_prefix("file://") {
-        std::path::PathBuf::from(percent_decode(p))
-    } else if url.starts_with("http") {
-        let dir = dusk_core::sys::cache_dir().join("covers");
-        let _ = std::fs::create_dir_all(&dir);
-        let name: String = url.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(48).collect();
-        let p = dir.join(name);
-        if !p.exists() && !dusk_core::sys::run_ok("curl", &["-sfL", "--max-time", "4", "-o", p.to_str()?, url]) {
-            return None;
-        }
-        p
-    } else {
-        return None;
-    };
-    Some(image::open(path).ok()?.thumbnail(128, 128).to_rgba8())
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
+    Some(image::open(dusk_core::sys::cover_file(url)?).ok()?.thumbnail(128, 128).to_rgba8())
 }
 
 #[cfg(test)]
@@ -389,10 +357,5 @@ mod tests {
         assert_eq!(player_name("spotify"), "Spotify");
         assert_eq!(player_name("firefox.instance_1_42"), "Firefox");
         assert_eq!(player_name(""), "Media");
-    }
-
-    #[test]
-    fn decodes_and_formats() {
-        assert_eq!(percent_decode("/a%20b.jpg"), "/a b.jpg");
     }
 }

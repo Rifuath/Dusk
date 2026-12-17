@@ -397,9 +397,87 @@ pub fn poke_bar() {
     let _ = Command::new("pkill").args(["-USR1", "-x", "dusk-bar"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// Album art from an MPRIS artUrl, as a file: file:// as it is; http(s) and data: (mpv puts
+/// the cover in the URL itself) written into the cache once.
+pub fn cover_file(url: &str) -> Option<std::path::PathBuf> {
+    if let Some(p) = url.strip_prefix("file://") {
+        return Some(std::path::PathBuf::from(percent_decode(p)));
+    }
+    if !url.starts_with("http") && !url.starts_with("data:") {
+        return None;
+    }
+    let dir = cache_dir().join("covers");
+    let _ = fs::create_dir_all(&dir);
+    let name = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    let p = dir.join(name);
+    if p.exists() {
+        return Some(p);
+    }
+    if url.starts_with("http") {
+        return run_ok("curl", &["-sfL", "--max-time", "4", "-o", p.to_str()?, url]).then_some(p);
+    }
+    let (_, data) = url.split_once(";base64,")?;
+    fs::write(&p, base64(data)?).ok()?;
+    Some(p)
+}
+
+/// Standard base64 (padding and line breaks allowed); None on anything else.
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = acc << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn covers_in_the_url() {
+        assert_eq!(base64("aGk=").unwrap(), b"hi");
+        assert_eq!(base64("SGVsbG8sIHdvcmxk").unwrap(), b"Hello, world");
+        assert!(base64("a*b").is_none());
+        assert_eq!(percent_decode("/a%20b.jpg"), "/a b.jpg");
+    }
+
     #[test]
     fn bt_battery_line() {
         assert_eq!(parse_bt_battery("\tName: Buds\n\tBattery Percentage: 0x07 (7)\n"), Some(7));

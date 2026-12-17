@@ -762,44 +762,12 @@ fn follow_players(tx: Sender<Cmd>) {
     });
 }
 
-/// Album art from an MPRIS artUrl (file:// directly, http(s) downloaded once into the cache).
+/// Album art from an MPRIS artUrl.
 fn cover(url: &str) -> Option<cairo::ImageSurface> {
     if url.is_empty() {
         return None;
     }
-    let path = if let Some(p) = url.strip_prefix("file://") {
-        std::path::PathBuf::from(percent_decode(p))
-    } else if url.starts_with("http") {
-        let dir = sys::cache_dir().join("covers");
-        let _ = std::fs::create_dir_all(&dir);
-        let name: String = url.chars().filter(|c| c.is_ascii_alphanumeric()).rev().take(48).collect();
-        let p = dir.join(name);
-        if !p.exists() && !sys::run_ok("curl", &["-sfL", "--max-time", "4", "-o", p.to_str()?, url]) {
-            return None;
-        }
-        p
-    } else {
-        return None;
-    };
-    load_raster(&path)
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
+    load_raster(&sys::cover_file(url)?)
 }
 
 /// JPEG/PNG via the image crate, scaled to fit 128 px.
@@ -1058,7 +1026,6 @@ mod tests {
     #[test]
     fn markup() {
         assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
-        assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
         }
 
     #[test]
