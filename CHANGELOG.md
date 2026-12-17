@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.58.0 | Quick settings: the music card shows how far in you are, with the time and length; the played part waves while it plays; `H`/`L` on the music buttons seek 10 s back or on, and a click on the line goes there |
 | 0.57.0 | Bar: a long song title scrolls round end to end while it plays, in a fixed room so the bar doesn't jump; paused, it ends in … |
 | 0.56.3 | LocalSend: sending a big file shows how far it is as it goes (percent, size sent, speed, time left) on the bar and in the notification, and no longer loads the whole file into memory first |
 | 0.56.2 | Wi-Fi: Share shows as soon as you connect, not only after opening the popup again; networks that need a password show the signal icon with a lock under it instead of a separate lock |
