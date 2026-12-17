@@ -10,6 +10,9 @@
 
 use crate::{md, table};
 
+/// The text column, in characters: typing past it (or a sentence past half of it) starts a new line.
+const WRAP: usize = 72;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Normal,
@@ -241,6 +244,9 @@ impl Ed {
                 cs.insert(self.col, c);
                 self.set_line(r, &cs);
                 self.col += 1;
+                if c == ' ' && self.col == cs.len() {
+                    self.wrap();
+                }
             }
             K::Tab if self.in_table() => self.table_key(false),
             K::Enter if self.in_table() => self.table_key(true),
@@ -328,6 +334,43 @@ impl Ed {
             _ => return Effect::None,
         }
         Effect::Changed
+    }
+
+    /// Typing at the end of a long line: a sentence's end past half the text column, or any word
+    /// past all of it, goes on to a new line (lists carry on under their text, quotes stay quotes).
+    /// Headings, tables, formulas and code are left as they are.
+    fn wrap(&mut self) {
+        let r = self.row;
+        let line = self.lines[r].clone();
+        let t = line.trim_start();
+        if t.starts_with(['#', '|']) || t.starts_with("```") || t.starts_with("$$") || md::fences(&self.lines)[r] {
+            return;
+        }
+        let body = line.trim_end();
+        let n = body.chars().count();
+        let marker = list_marker(&line).map_or(line.len() - t.len(), str::len);
+        let last = body.rsplit(' ').next().unwrap_or("");
+        // "e.g." and "..." aren't the end of a sentence
+        let (head, tail) = if n > WRAP / 2 && body.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
+            (body, String::new())
+        } else if n > WRAP {
+            match body.rfind(' ').filter(|&i| i > marker) {
+                Some(i) => (&body[..i], format!("{} ", &body[i + 1..])),
+                None => return,
+            }
+        } else {
+            return;
+        };
+        let carry = match list_marker(&line) {
+            Some(m) if m.trim_start().starts_with('>') => m.to_string(),
+            Some(m) => " ".repeat(m.chars().count()),
+            None => line[..line.len() - t.len()].to_string(),
+        };
+        let next = format!("{carry}{tail}");
+        self.col = next.chars().count();
+        self.lines[r] = head.to_string();
+        self.lines.insert(r + 1, next);
+        self.row += 1;
     }
 
     fn in_table(&self) -> bool {
@@ -1349,6 +1392,21 @@ mod tests {
             };
             e.key(k);
         }
+    }
+
+    #[test]
+    fn long_lines_go_on_to_the_next() {
+        let mut e = ed("");
+        keys(&mut e, "iThis sentence is long enough to end its line here. And on.");
+        assert_eq!(e.lines, ["This sentence is long enough to end its line here.", "And on."]);
+        let mut e = ed("");
+        keys(&mut e, "i- a list item that keeps on going and going, e.g. like this one does ");
+        assert_eq!(e.lines.len(), 1, "e.g. isn't a sentence's end");
+        keys(&mut e, "and still more words until it is past seventy two ");
+        assert!(e.lines[0].chars().count() <= 72 && e.lines[1].starts_with("  ") && !e.lines[1].starts_with("  -"), "{:?}", e.lines);
+        let mut e = ed("");
+        keys(&mut e, "i## A heading that is long enough to be past half of the column. Yes ");
+        assert_eq!(e.lines.len(), 1);
     }
 
     #[test]
