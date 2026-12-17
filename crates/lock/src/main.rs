@@ -127,6 +127,8 @@ fn run() -> Res<()> {
     let player = if cfg.lock.show_media { follow_media(tx.clone()) } else { None };
 
     let service = pam_service();
+    // while dusk-osd's card is up we let it sit above us; then we go back on top
+    let mut osd_until: Option<Instant> = None;
     loop {
         let now = Local::now();
         let to_minute = Duration::from_millis(((60 - now.second() as u64) * 1000).saturating_sub(now.nanosecond() as u64 / 1_000_000) + 30);
@@ -135,7 +137,16 @@ fn run() -> Res<()> {
         if !shaking {
             ui.shake = None;
         }
-        let wait = if shaking { Duration::from_millis(16) } else { to_minute };
+        let mut wait = if shaking { Duration::from_millis(16) } else { to_minute };
+        if let Some(t) = osd_until {
+            if t <= Instant::now() {
+                osd_until = None;
+                xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+                xc.conn.flush()?;
+            } else {
+                wait = wait.min(t - Instant::now());
+            }
+        }
         let msg = match rx.recv_timeout(wait) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
@@ -155,13 +166,21 @@ fn run() -> Res<()> {
                 xc.put_surface(win, gc, &bg, 0, 0)?;
                 redraw = true;
             }
-            Some(Msg::X(Event::VisibilityNotify(v))) if v.state != Visibility::UNOBSCURED => {
+            Some(Msg::X(Event::VisibilityNotify(v))) if v.state != Visibility::UNOBSCURED && osd_until.is_none() => {
                 // Something popped up over us (a notification, a picker) — stay on top.
                 xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
                 xc.conn.flush()?;
             }
             Some(Msg::X(Event::KeyPress(e))) => {
                 let (k, ctrl) = keymap.lookup(e.detail, e.state);
+                // the lock grabs the keyboard, so i3's media bindings never fire: hand them to dusk-osd
+                if let Key::Media(what, how) = k {
+                    if let Ok(mut c) = std::process::Command::new("dusk-osd").args([what, how]).spawn() {
+                        std::thread::spawn(move || c.wait()); // no zombies left behind
+                    }
+                    osd_until = Some(Instant::now() + Duration::from_millis(1700)); // dusk-osd shows its card 1.5 s
+                    continue;
+                }
                 if ui.status == Status::Checking {
                     continue;
                 }
