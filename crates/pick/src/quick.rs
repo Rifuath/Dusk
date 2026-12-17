@@ -37,7 +37,7 @@ use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const W: f64 = 356.0;
 /// The grid of tiles: two columns, rows 8 apart, groups of two rows 16 apart.
@@ -46,7 +46,7 @@ const TILE_H: f64 = 56.0;
 const COL: f64 = 162.0;
 const GAP: f64 = 8.0;
 const SLIDER_H: f64 = 40.0;
-const MEDIA_H: f64 = 64.0;
+const MEDIA_H: f64 = 88.0;
 const LAST_H: f64 = 52.0;
 /// Width of the › area on tiles that have a details page.
 const MORE_W: f64 = 28.0;
@@ -147,6 +147,73 @@ struct Media {
     playing: bool,
     title: String,
     artist: String,
+    /// seconds in, and how long (0: a stream, no end), as read at `at`
+    pos: f64,
+    len: f64,
+    at: Instant,
+}
+
+impl Media {
+    /// Where it is now: counted on from the last read while it plays.
+    fn now(&self) -> f64 {
+        let p = self.pos + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
+        if self.len > 0.0 { p.min(self.len) } else { p }
+    }
+}
+
+/// ms until the music card's next frame (0: nothing moves, the thread sleeps); set as it's drawn.
+static FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAMES: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+fn spawn_frames(tx: Sender<Msg>) {
+    let t = std::thread::spawn(move || loop {
+        let ms = FRAME_MS.swap(0, Ordering::Relaxed);
+        if ms == 0 {
+            std::thread::park();
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+        if tx.send(Msg::Frame).is_err() {
+            return;
+        }
+    });
+    let _ = FRAMES.set(t.thread().clone());
+}
+
+/// A drawn frame asks for the next one, `ms` from now.
+fn next_frame(ms: u64) {
+    FRAME_MS.store(ms, Ordering::Relaxed);
+    if let Some(t) = FRAMES.get() {
+        t.unpark();
+    }
+}
+
+/// Seek by `by` seconds, or to `to` seconds.
+fn seek(st: &mut State, by: Option<f64>, to: Option<f64>) -> bool {
+    let Some(m) = st.media.as_mut().filter(|m| m.len > 0.0) else { return false };
+    let at = to.unwrap_or_else(|| m.now() + by.unwrap_or(0.0)).clamp(0.0, m.len);
+    sys::run_ok("playerctl", &["position", &format!("{at:.1}")]);
+    (m.pos, m.at) = (at, Instant::now());
+    true
+}
+
+/// The progress line of the music card (card top `y`): x from, x to, centre y.
+fn strip(y: f64) -> (f64, f64, f64) {
+    (EDGE + 12.0 + 44.0, W - EDGE - 12.0 - 44.0, y + 72.0)
+}
+
+/// Where in the song a click at (x, y) is, if it's on the progress line.
+fn strip_at(st: &State, rows: &[Vec<(Item, x::Rect)>], x: f64, y: f64) -> Option<f64> {
+    let m = st.media.as_ref().filter(|m| m.len > 0.0)?;
+    let card = rows.iter().flatten().find(|(i, _)| *i == Item::Prev)?.1.y as f64 - 15.0;
+    let (x0, x1, cy) = strip(card);
+    ((y - cy).abs() <= 10.0 && x >= x0 - 6.0 && x <= x1 + 6.0).then(|| ((x - x0) / (x1 - x0)).clamp(0.0, 1.0) * m.len)
+}
+
+/// 3:07, 1:02:33
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
 /// Everything the panel shows, read once when it opens and updated as you change things.
@@ -251,14 +318,15 @@ impl State {
 }
 
 fn media() -> Option<Media> {
-    let s = sys::output("playerctl", &["metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}"]);
+    let s = sys::output("playerctl", &["metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{position}}\t{{mpris:length}}"]);
     let f: Vec<&str> = s.trim_end_matches('\n').split('\t').collect();
     let get = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
     let (player, status, artist, title) = (get(0), get(1), get(2), get(3));
     if player.is_empty() || status == "Stopped" || (title.is_empty() && artist.is_empty()) {
         return None;
     }
-    Some(Media { player, playing: status == "Playing", title, artist })
+    let secs = |i: usize| get(i).parse::<f64>().map_or(0.0, |us| us / 1e6);
+    Some(Media { player, playing: status == "Playing", title, artist, pos: secs(4), len: secs(5), at: Instant::now() })
 }
 
 /// What a press on the main page leads to.
@@ -291,6 +359,8 @@ enum Msg {
     Gpu(gpu::State),
     /// msi-ec's state (every couple of seconds while the Fans page is open).
     Msi(Option<msi::State>),
+    /// Time for the music card to move on (only sent while something plays).
+    Frame,
 }
 
 /// Focusable things, row by row (rows drive j / k; columns drive h / l).
@@ -380,6 +450,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             }
         });
     }
+    spawn_frames(tx.clone());
     let (mut row, mut col) = (0usize, 0usize);
     let mut dragging: Option<Item> = None;
     let mut detail: Option<Detail> = page.map(|pg| Detail { direct: true, ..open_page(pg, &mut st, &tx, &p) });
@@ -427,6 +498,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                     }
                 } else {
                     let slider = matches!(focused, Item::Vol | Item::Light);
+                    let music = matches!(focused, Item::Prev | Item::Play | Item::Next);
                     match k {
                         Key::Escape | Key::Char('q') => break,
                         Key::Char('c') | Key::Char('[') if ctrl => break,
@@ -434,6 +506,8 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                         Key::Right | Key::Char('l') if slider => redraw = nudge(&mut st, focused, 5),
                         Key::Char('H') if slider => redraw = nudge(&mut st, focused, -1),
                         Key::Char('L') if slider => redraw = nudge(&mut st, focused, 1),
+                        Key::Char('H') if music => redraw = seek(&mut st, Some(-10.0), None),
+                        Key::Char('L') if music => redraw = seek(&mut st, Some(10.0), None),
                         Key::Left | Key::Char('h') => col = col.saturating_sub(1),
                         Key::Right | Key::Char('l') => col = (col + 1).min(rows[row].len() - 1),
                         Key::Down | Key::Char('j') => {
@@ -490,6 +564,9 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                         Flow::Close => break,
                     }
                     redraw = true;
+                } else if let Some(at) = strip_at(&st, &rows, x, y).filter(|_| e.detail == 1) {
+                    // a click on the music's progress goes there
+                    redraw = seek(&mut st, None, Some(at));
                 } else {
                     let Some((r, c)) = hit(&rows, x, y) else { continue };
                     (row, col) = (r, c);
@@ -564,6 +641,15 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                 }
             }
             Msg::X(_) => {}
+            Msg::Frame => {
+                // now and then, read it again: the next song, or a seek from elsewhere
+                if st.media.as_ref().is_some_and(|m| m.at.elapsed() > Duration::from_secs(3)) {
+                    if let Some(m) = media() {
+                        st.media = Some(m);
+                    }
+                }
+                redraw = detail.is_none();
+            }
             Msg::HsLimit(n) => {
                 if st.hsp.dirty && n == st.hsp.change {
                     commit_hs_limit(&mut st, &tx);
@@ -686,7 +772,7 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             }
             return;
         }
-        Msg::X(_) | Msg::NeedSudo(_) | Msg::HsLimit(_) => return,
+        Msg::X(_) | Msg::NeedSudo(_) | Msg::HsLimit(_) | Msg::Frame => return,
     }
     // keep the cursor on the same network / device when the list changes under it
     if let (Some(d), Some(k)) = (d, keep) {
@@ -2032,7 +2118,7 @@ fn render(k: &Kit, st: &State, rows: &[Vec<(Item, x::Rect)>], h: u16, focus: (us
     // the media card sits behind its three buttons
     if let Some(m) = &st.media {
         if let Some((_, b)) = rows.iter().flatten().find(|(i, _)| *i == Item::Prev) {
-            draw_media(&cr, k, m, b.y as f64 - 15.0);
+            draw_media(&cr, k, m, b.y as f64 - 15.0, st.saver);
         }
     }
     let mut foot = (String::new(), p.subtext0, vec![]);
@@ -2095,10 +2181,10 @@ fn main_foot(it: Item, st: &State, p: &Palette) -> (String, Rgb, Vec<(&'static s
             _ => ("Volume".into(), p.subtext0, vec![("h/l", "change"), ("m", "mute"), all]),
         },
         Item::Light => ("Brightness".into(), p.subtext0, vec![("h/l", "change"), all]),
-        Item::Prev | Item::Next => (if it == Item::Prev { "Previous" } else { "Next" }.into(), p.subtext0, vec![("⏎", "skip"), all]),
+        Item::Prev | Item::Next => (if it == Item::Prev { "Previous" } else { "Next" }.into(), p.subtext0, vec![("⏎", "skip"), ("H/L", "seek"), all]),
         Item::Play => {
             let on = st.media.as_ref().is_some_and(|m| m.playing);
-            (if on { "Playing" } else { "Paused" }.into(), p.subtext0, vec![("⏎", if on { "pause" } else { "play" }), all])
+            (if on { "Playing" } else { "Paused" }.into(), p.subtext0, vec![("⏎", if on { "pause" } else { "play" }), ("H/L", "seek"), all])
         }
         Item::Shot | Item::Settings | Item::Lock | Item::Power => (last(it, p).1.into(), p.subtext0, vec![("⏎", if it == Item::Lock { "lock" } else { "open" }), all]),
         _ => {
@@ -2239,7 +2325,7 @@ fn draw_slider(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h):
     k.right(cr, &if muted { "muted".to_string() } else { format!("{val} %") }, x + w - 12.0, cy, if muted { k.quiet } else { p.text });
 }
 
-fn draw_media(cr: &cairo::Context, k: &Kit, m: &Media, y: f64) {
+fn draw_media(cr: &cairo::Context, k: &Kit, m: &Media, y: f64, still: bool) {
     let p = &k.p;
     fill_rounded(cr, EDGE, y, W - EDGE * 2.0, MEDIA_H, RAD, k.card);
     let spotify = m.player.to_lowercase().contains("spotify");
@@ -2250,6 +2336,43 @@ fn draw_media(cr: &cairo::Context, k: &Kit, m: &Media, y: f64) {
     k.b.draw_clipped(cr, if m.title.is_empty() { "Unknown title" } else { &m.title }, tx, y + 24.0, tw, p.text);
     let by = if m.artist.is_empty() { m.player.split('.').next().unwrap_or("") } else { &m.artist };
     k.s.draw_clipped(cr, by, tx, y + 42.0, tw, k.quiet);
+
+    // how far in: the played part waves while it plays (flat when paused or saving power)
+    let (x0, x1, cy) = strip(y);
+    let now = m.now();
+    let at = if m.len > 0.0 { x0 + (x1 - x0) * (now / m.len).clamp(0.0, 1.0) } else { x1 };
+    k.s.draw(cr, &clock(now), EDGE + 12.0, cy, k.quiet);
+    let end = if m.len > 0.0 { clock(m.len) } else { "live".into() };
+    k.s.draw(cr, &end, W - EDGE - 12.0 - k.s.measure(cr, &end).0, cy, k.quiet);
+    cr.set_line_width(3.0);
+    cr.set_line_cap(cairo::LineCap::Round);
+    if at < x1 {
+        let (r, g, b) = p.surface1.f();
+        cr.set_source_rgb(r, g, b);
+        cr.move_to(at, cy);
+        cr.line_to(x1, cy);
+        let _ = cr.stroke();
+    }
+    let wave = m.playing && !still;
+    let phase = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) * std::f64::consts::TAU * 0.7;
+    let (r, g, b) = c.f();
+    cr.set_source_rgb(r, g, b);
+    cr.move_to(x0, cy);
+    let mut x = x0;
+    while x < at {
+        x = (x + 1.0).min(at);
+        // the wave flattens out into the knob, so the knob sits on the line
+        let fade = ((at - x) / 8.0).min(1.0);
+        cr.line_to(x, cy + if wave { 2.5 * fade * ((x - x0) / 14.0 * std::f64::consts::TAU - phase).sin() } else { 0.0 });
+    }
+    let _ = cr.stroke();
+    if m.len > 0.0 {
+        cr.arc(at, cy, 7.0 / 2.0 + 1.5, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+    if m.playing {
+        next_frame(if wave { 50 } else { 1000 });
+    }
 }
 
 /// A details page: its switch in the header, rows (or a QR code), a text field when typing,
@@ -2430,7 +2553,7 @@ mod tests {
             mic: None,
             vol: Some((40, false)),
             light: light.then_some(50),
-            media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into() }),
+            media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into(), pos: 74.0, len: 230.0, at: Instant::now() }),
             nets: vec![],
             scanning: false,
             devs: vec![],
