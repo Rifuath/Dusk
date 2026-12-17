@@ -14,22 +14,22 @@ use std::process::{Command, Stdio};
 
 const ICON: &str = "document-send";
 
-/// POST `body` (or a file) to `url`; returns (status, response body).
-fn post(url: &str, body: Option<&[u8]>, file: Option<&PathBuf>, timeout: u32) -> Res<(u16, String)> {
+/// curl with what every request here needs: -k, a timeout, our certificate, the status code last.
+fn curl(timeout: u32) -> Command {
     let mut c = Command::new("curl");
     c.args(["-sk", "-X", "POST", "--max-time", &timeout.to_string(), "--connect-timeout", "5", "-w", "\n%{http_code}"]);
     // show who we are: the receiver checks our certificate against the fingerprint we sent
     if let Some((cert, key)) = crate::tls::files() {
         c.arg("--cert").arg(cert).arg("--key").arg(key);
     }
-    match (body, file) {
-        (_, Some(f)) => {
-            c.args(["-H", "Content-Type: application/octet-stream", "--data-binary"]).arg(format!("@{}", f.display()));
-        }
-        (Some(_), _) => {
-            c.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
-        }
-        _ => {}
+    c
+}
+
+/// POST a JSON `body` (or nothing) to `url`; returns (status, response body).
+fn post(url: &str, body: Option<&[u8]>, timeout: u32) -> Res<(u16, String)> {
+    let mut c = curl(timeout);
+    if body.is_some() {
+        c.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
     }
     let mut child = c.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     if let (Some(b), Some(mut i)) = (body, child.stdin.take()) {
@@ -39,6 +39,41 @@ fn post(url: &str, body: Option<&[u8]>, file: Option<&PathBuf>, timeout: u32) ->
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (resp, code) = text.rsplit_once('\n').unwrap_or(("", &text));
     Ok((code.trim().parse().unwrap_or(0), resp.to_string()))
+}
+
+/// Upload a file, fed to curl a piece at a time (`--data-binary @file` read it all into memory
+/// first, and said nothing until it was through); `on(bytes so far)` after every piece.
+fn upload(url: &str, path: &PathBuf, size: u64, mut on: impl FnMut(u64)) -> Res<u16> {
+    let mut c = curl(24 * 3600);
+    // a known length, not chunked (LocalSend apps want Content-Length), and no 100-continue wait
+    c.args(["-T", "-", "-H", "Content-Type: application/octet-stream", "-H", "Transfer-Encoding:", "-H", "Expect:"]);
+    c.arg("-H").arg(format!("Content-Length: {size}"));
+    let mut file = std::fs::File::open(path)?;
+    let mut child = c.arg(url).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let (mut buf, mut done) = (vec![0u8; 256 * 1024], 0u64);
+    while done < size {
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 || stdin.write_all(&buf[..n]).is_err() {
+            break; // the file shrank, or curl gave up (its code says why)
+        }
+        done += n as u64;
+        on(done);
+    }
+    drop(stdin);
+    let out = child.wait_with_output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let code = text.rsplit_once('\n').map_or(&*text, |(_, c)| c).trim().parse().unwrap_or(0);
+    Ok(if done < size && code == 200 { 0 } else { code })
+}
+
+/// "4 s", "3 min", "1 h 5 min"
+fn left(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs.div_ceil(60)),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 /// Takes the progress off the bar however the sending ends.
@@ -81,12 +116,12 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
     let total: u64 = paths.keys().map(|k| metas[k].size).sum();
     let cats: Vec<&str> = paths.keys().map(|k| sort::category(&metas[k].file_name, &metas[k].file_type)).collect();
     let what = if paths.is_empty() { "a message".to_string() } else { format!("{} ({})", sort::describe(&cats), sort::human(total)) };
-    let n = note::show(None, ICON, &format!("Waiting for {to}…"), &format!("Offering {what}. They need to accept."), 120);
+    let n_id = note::show(None, ICON, &format!("Waiting for {to}…"), &format!("Offering {what}. They need to accept."), 120);
 
     let offer = serde_json::to_vec(&Prepare { info: me, files: metas.clone() })?;
-    let (code, body) = post(&peer.url("prepare-upload"), Some(&offer), None, 120)?;
+    let (code, body) = post(&peer.url("prepare-upload"), Some(&offer), 120)?;
     let say = |title: &str, body: &str| {
-        note::show(n, ICON, title, body, 8);
+        note::show(n_id, ICON, title, body, 8);
     };
     let prepared: Prepared = match code {
         200 => serde_json::from_str(&body)?,
@@ -121,20 +156,33 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
     ids.sort_by_key(|k| metas[*k].size);
     let mut sent = 0u64;
     let _progress = Progress;
+    let start = std::time::Instant::now();
+    let mut last: Option<std::time::Instant> = None;
     for (i, id) in ids.iter().enumerate() {
         let m = &metas[*id];
-        let pct = (sent * 100).checked_div(total).unwrap_or(0);
-        now::set_transfer(Some(&now::Transfer {
-            title: format!("{} to {to}", sort::describe(&cats)),
-            detail: format!("{} of {} · {}", i + 1, ids.len(), m.file_name),
-            percent: (i > 0).then_some(pct.min(100) as u8),
-            receiving: false,
-        }));
-        note::show(n, ICON, &format!("Sending to {to}"), &format!("{} of {} · {} · {pct}%", i + 1, ids.len(), m.file_name), 600);
         let url = format!("{}?sessionId={}&fileId={}&token={}", peer.url("upload"), prepared.session_id, id, prepared.files[*id]);
-        let (code, _) = post(&url, None, Some(&paths[*id]), 24 * 3600)?;
+        // the whole transfer, by bytes, about once a second: the bar, and the notification
+        let code = upload(&url, &paths[*id], m.size, |n| {
+            if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(900)) && n < m.size {
+                return;
+            }
+            last = Some(std::time::Instant::now());
+            let done = sent + n;
+            let pct = (done * 100).checked_div(total).unwrap_or(0).min(100);
+            let secs = start.elapsed().as_secs_f64();
+            let speed = if secs > 1.0 { done as f64 / secs } else { 0.0 };
+            let eta = if speed > 0.0 { format!(" · {}/s · {} left", sort::human(speed as u64), left(((total - done) as f64 / speed) as u64)) } else { String::new() };
+            let files = if ids.len() > 1 { format!("{} of {} · ", i + 1, ids.len()) } else { String::new() };
+            now::set_transfer(Some(&now::Transfer {
+                title: format!("{} to {to}", sort::describe(&cats)),
+                detail: format!("{files}{} of {}", sort::human(done), sort::human(total)),
+                percent: Some(pct as u8),
+                receiving: false,
+            }));
+            note::show(n_id, ICON, &format!("Sending to {to} · {pct}%"), &format!("{files}{}\n{} of {}{eta}", m.file_name, sort::human(done), sort::human(total)), 600);
+        })?;
         if code != 200 {
-            let _ = post(&format!("{}?sessionId={}", peer.url("cancel"), prepared.session_id), Some(b""), None, 5);
+            let _ = post(&format!("{}?sessionId={}", peer.url("cancel"), prepared.session_id), Some(b""), 5);
             say(
                 &format!("Sending to {to} stopped"),
                 &format!("{} didn't go through ({}).", m.file_name, if code == 0 { "connection lost".into() } else { code.to_string() }),
