@@ -3515,4 +3515,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn taking_a_branch_out_needs_x_twice() {
+        let (mut app, dir) = rich("xx");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.open_map();
+        see(&mut app, None);
+        app.key(Key::Char('l'), false, &tx);
+        let before = app.open.as_ref().unwrap().ed.lines.clone();
+        app.key(Key::Char('x'), false, &tx);
+        assert_eq!(app.open.as_ref().unwrap().ed.lines, before, "one x only asks");
+        app.key(Key::Char('j'), false, &tx);
+        app.key(Key::Char('k'), false, &tx);
+        app.key(Key::Char('x'), false, &tx);
+        assert_eq!(app.open.as_ref().unwrap().ed.lines, before, "another key in between: asks again");
+        app.key(Key::Char('x'), false, &tx);
+        assert!(app.open.as_ref().unwrap().ed.lines.len() < before.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

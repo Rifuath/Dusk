@@ -7,7 +7,7 @@ use dusk_notes::map::{self, Node, Place};
 pub const KEYS: &[Keys] = &[
     ("Move", &[("h/j/k/l", "to a branch"), ("g", "to the middle"), ("⏎", "open its line"), ("+", "bigger"), ("-", "smaller"), ("0", "fit it again")]),
     ("Fold", &[("z", "fold or open it"), ("Z", "fold all or open all")]),
-    ("Change it", &[("Tab", "a branch under it"), ("o", "one next to it"), ("i", "rename"), ("Space", "tick a task"), ("x", "take it out"), ("u", "undo")]),
+    ("Change it", &[("Tab", "a branch under it"), ("o", "one next to it"), ("i", "rename"), ("Space", "tick a task"), ("x x", "take it out"), ("u", "undo")]),
     ("Anywhere", &[("Ctrl+B", "list on or off"), ("?", "all keys"), ("Esc", "back to the note")]),
 ];
 
@@ -30,6 +30,8 @@ pub struct MapView {
     /// Folded branches, by their line (only while the map is open).
     /// shortcut: lines shift when branches are added above, so a fold can move to its neighbour; key by text if that bites.
     folded: Vec<Option<usize>>,
+    /// x pressed once on this branch (by its line): x again takes it out.
+    armed: Option<usize>,
 }
 
 impl MapView {
@@ -60,7 +62,7 @@ impl App {
     pub fn open_map(&mut self) {
         let Some(o) = &mut self.open else { return };
         o.ed.key(K::Esc);
-        self.map = Some(MapView { sel: None, typing: None, cam: (0.0, 0.0), follow: true, zoom: 0.0, at: vec![], scale: 1.0, mid: (0.0, 0.0), drag: None, folded: vec![] });
+        self.map = Some(MapView { sel: None, typing: None, cam: (0.0, 0.0), follow: true, zoom: 0.0, at: vec![], scale: 1.0, mid: (0.0, 0.0), drag: None, folded: vec![], armed: None });
         self.focus = Focus::Editor;
         // where the cursor is in the note: the last branch that starts before it
         let row = self.open.as_ref().map_or(0, |o| o.ed.row);
@@ -143,6 +145,8 @@ impl App {
         let nodes = self.nodes();
         let at = self.lit(&nodes);
         let Some(m) = &mut self.map else { return };
+        // taking a branch out needs x twice: anything else lets it be
+        let armed = m.armed.take().filter(|_| key == Key::Char('x') || key == Key::Delete);
         let way = match key {
             Key::Char(c @ ('h' | 'j' | 'k' | 'l')) if !ctrl => Some(c),
             Key::Left => Some('h'),
@@ -202,6 +206,13 @@ impl App {
                     o.ed.tick(l);
                     self.save();
                 }
+            }
+            Key::Char('x') | Key::Delete if at != 0 && armed != nodes[at].line => {
+                m.armed = nodes[at].line;
+                // with what's under it, folded away or not
+                let under = map::parse(self.open.as_ref().map_or(&[][..], |o| &o.ed.lines), "").iter().filter(|n| n.line.is_some_and(|l| l > nodes[at].line.unwrap_or(0) && l < nodes[at].end)).count();
+                let what = if under > 0 { format!(" and the {under} under it") } else { String::new() };
+                self.say(format!("x again takes out “{}”{what}", nodes[at].text), false);
             }
             Key::Char('x') | Key::Delete if at != 0 => {
                 if let Some(o) = &mut self.open {
