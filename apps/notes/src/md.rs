@@ -247,8 +247,8 @@ fn inline(text: &str, from: usize, out: &mut Vec<Span>) {
             }
         }
         // 2026-12-20
-        if b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit()) && rest.len() >= 10 {
-            let d = &rest[..10];
+        // get(..10): a "1…" has no char boundary at byte 10 (slicing it crashed Notes)
+        if let Some(d) = rest.get(..10).filter(|_| b[i].is_ascii_digit() && (i == 0 || !b[i - 1].is_ascii_digit())) {
             if chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok() && rest.as_bytes().get(10).is_none_or(|c| !c.is_ascii_digit()) {
                 out.push(Span { start: i, end: i + 10, style: Style::Date });
                 i += 10;
@@ -332,6 +332,7 @@ mod tests {
         assert!(s.contains(&("f", Style::Link)));
         assert!(s.contains(&("https://x.y", Style::Link)));
         assert!(s.contains(&("2026-12-20", Style::Date)));
+        styled("steps 1…10 and 12345678…"); // a digit near a wide char: no crash
         assert!(!s.iter().any(|(t, _)| t.contains("case")));
     }
 
