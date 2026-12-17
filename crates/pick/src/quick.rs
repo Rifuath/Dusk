@@ -1682,6 +1682,7 @@ fn detail_key(d: &mut Detail, st: &mut State, k: Key, ctrl: bool, tx: &Sender<Ms
 
 /// Turn a connect attempt's result into messages.
 fn report(tx: &Sender<Msg>, it: sources::Item, out: Outcome, ok: String, kind: Kind, p: &Palette) {
+    let joined = ok.starts_with("Connected") && matches!(out, Outcome::Close | Outcome::Reload);
     match out {
         Outcome::NeedPassword => {
             let _ = tx.send(Msg::NeedNetPassword(it));
@@ -1697,7 +1698,17 @@ fn report(tx: &Sender<Msg>, it: sources::Item, out: Outcome, ok: String, kind: K
     sys::poke_bar();
     match kind {
         Kind::Wifi => {
-            let _ = tx.send(Msg::Wifi(sys::wifi_status()));
+            // NetworkManager marks the network in use a moment after nmcli returns: wait for it
+            // (up to 3 s), or Share only shows up once the popup is opened again
+            let mut w = sys::wifi_status();
+            for _ in 0..10 {
+                if !joined || w.ssid.as_deref() == Some(it.id.as_str()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                w = sys::wifi_status();
+            }
+            let _ = tx.send(Msg::Wifi(w));
             let _ = tx.send(Msg::Nets(sources::wifi(p), true));
         }
         _ => {
@@ -2313,11 +2324,6 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
                 let dw = k.s.measure(&cr, &row.detail).0.min(right - 48.0 - 60.0);
                 k.s.draw_clipped(&cr, &row.detail, right - dw, cy, dw + 1.0, if row.active && link { p.green } else if matches!(&row.act, Act::HsDev(d) if d.paused) { p.peach } else { k.quiet_on(s) });
                 right -= dw + 10.0;
-            }
-            // a network that asks for a password
-            if matches!(&row.act, Act::Net(n) if !n.extra.is_empty() && n.extra != "--") {
-                k.i.draw_centered(&cr, G_LOCK, right - 7.0, cy, k.quiet_on(s));
-                right -= 22.0;
             }
             k.one(&cr, 48.0, cy, right - 48.0, &row.label, s);
         }

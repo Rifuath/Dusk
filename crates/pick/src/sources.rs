@@ -49,6 +49,8 @@ pub mod ic {
     pub const HEADPHONES: &str = "\u{f02cb}";
     pub const MIC: &str = "\u{f036c}";
     pub const WIFI: [&str; 4] = ["\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
+    /// the same bars with a lock under them: the network asks for a password
+    pub const WIFI_LOCK: [&str; 4] = ["\u{f0921}", "\u{f0924}", "\u{f0927}", "\u{f092a}"];
 }
 
 pub struct Spec {
@@ -249,7 +251,7 @@ pub fn wifi(p: &Palette) -> Vec<Item> {
             let lvl = ((sig as usize).saturating_sub(1) / 25).min(3);
             let secured = !sec.is_empty() && sec != "--";
             Item {
-                icon: ic::WIFI[lvl],
+                icon: if secured { ic::WIFI_LOCK[lvl] } else { ic::WIFI[lvl] },
                 icon_color: if active { p.green } else { p.sapphire },
                 // the icon is the signal; words say how you get in
                 detail: if active { "connected" } else if saved.contains(&ssid) { "saved" } else if secured { "password" } else { "open" }.into(),
