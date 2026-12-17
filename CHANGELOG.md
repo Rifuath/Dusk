@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.56.3 | LocalSend: sending a big file shows how far it is as it goes (percent, size sent, speed, time left) on the bar and in the notification, and no longer loads the whole file into memory first |
 | 0.56.2 | Wi-Fi: Share shows as soon as you connect, not only after opening the popup again; networks that need a password show the signal icon with a lock under it instead of a separate lock |
 | 0.56.1 | Lock screen: the volume and brightness keys work, with their card on top |
 | 0.56.0 | The shelf (`mod+Shift+f`): files you're carrying somewhere, dropped on the bar, kept from Thunar or the file picker, then moved into the session's folder, sent or copied. Wi-Fi: Share sits right under the network you're on, and networks that need a password show a lock. Login screen: the volume and brightness keys work, and your picture is centred in its circle (the lock screen too). Notes 1.1.0: headings hide their `#`s until you're on the line, folders in Normal (`f`), and `:q` hides Notes when the list is hidden |
