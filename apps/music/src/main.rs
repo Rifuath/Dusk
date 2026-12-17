@@ -51,6 +51,7 @@ const KEYS: &[ui::Keys] = &[
 ];
 
 const G_MUSIC: &str = "\u{f075a}";
+pub(crate) const LOGO: &str = include_str!("../../../assets/music.svg");
 const G_FOLDER: &str = "\u{f024b}";
 const G_VIDEO: &str = "\u{f0567}";
 const G_PLAY: &str = "\u{f040a}";
@@ -255,7 +256,8 @@ fn draw(a: &App, k: &Kit, art: &Art, hov: Hit) -> Res<cairo::ImageSurface> {
     }
     let sub = if a.opening.is_some() { "Opening…".into() } else if sub.is_empty() { "Your files, radio and videos".into() } else { ui::capital(&sub.join(" · ")) };
     let right = n.pos.filter(|_| playing && n.queue.len() > 1).map(|i| format!("{} of {}", i + 1, n.queue.len())).unwrap_or_default();
-    k.head(cr, LEFT, G_MUSIC, p.accent, "Music", &sub, &right);
+    dusk_core::icons::draw_logo(cr, LOGO, 40.0, 38.0, 36);
+    k.head_text(cr, LEFT, "Music", &sub, &right);
     player(a, k, art, hov, cr)?;
 
     let count = |n: usize| if n == 0 { String::new() } else { n.to_string() };

@@ -43,6 +43,11 @@ impl Icon {
     fn icon_name(&self) -> &str {
         "multimedia-audio-player"
     }
+    /// The logo itself, so it shows with any icon theme (and nothing installed).
+    #[zbus(property)]
+    fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        [22, 32, 64].into_iter().filter_map(pixmap).collect()
+    }
     #[zbus(property)]
     fn item_is_menu(&self) -> bool {
         false
@@ -113,16 +118,39 @@ pub fn player(args: impl Iterator<Item = String>) -> Res<()> {
     if end.success() { Ok(()) } else { Err(format!("The player stopped: {end}")) }
 }
 
+/// The logo at `size` px as the tray wants it: ARGB in big-endian order, not premultiplied.
+fn pixmap(size: u32) -> Option<(i32, i32, Vec<u8>)> {
+    let mut s = dusk_core::icons::load_svg(crate::LOGO.as_bytes(), size)?;
+    let stride = s.stride() as usize;
+    let d = s.data().ok()?;
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            let [b, g, r, a] = <[u8; 4]>::try_from(&d[y * stride + x * 4..][..4]).ok()?; // cairo: BGRA in memory (little endian)
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+            out.extend([a, un(r), un(g), un(b)]);
+        }
+    }
+    Some((size as i32, size as i32, out))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_logo_as_a_tray_icon() {
+        let (w, h, d) = super::pixmap(32).unwrap();
+        assert_eq!((w, h, d.len()), (32, 32, 32 * 32 * 4));
+        assert!(d.chunks(4).any(|p| p[0] == 255) && d.chunks(4).any(|p| p[0] == 0), "solid ink and a clear background");
+    }
     /// What the bar and mod+t read of it (needs a session bus).
     #[test]
     fn the_background_apps_can_read_it() {
         let Ok(conn) = super::serve() else { return };
         let me = conn.unique_name().unwrap().to_string();
         let reader = dusk_tray::zbus::blocking::Connection::session().unwrap();
-        let it = dusk_tray::read(&reader, &me, super::ITEM, 0).unwrap();
-        assert!(it.shown() && !it.is_menu && it.title == "Music");
+        let it = dusk_tray::read(&reader, &me, super::ITEM, 32).unwrap();
+        assert!(it.shown() && !it.is_menu && it.title == "Music" && it.icon.is_some());
         assert_eq!(dusk_tray::quit_entry(&dusk_tray::menu(&reader, &it).unwrap()), Some(super::QUIT));
     }
 }
+
