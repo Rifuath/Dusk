@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.4.0 | Mind maps fold: `z` folds the lit branch (it shows how many it hides, `+4`) or opens it, `Z` folds every main branch or opens them all; adding a branch under a folded one opens it |
 | 1.3.0 | Long lines go on to the next while you type: a sentence's end past half the text column (36 characters), or any word past all of it (72); lists carry on under their text, quotes stay quotes; headings, tables, formulas and code are left alone |
 | 1.2.0 | Caps Lock left on no longer changes the keys: `j` stays `j` in Normal and the list; it still types capitals in Insert, `:`, `/` and names |
 | 1.1.2 | Notes no longer closes on a note with a digit next to a wide character like `…` (it looked like big notes crashed it) |

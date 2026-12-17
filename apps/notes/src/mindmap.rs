@@ -6,6 +6,7 @@ use dusk_notes::map::{self, Node, Place};
 
 pub const KEYS: &[Keys] = &[
     ("Move", &[("h/j/k/l", "to a branch"), ("g", "to the middle"), ("⏎", "open its line"), ("+", "bigger"), ("-", "smaller"), ("0", "fit it again")]),
+    ("Fold", &[("z", "fold or open it"), ("Z", "fold all or open all")]),
     ("Change it", &[("Tab", "a branch under it"), ("o", "one next to it"), ("i", "rename"), ("Space", "tick a task"), ("x", "take it out"), ("u", "undo")]),
     ("Anywhere", &[("Ctrl+B", "list on or off"), ("?", "all keys"), ("Esc", "back to the note")]),
 ];
@@ -26,6 +27,9 @@ pub struct MapView {
     scale: f64,
     mid: (f64, f64),
     drag: Option<(f64, f64)>,
+    /// Folded branches, by their line (only while the map is open).
+    /// shortcut: lines shift when branches are added above, so a fold can move to its neighbour; key by text if that bites.
+    folded: Vec<Option<usize>>,
 }
 
 impl MapView {
@@ -43,7 +47,8 @@ impl App {
 
     fn nodes(&self) -> Vec<Node> {
         let Some(o) = &self.open else { return vec![] };
-        map::parse(&o.ed.lines, &o.path.file_stem().unwrap_or_default().to_string_lossy())
+        let all = map::parse(&o.ed.lines, &o.path.file_stem().unwrap_or_default().to_string_lossy());
+        map::fold(all, self.map.as_ref().map_or(&[], |m| &m.folded))
     }
 
     /// The lit one; the middle when its line isn't a branch any more.
@@ -55,7 +60,7 @@ impl App {
     pub fn open_map(&mut self) {
         let Some(o) = &mut self.open else { return };
         o.ed.key(K::Esc);
-        self.map = Some(MapView { sel: None, typing: None, cam: (0.0, 0.0), follow: true, zoom: 0.0, at: vec![], scale: 1.0, mid: (0.0, 0.0), drag: None });
+        self.map = Some(MapView { sel: None, typing: None, cam: (0.0, 0.0), follow: true, zoom: 0.0, at: vec![], scale: 1.0, mid: (0.0, 0.0), drag: None, folded: vec![] });
         self.focus = Focus::Editor;
         // where the cursor is in the note: the last branch that starts before it
         let row = self.open.as_ref().map_or(0, |o| o.ed.row);
@@ -100,6 +105,11 @@ impl App {
     }
 
     fn add_branch(&mut self, beside: bool) {
+        // a new one under a folded branch opens it, so you see where it went
+        if let (false, Some(m)) = (beside, &mut self.map) {
+            let sel = m.sel;
+            m.folded.retain(|l| *l != sel);
+        }
         let nodes = self.nodes();
         let at = self.lit(&nodes);
         let Some(o) = &mut self.open else { return };
@@ -157,6 +167,30 @@ impl App {
             }
             Key::Tab | Key::Char('a') => self.add_branch(false),
             Key::Char('o') => self.add_branch(true),
+            Key::Char('z') if !nodes[at].kids.is_empty() || nodes[at].hidden > 0 => {
+                let l = nodes[at].line;
+                if m.folded.contains(&l) {
+                    m.folded.retain(|x| *x != l);
+                } else {
+                    m.folded.push(l);
+                }
+            }
+            // all folded or none: the main branches fold, so the map shows its outline
+            Key::Char('Z') => {
+                m.folded = if m.folded.is_empty() { nodes[0].kids.iter().map(|k| nodes[*k].line).collect() } else { vec![] };
+                if !m.folded.is_empty() {
+                    let main = nodes[at].line.filter(|_| at != 0 && nodes[at].parent != 0).and_then(|_| {
+                        let mut i = at;
+                        while nodes[i].parent != 0 {
+                            i = nodes[i].parent;
+                        }
+                        nodes[i].line
+                    });
+                    if main.is_some() {
+                        m.sel = main; // the lit one went under a fold: light its main branch
+                    }
+                }
+            }
             Key::Char('i') => {
                 if let Some(o) = &self.open {
                     let text = map::source(&o.ed.lines, &nodes[at]);
@@ -254,7 +288,13 @@ pub fn draw(cr: &Context, app: &mut App, (x0, y0, w, h): (f64, f64, f64, f64)) {
             (piece(cr, app, &font, typed.unwrap_or(&n.text), 280.0, c, main || i == lit), n.task.filter(|_| typed.is_none()))
         })
         .collect();
-    let sizes: Vec<(f64, f64)> = texts.iter().map(|(t, task)| (t.size().0.max(24.0) + PAD.0 * 2.0 + if task.is_some() { 26.0 } else { 0.0 }, (t.size().1 + PAD.1 * 2.0).max(34.0))).collect();
+    let small = app.font.sized(0.9);
+    let badge = |i: usize| (nodes[i].hidden > 0).then(|| format!("+{}", nodes[i].hidden));
+    let sizes: Vec<(f64, f64)> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, (t, task))| (t.size().0.max(24.0) + PAD.0 * 2.0 + if task.is_some() { 26.0 } else { 0.0 } + badge(i).map_or(0.0, |b| small.measure(cr, &b).0 + 10.0), (t.size().1 + PAD.1 * 2.0).max(34.0)))
+        .collect();
     let at = map::layout(&nodes, &sizes);
 
     // all of it when it fits, else as much as can be read, around the lit one
@@ -310,6 +350,11 @@ pub fn draw(cr: &Context, app: &mut App, (x0, y0, w, h): (f64, f64, f64, f64)) {
         }
         let ty = (o.y - text.size().1 / 2.0).round();
         text.draw(cr, tx, ty);
+        // folded: how many it hides, at its right end
+        if let Some(b) = badge(i) {
+            let bw = small.measure(cr, &b).0;
+            small.draw(cr, &b, bx + o.w - PAD.0 - bw, o.y, if i == 0 { p.crust } else { c });
+        }
         if let Some((typed, _)) = m.typing.as_ref().filter(|_| i == lit) {
             let pos = text.l.index_to_pos(typed.len() as i32);
             let s = pango::SCALE as f64;

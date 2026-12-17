@@ -16,12 +16,14 @@ pub struct Node {
     pub kids: Vec<usize>,
     /// 1 to 6 for headings, 100 and up for list items (by indent): smaller ones hold bigger ones.
     level: usize,
+    /// Folded: how many branches it hides.
+    pub hidden: usize,
 }
 
 /// The map; the first node is the middle.
 pub fn parse(lines: &[String], title: &str) -> Vec<Node> {
     let fenced = md::fences(lines);
-    let node = |line: Option<usize>, text: String, level: usize| Node { line, end: 0, text, task: None, parent: 0, kids: vec![], level };
+    let node = |line: Option<usize>, text: String, level: usize| Node { line, end: 0, text, task: None, parent: 0, kids: vec![], level, hidden: 0 };
     let mut v: Vec<Node> = vec![];
     for (r, l) in lines.iter().enumerate() {
         if fenced[r] {
@@ -64,6 +66,38 @@ pub fn parse(lines: &[String], title: &str) -> Vec<Node> {
         v[i].end = (from..next).rev().find(|&r| !lines[r].trim().is_empty()).map_or(from, |r| r + 1);
     }
     v
+}
+
+/// The map without what's under the `folded` branches (by their line); each one counts what it hides.
+pub fn fold(map: Vec<Node>, folded: &[Option<usize>]) -> Vec<Node> {
+    if folded.is_empty() {
+        return map;
+    }
+    // kids come after their parent: the nearest branch still shown above each one
+    let mut owner: Vec<Option<usize>> = vec![None; map.len()];
+    let mut hidden = vec![0; map.len()];
+    for i in 1..map.len() {
+        let p = map[i].parent;
+        if owner[p].is_none() && !folded.contains(&map[p].line) {
+            continue;
+        }
+        let o = owner[p].unwrap_or(p);
+        owner[i] = Some(o);
+        hidden[o] += 1;
+    }
+    let mut new = vec![0; map.len()];
+    let mut out: Vec<Node> = vec![];
+    for (i, n) in map.into_iter().enumerate() {
+        if owner[i].is_none() {
+            new[i] = out.len();
+            out.push(Node { hidden: hidden[i], ..n });
+        }
+    }
+    for n in &mut out {
+        n.parent = new[n.parent];
+        n.kids = if n.hidden > 0 { vec![] } else { n.kids.iter().map(|k| new[*k]).collect() };
+    }
+    out
 }
 
 /// What's in front of a branch's text on its line: "## ", "  - [ ] ".
@@ -264,6 +298,17 @@ mod tests {
         let m = parse(&l, "x");
         rename(&mut l, &m[0], "T");
         assert_eq!(l, ["# T", "", "- a"]);
+    }
+
+    #[test]
+    fn folding() {
+        let m = parse(&v(NOTE), "x");
+        // fold "Kinds": long, sound and across go; "Speed" moves up to 2 and keeps its parent
+        let f = fold(m.clone(), &[m[1].line]);
+        assert_eq!((f.len(), f[1].hidden, f[1].kids.len(), f[2].text.as_str(), f[2].parent), (3, 3, 0, "Speed", 0));
+        assert_eq!(f[0].kids, [1, 2]);
+        assert_eq!(fold(m.clone(), &[m[2].line])[2].hidden, 1, "long hides sound");
+        assert_eq!(fold(m.clone(), &[]), m);
     }
 
     #[test]
