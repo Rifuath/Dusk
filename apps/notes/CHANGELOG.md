@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.5.0 | Line numbers, relative by default (`:set nu`, `:set rnu`, `:set nonu`, kept for next time); `%` goes to the matching bracket (also `d%`, `y%`); `*` and `#` find the word under the cursor; `dF`/`dT` keep the character under the cursor, like vim |
 | 1.4.0 | Mind maps fold: `z` folds the lit branch (it shows how many it hides, `+4`) or opens it, `Z` folds every main branch or opens them all; adding a branch under a folded one opens it |
 | 1.3.0 | Long lines go on to the next while you type: a sentence's end past half the text column (36 characters), or any word past all of it (72); lists carry on under their text, quotes stay quotes; headings, tables, formulas and code are left alone |
 | 1.2.0 | Caps Lock left on no longer changes the keys: `j` stays `j` in Normal and the list; it still types capitals in Insert, `:`, `/` and names |

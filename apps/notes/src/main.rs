@@ -44,7 +44,7 @@ const STATUS: f64 = dusk_core::ui::FOOT;
 const MEASURE: f64 = 72.0;
 
 const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("f", "new folder"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
-const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
+const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), (":set nu/rnu/nonu", "line numbers"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
 const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
 const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
@@ -207,6 +207,8 @@ struct App {
     followed: Option<(String, String)>,
     /// The list on the left shown (Ctrl+B hides it; it's always there when no note is open).
     side: bool,
+    /// Line numbers: 0 none, 1 counted from the top (:set nu), 2 from the cursor's line (:set rnu).
+    numbers: u8,
     /// The background's opacity (1 = solid); the text is always solid.
     alpha: f64,
     /// Claude working for someone else (the session menu): shown the same way.
@@ -279,6 +281,7 @@ impl App {
             outside: None,
             draft: None,
             side: true,
+            numbers: load_numbers(),
             alpha: 1.0,
             followed: None,
             deck: Deck::default(),
@@ -691,6 +694,16 @@ impl App {
                 None => self.say("Claude isn't working on anything", false),
             },
             "map" | "mindmap" => self.open_map(),
+            "set" => {
+                let n = match arg {
+                    "nu" | "number" => 1,
+                    "rnu" | "relativenumber" => 2,
+                    "nonu" | "nonumber" | "nornu" | "norelativenumber" => 0,
+                    _ => return self.say("Try :set nu, :set rnu or :set nonu", true),
+                };
+                self.numbers = n;
+                save_numbers(n);
+            }
             "table" => self.make_table(arg),
             "todo" | "task" | "check" => {
                 if let Some(o) = &mut self.open {
@@ -2119,7 +2132,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     };
 
     // the text: wide margins when there's room
-    let pad = if ew >= 560.0 { 64.0 } else { 28.0 };
+    let pad = if ew >= 560.0 { 64.0 } else { 28.0 } + if app.numbers > 0 && ew < 560.0 { 18.0 } else { 0.0 };
     let text_x = x0 + pad;
     let tf = app.font.sized(1.111);
     let em = tf.measure(cr, "mmmmmmmmmm").0 / 10.0;
@@ -2267,6 +2280,13 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let v = look(app, r);
         let hh = v.h;
         let text_h = v.parts.first().map_or(0.0, |t| t.3.size().1);
+        // the line's number in the margin, by its first line of text
+        if let (1..=2, Some(t)) = (app.numbers, v.parts.first()) {
+            let n = if app.numbers == 2 && r != row { r.abs_diff(row) } else { r + 1 }.to_string();
+            let lh = t.3.l.line_readonly(0).map_or(text_h, |l| l.pixel_extents().1.height() as f64);
+            let nw = app.k.s.measure(cr, &n).0;
+            app.k.s.draw(cr, &n, text_x - 22.0 - nw, y + t.2 + lh / 2.0, if r == row { p.subtext1 } else { p.overlay2 });
+        }
         // code blocks get a sunken band; a rule a line
         if v.kind == md::Kind::Code {
             x::set(cr, p.crust);
@@ -2761,6 +2781,19 @@ fn toggle(xc: &Xc, file: Option<&Path>, keep: bool) -> Res<()> {
 /// The list shown or hidden, remembered between openings (it starts hidden as a side panel).
 fn side_file() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/state")).join("dusk/notes-list")
+}
+
+/// Line numbers, as last set (relative when never set).
+fn load_numbers() -> u8 {
+    std::fs::read_to_string(side_file().with_file_name("notes-numbers")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(2)
+}
+
+fn save_numbers(n: u8) {
+    let f = side_file().with_file_name("notes-numbers");
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, format!("{n}\n"));
 }
 
 fn load_side(place: &str) -> bool {

@@ -520,6 +520,49 @@ impl Ed {
         }
     }
 
+    /// % : the bracket that pairs with the first one at or after the cursor on its line.
+    fn pair(&self) -> Option<(usize, usize)> {
+        const OPEN: &str = "([{";
+        const CLOSE: &str = ")]}";
+        let cs = chars(&self.lines[self.row]);
+        let c0 = (self.col..cs.len()).find(|&i| OPEN.contains(cs[i]) || CLOSE.contains(cs[i]))?;
+        let b = cs[c0];
+        let fwd = OPEN.contains(b);
+        let other = if fwd { CLOSE.chars().nth(OPEN.find(b)?)? } else { OPEN.chars().nth(CLOSE.find(b)?)? };
+        let mut depth = 0usize;
+        let (mut r, mut c) = (self.row, c0);
+        loop {
+            let line = chars(&self.lines[r]);
+            if let Some(&x) = line.get(c) {
+                if x == b {
+                    depth += 1;
+                } else if x == other {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((r, c));
+                    }
+                }
+            }
+            // the next character, across lines
+            if fwd {
+                if c + 1 < line.len() {
+                    c += 1;
+                } else {
+                    r += 1;
+                    if r >= self.lines.len() {
+                        return None;
+                    }
+                    c = 0;
+                }
+            } else if c > 0 {
+                c -= 1;
+            } else {
+                r = r.checked_sub(1)?;
+                c = self.len(r).saturating_sub(1);
+            }
+        }
+    }
+
     fn find_next(&mut self, back: bool) {
         if self.search.is_empty() {
             return;
@@ -699,7 +742,8 @@ impl Ed {
                     }
                 }
                 self.col = c;
-                return at.map(|i| Mv { to: (r, i), linewise: false, inclusive: true });
+                // (F and T are exclusive in vim: dFx keeps the character under the cursor)
+                return at.map(|i| Mv { to: (r, i), linewise: false, inclusive: matches!(p, 'f' | 't') });
             }
             self.pending.pop();
             return None;
@@ -742,6 +786,7 @@ impl Ed {
                 ch(p)
             }
             K::Ch('G') => line(if self.count_given() { n - 1 } else { last }.min(last)),
+            K::Ch('%') => Mv { to: self.pair()?, linewise: false, inclusive: true },
             K::Ch('}') => ch((self.para(true), 0)),
             K::Ch('{') => ch((self.para(false), 0)),
             K::Ch(';') | K::Ch(',') => {
@@ -898,9 +943,12 @@ impl Ed {
             }
             fx = Effect::Copy(text);
         } else {
-            let mut to = m.to;
-            if m.inclusive {
+            let (mut here, mut to) = (here, m.to);
+            // inclusive: the far end's character goes too, whichever way the motion went (% back)
+            if m.inclusive && to >= here {
                 to.1 += 1;
+            } else if m.inclusive {
+                here.1 += 1;
             }
             // `cw` on a word acts like `ce`
             let text = self.take_range(here, to, op != 'y');
@@ -1235,6 +1283,21 @@ impl Ed {
                 self.find_next(self.search_back);
                 Effect::None
             }
+            // * #: the word under the cursor, on or back
+            K::Ch(s @ ('*' | '#')) => {
+                let cs = chars(&self.lines[r]);
+                let word = |c: &char| c.is_alphanumeric() || *c == '_';
+                let at = (self.col..cs.len()).find(|&i| word(&cs[i]));
+                if let Some(a) = at {
+                    let from = (0..=a).rev().take_while(|&i| word(&cs[i])).last().unwrap_or(a);
+                    let to = (a..cs.len()).take_while(|&i| word(&cs[i])).last().unwrap_or(a);
+                    self.search = cs[from..=to].iter().collect();
+                    self.search_back = s == '#';
+                    self.col = from;
+                    self.find_next(self.search_back);
+                }
+                Effect::None
+            }
             K::Ch('N') => {
                 self.find_next(!self.search_back);
                 Effect::None
@@ -1392,6 +1455,33 @@ mod tests {
             };
             e.key(k);
         }
+    }
+
+    #[test]
+    fn pairs_and_words() {
+        let mut e = ed("f(a, [b]) x\n{\n  y\n}");
+        keys(&mut e, "%");
+        assert_eq!((e.row, e.col), (0, 8));
+        keys(&mut e, "%");
+        assert_eq!((e.row, e.col), (0, 1));
+        keys(&mut e, "j0%");
+        assert_eq!((e.row, e.col), (3, 0));
+        keys(&mut e, "gg$*");
+        assert_eq!((e.row, e.col), (0, 10), "only one x: stays");
+        let mut e = ed("cat dog\nbig cat");
+        keys(&mut e, "*");
+        assert_eq!((e.row, e.col), (1, 4));
+        keys(&mut e, "#");
+        assert_eq!((e.row, e.col), (0, 0));
+        let mut e = ed("a (b c) d");
+        keys(&mut e, "fbd%");
+        assert_eq!(e.lines[0], "a  c) d", "back to ( and the b too, like vim");
+        let mut e = ed("a (b c) d");
+        keys(&mut e, "$dFa");
+        assert_eq!(e.lines[0], "d", "F is exclusive");
+        let mut e = ed("a (b c) d");
+        keys(&mut e, "0d%");
+        assert_eq!(e.lines[0], " d");
     }
 
     #[test]
