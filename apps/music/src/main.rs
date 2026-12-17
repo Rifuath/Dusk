@@ -519,6 +519,20 @@ fn start() -> mpv::Res<()> {
     m.play(&f, &s.last, s.shuffle, s.repeat)
 }
 
+/// The arguments that are files (paths or file:// URIs), as paths.
+fn files(args: impl Iterator<Item = String>) -> impl Iterator<Item = std::path::PathBuf> {
+    args.map(|a| std::path::PathBuf::from(a.strip_prefix("file://").map_or(a.clone(), |p| dusk_core::sys::percent_decode(p)))).filter(|p| p.is_file()).filter_map(|p| p.canonicalize().ok())
+}
+
+fn play_files() -> mpv::Res<()> {
+    let s = state::State::load();
+    let all: Vec<_> = files(std::env::args().skip(1)).collect();
+    let text: String = all.iter().map(|p| format!("{}\n", p.display())).collect();
+    let f = state::queue_file();
+    std::fs::write(&f, format!("#EXTM3U\n{text}")).map_err(|e| e.to_string())?;
+    Mpv::start()?.play(&f, &all[0].to_string_lossy(), false, s.repeat)
+}
+
 fn main() {
     let r = match std::env::args().nth(1).as_deref() {
         None => popup().map_err(|e| e.to_string()),
@@ -526,12 +540,14 @@ fn main() {
         // (what the player's service runs)
         Some("player") => tray::player(std::env::args().skip(2)),
         Some("stop") => Mpv::running().map_or(Ok(()), |mut m| m.fade_out(Duration::from_secs(8))),
+        // files from a file manager or Default apps: they become the queue, played now
+        Some(_) if files(std::env::args().skip(1)).next().is_some() => play_files(),
         Some("--version" | "-V") => {
             println!("dusk-music {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => {
-            println!("dusk-music [start | stop | --version]");
+            println!("dusk-music [FILE… | start | stop | --version]");
             Ok(())
         }
     };
@@ -546,6 +562,17 @@ fn main() {
 mod tests {
     use super::*;
     use dusk_core::x::Key;
+
+    #[test]
+    fn files_to_play() {
+        let d = std::env::temp_dir().join(format!("dusk-music-args-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a b.mp3"), "").unwrap();
+        let uri = format!("file://{}/a%20b.mp3", d.display());
+        let got: Vec<_> = files([uri, "start".into(), d.join("a b.mp3").display().to_string(), d.display().to_string()].into_iter()).collect();
+        assert_eq!(got, vec![d.join("a b.mp3").canonicalize().unwrap(); 2], "a folder and a word aren't files");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn the_mouse_finds_things() {
