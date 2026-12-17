@@ -49,6 +49,8 @@ enum Msg {
     Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>, Option<u8>)>, Option<u8>),
     Volume(Option<(u8, bool)>),
     Media(Option<Media>),
+    /// A frame of a long title scrolling by.
+    Scroll,
     /// The compositor started or stopped (only watched when the bar is see-through).
     Compositor(bool),
     /// Removable drives plugged in (and where they're mounted).
@@ -141,6 +143,8 @@ struct State {
     light: Option<u8>,
     vol: Option<(u8, bool)>,
     media: Option<Media>,
+    /// When the title now playing came: a long one scrolls from there.
+    media_since: Option<std::time::Instant>,
     caffeine: bool,
     /// The keyboard language in use ("us").
     kb: String,
@@ -273,6 +277,7 @@ fn run() -> Res<()> {
     }
     if uses("media") {
         spawn_media(tx.clone());
+        spawn_scroller(tx.clone());
     }
     if argb.is_some() {
         spawn_compositor_watch(xc.clone(), tx.clone());
@@ -392,7 +397,13 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
             replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe) | replace(&mut st.kb, kb)
         }
         Msg::Volume(v) => replace(&mut st.vol, v),
-        Msg::Media(m) => replace(&mut st.media, m),
+        Msg::Media(m) => {
+            if m.as_ref().map(|m| &m.label) != st.media.as_ref().map(|m| &m.label) {
+                st.media_since = Some(std::time::Instant::now());
+            }
+            replace(&mut st.media, m)
+        }
+        Msg::Scroll => true,
         Msg::Compositor(on) => replace(&mut bar.composited, on),
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
@@ -1521,7 +1532,7 @@ impl Bar {
             Look::Windows => st.wins.len().min(16) as f64 * (ph + 2.0) + 6.0,
             Look::Media => {
                 let m = st.media.as_ref().unwrap();
-                3.0 * (ph - 2.0) + 16.0 + 10.0 + self.bold.measure(cr, &truncate(&m.label, 42)).0
+                3.0 * (ph - 2.0) + 16.0 + 10.0 + self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0
             }
         }
     }
@@ -1695,7 +1706,25 @@ impl Bar {
                     self.icon.draw(cr, g, bx + (bw - gw) / 2.0, cy, p.text);
                     hits.push(Hit { x0: bx, x1: bx + bw, action: Action::Media(cmd) });
                 }
-                self.bold.draw(cr, &truncate(&m.label, 42), x + box_w + 10.0, cy, p.text);
+                let tx = x + box_w + 10.0;
+                let long = m.label.chars().count() > TITLE_CHARS;
+                // a long title scrolls round in the room of TITLE_CHARS, while it plays
+                if long && m.playing {
+                    let room = self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0;
+                    let text = format!("{}{TITLE_GAP}", m.label);
+                    let lap = self.bold.measure(cr, &text).0;
+                    let t = st.media_since.map_or(0.0, |t| t.elapsed().as_secs_f64()) % (TITLE_REST + lap / TITLE_SPEED);
+                    let off = ((t - TITLE_REST).max(0.0) * TITLE_SPEED).round();
+                    cr.save().ok();
+                    cr.rectangle(tx, 0.0, room, self.h as f64);
+                    cr.clip();
+                    self.bold.draw(cr, &text, tx - off, cy, p.text);
+                    self.bold.draw(cr, &text, tx - off + lap, cy, p.text);
+                    cr.restore().ok();
+                    scroll_on();
+                } else {
+                    self.bold.draw(cr, &truncate(&m.label, TITLE_CHARS), tx, cy, p.text);
+                }
                 return;
             }
         }
@@ -1917,6 +1946,39 @@ fn eject_script(st: &State, dev: &str) -> Option<String> {
 fn i3_cmd(c: &str) {
     if let Ok(mut i) = I3::connect() {
         let _ = i.command(c);
+    }
+}
+
+/// Titles longer than this scroll round (while playing) instead of ending in "…".
+const TITLE_CHARS: usize = 32;
+const TITLE_GAP: &str = "     ";
+/// pixels a second, and seconds it rests at the start of each round
+const TITLE_SPEED: f64 = 30.0;
+const TITLE_REST: f64 = 2.0;
+
+static SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCROLLER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+/// Frames for a scrolling title, ~15 a second, only while one is drawn (it sleeps otherwise).
+fn spawn_scroller(tx: Sender<Msg>) {
+    let t = std::thread::spawn(move || loop {
+        if !SCROLLING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            std::thread::park();
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(66));
+        if tx.send(Msg::Scroll).is_err() {
+            return;
+        }
+    });
+    let _ = SCROLLER.set(t.thread().clone());
+}
+
+/// A drawn frame asks for the next one.
+fn scroll_on() {
+    SCROLLING.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(t) = SCROLLER.get() {
+        t.unpark();
     }
 }
 
