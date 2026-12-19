@@ -2125,12 +2125,12 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     };
 
     // the text uses the width, with margins that grow on a big window (full screen)
-    let pad = if ew >= 900.0 { ew * 0.15 } else if ew >= 560.0 { 64.0 } else { 28.0 };
-    let left = pad;
-    let text_x = x0 + left;
+    // (at least 20: code bands and quote bars sit 14 left of the text)
+    let pad = if ew >= 900.0 { ew * 0.08 } else if ew >= 560.0 { 32.0 } else { 20.0 };
+    let text_x = x0 + pad;
     let tf = app.font.sized(1.111);
     let em = tf.measure(cr, "mmmmmmmmmm").0 / 10.0;
-    let text_w = (ew - left - pad.max(28.0)).max(100.0);
+    let text_w = (ew - pad * 2.0).max(100.0);
     // typing breaks lines where they'd wrap on screen
     if let Some(o) = &mut app.open {
         o.ed.width = ((text_w / em) as usize).max(20);
