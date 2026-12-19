@@ -1453,9 +1453,14 @@ impl App {
         }
     }
 
+    /// The topmost click target under (x, y), as drawn last: its index in `hits`.
+    fn hit_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.hits.iter().rposition(|(hx, hy, w, h, _)| x >= *hx && x < hx + w && y >= *hy && y < hy + h)
+    }
+
     fn click(&mut self, x: f64, y: f64) {
         self.note = None;
-        let hit = self.hits.iter().rev().find(|(hx, hy, w, h, _)| x >= *hx && x < hx + w && y >= *hy && y < hy + h).map(|h| h.4);
+        let hit = self.hit_at(x, y).map(|i| self.hits[i].4);
         // the table grid: a cell puts that table in, anywhere else puts the grid away
         if self.grid.take().is_some() {
             if let Some(Hit::Grid(c, r)) = hit {
@@ -3230,11 +3235,14 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                     }
                 }
                 Msg::X(Event::MotionNotify(e)) => {
+                    let was = app.hit_at(app.mouse.0, app.mouse.1);
                     app.mouse = (e.event_x as f64, e.event_y as f64);
                     if e.state.contains(KeyButMask::BUTTON1) {
                         app.drag(app.mouse.0, app.mouse.1);
+                        redraw = true;
                     }
-                    redraw = true;
+                    // hover is only drawn on click targets: redraw when the one under the pointer changes
+                    redraw |= app.hit_at(app.mouse.0, app.mouse.1) != was;
                 }
                 Msg::X(Event::ButtonPress(e)) => {
                     app.mouse = (e.event_x as f64, e.event_y as f64);

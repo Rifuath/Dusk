@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.14.2 | Moving the mouse redraws the window only when the pointer moves onto another tab, row, button or grid cell (it redrew everything on every move: about 12% CPU, and more for Xorg) |
 | 1.14.1 | A full stop ends the line only once its paragraph has 200 words (typed, pasted, or old text as a note opens), and the count starts again after it; each list item counts on its own. The margin still breaks lines as before |
 | 1.14.0 | Notes opens the note you had open last (in a study session, today's note as before) |
 | 1.13.0 | `:table` with no size opens a grid: h j k l (or the pointer) pick up to 8 columns and 8 rows, Enter or a click puts the table in; `:table 4x3` still works |
