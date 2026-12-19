@@ -88,6 +88,9 @@ struct Open {
     top: usize,
     /// When it last changed (autosave in insert mode after a pause).
     edited: Option<Instant>,
+    /// Its too-long lines are yet to be broken: that waits for the first drawing, which knows
+    /// how wide the text is.
+    fresh: bool,
 }
 
 /// A round of flashcards.
@@ -473,7 +476,7 @@ impl App {
         if let Some(l) = at_line {
             ed.row = l.min(ed.lines.len() - 1);
         }
-        self.open = Some(Open { path: path.to_path_buf(), ed, saved, top: at_line.unwrap_or(0).saturating_sub(3), edited: None });
+        self.open = Some(Open { path: path.to_path_buf(), ed, saved, top: at_line.unwrap_or(0).saturating_sub(3), edited: None, fresh: true });
         self.reveal(path);
         self.focus = Focus::Editor;
     }
@@ -2134,6 +2137,10 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
     // typing breaks lines where they'd wrap on screen
     if let Some(o) = &mut app.open {
         o.ed.width = ((text_w / em) as usize).max(20);
+        // saved soon after, like any change; one `u` brings the lines back
+        if std::mem::take(&mut o.fresh) && o.ed.reflow(0, usize::MAX, true) {
+            o.edited = Some(Instant::now());
+        }
     }
 
     // the strip over it: where this note is, and whether it's saved
@@ -3321,6 +3328,8 @@ mod tests {
         let mut app = App::new(Config::default().palette(), "JetBrainsMono Nerd Font 9", Default::default());
         app.side = false;
         app.open_path(&dir.join("N.md"), None);
+        // RICH's long line is there to wrap on screen: breaking it as it opens is vim.rs's test
+        app.open.as_mut().unwrap().fresh = false;
         see(&mut app, None);
         (app, dir)
     }

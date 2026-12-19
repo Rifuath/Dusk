@@ -343,36 +343,54 @@ impl Ed {
     /// Headings, tables, formulas and code are left as they are.
     fn wrap(&mut self) {
         let r = self.row;
-        let line = self.lines[r].clone();
-        let t = line.trim_start();
-        if t.starts_with(['#', '|']) || t.starts_with("```") || t.starts_with("$$") || md::fences(&self.lines)[r] {
+        if !plain(&self.lines[r], md::fences(&self.lines)[r]) {
             return;
         }
-        let body = line.trim_end();
-        let n = shown_len(body);
-        let marker = list_marker(&line).map_or(line.len() - t.len(), str::len);
-        let last = body.rsplit(' ').next().unwrap_or("");
-        // "e.g." and "..." aren't the end of a sentence
-        let (head, tail) = if n > self.width / 2 && body.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
-            (body, String::new())
-        } else if n > self.width {
-            match body.rfind(' ').filter(|&i| i > marker) {
-                Some(i) => (&body[..i], format!("{} ", &body[i + 1..])),
-                None => return,
-            }
-        } else {
-            return;
-        };
-        let carry = match list_marker(&line) {
-            Some(m) if m.trim_start().starts_with('>') => m.to_string(),
-            Some(m) => " ".repeat(m.chars().count()),
-            None => line[..line.len() - t.len()].to_string(),
-        };
-        let next = format!("{carry}{tail}");
+        let Some((head, carry, rest)) = split(&self.lines[r], self.width) else { return };
+        // the space just typed stays, to type on after the word that went down
+        let next = if rest.is_empty() { carry } else { format!("{carry}{rest} ") };
         self.col = next.chars().count();
-        self.lines[r] = head.to_string();
+        self.lines[r] = head;
         self.lines.insert(r + 1, next);
         self.row += 1;
+    }
+
+    /// Break every too-long line of `first..=last` the way typing does (`wrap`): pasted text,
+    /// and a note as it opens. True: something changed. `snap`: let `u` undo it on its own.
+    pub fn reflow(&mut self, first: usize, last: usize, snap: bool) -> bool {
+        let last = last.min(self.lines.len() - 1);
+        let fences = md::fences(&self.lines);
+        let mut out = Vec::new();
+        for r in first..=last {
+            let mut line = self.lines[r].clone();
+            if line.len() > self.width / 2 && plain(&line, fences[r]) {
+                while let Some((head, carry, rest)) = split(&line, self.width).filter(|s| !s.2.is_empty()) {
+                    out.push(head);
+                    line = carry + &rest;
+                }
+            }
+            out.push(line);
+        }
+        if out.len() == last - first + 1 {
+            return false;
+        }
+        if snap {
+            self.snap();
+        }
+        // the cursor on the last line keeps its place from the line's end (the end of a paste)
+        let from_end = (self.row == last).then(|| self.len(last).saturating_sub(self.col));
+        let n = out.len();
+        self.lines.splice(first..=last, out);
+        if let Some(e) = from_end {
+            self.row = first + n - 1;
+            self.col = self.len(self.row).saturating_sub(e);
+        } else if self.row > last {
+            self.row += n - (last - first + 1);
+        } else if self.row >= first {
+            self.row = first;
+        }
+        self.clamp();
+        true
     }
 
     fn in_table(&self) -> bool {
@@ -471,8 +489,10 @@ impl Ed {
             col = p.chars().count();
         }
         self.lines[row].push_str(&tail.iter().collect::<String>());
+        let first = self.row;
         self.row = row;
         self.col = if self.mode == Mode::Insert { col } else { col.saturating_sub(1) };
+        self.reflow(first, row, false);
     }
 
     // ------------------------------------------------------------------ : / ?
@@ -993,6 +1013,8 @@ impl Ed {
             }
             self.row = at;
             self.first_non_blank();
+            let n = self.reg.text.split('\n').count();
+            self.reflow(at, at + n - 1, false);
         } else {
             let len = self.len(self.row);
             let at = if before || len == 0 { self.col } else { self.col + 1 };
@@ -1010,8 +1032,10 @@ impl Ed {
                 end = p.chars().count();
             }
             self.lines[row].push_str(&tail.iter().collect::<String>());
+            let first = self.row;
             self.row = row;
             self.col = end.saturating_sub(1);
+            self.reflow(first, row, false);
         }
     }
 
@@ -1437,6 +1461,48 @@ fn byte_at(line: &str, col: usize) -> usize {
     line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
 }
 
+/// Headings, tables, formulas and code are never broken.
+fn plain(line: &str, fenced: bool) -> bool {
+    let t = line.trim_start();
+    !(t.starts_with(['#', '|']) || t.starts_with("```") || t.starts_with("$$") || fenced)
+}
+
+/// Where a line too long for `width` columns breaks: after the first sentence's end past half of
+/// them, or before the word that would go past them. (the line, what the next one starts with so
+/// a list or quote carries on, the rest: empty when the sentence ends the line). None: it fits.
+fn split(line: &str, width: usize) -> Option<(String, String, String)> {
+    let t = line.trim_start();
+    let marker = list_marker(line).map_or(line.len() - t.len(), str::len);
+    let body = line.trim_end();
+    let mut fits = None;
+    let mut cut = None;
+    // never inside a link, code, bold…: it would stop being one
+    let spans = md::line(body, false).1;
+    // every space after a word, and the line's end
+    for i in body.match_indices(' ').map(|(i, _)| i).filter(|&i| !spans.iter().any(|s| s.start < i && i < s.end)).chain([body.len()]).filter(|&i| i > marker) {
+        let head = body[..i].trim_end();
+        let n = shown_len(head);
+        if n > width {
+            cut = fits;
+            break;
+        }
+        // "e.g." and "..." aren't the end of a sentence
+        let last = head.rsplit(' ').next().unwrap_or("");
+        if n > width / 2 && head.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
+            cut = Some(i);
+            break;
+        }
+        fits = Some(i);
+    }
+    let i = cut?;
+    let carry = match list_marker(line) {
+        Some(m) if m.trim_start().starts_with('>') => m.to_string(),
+        Some(m) => " ".repeat(m.chars().count()),
+        None => line[..line.len() - t.len()].to_string(),
+    };
+    Some((body[..i].trim_end().to_string(), carry, body[i..].trim_start().to_string()))
+}
+
 /// How many characters a line takes once the cursor leaves it: the ** and * around bold and
 /// italic words aren't drawn then (as the line is drawn in main.rs `line_layout`).
 fn shown_len(line: &str) -> usize {
@@ -1501,6 +1567,28 @@ mod tests {
         let mut e = ed("");
         keys(&mut e, &format!("i**{}** {} ", "a".repeat(30), "b".repeat(38)));
         assert_eq!(e.lines.len(), 1, "{:?}", e.lines);
+    }
+
+    #[test]
+    fn pasted_and_old_long_lines_break_like_typed_ones() {
+        let para = "This first sentence is clearly longer than half. Then the second one follows here.";
+        let mut e = ed("");
+        keys(&mut e, "i");
+        e.insert_text(para);
+        assert_eq!(e.lines, ["This first sentence is clearly longer than half.", "Then the second one follows here."]);
+        assert_eq!((e.row, e.col), (1, e.len(1)), "the cursor stays at the end of the paste");
+        // a note as it opens: broken, and one u brings it back
+        let mut e = ed(&format!("- {para}\nshort"));
+        assert!(e.reflow(0, usize::MAX, true));
+        assert_eq!(e.lines, ["- This first sentence is clearly longer than half.", "  Then the second one follows here.", "short"]);
+        keys(&mut e, "u");
+        assert_eq!(e.lines.len(), 2);
+        // code, and a link's words, are left whole
+        let mut e = ed(&format!("```\n{para}\n```"));
+        assert!(!e.reflow(0, usize::MAX, true));
+        let link = format!("[{}](x)", "word ".repeat(16).trim_end());
+        let mut e = ed(&link);
+        assert!(!e.reflow(0, usize::MAX, true), "{:?}", e.lines);
     }
 
     #[test]
