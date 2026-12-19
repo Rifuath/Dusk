@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.62.2 | Print: taking a screenshot while a popup is open (quick settings, calendar, …) no longer closes that popup; it comes back once the shot is done |
 | 0.62.1 | Caps Lock card: shows inside popups too (they hold the keyboard, so the i3 key binding never ran); the main bar now watches Caps Lock itself. Setup drops the old i3 line |
 | 0.62.0 | Notifications: a short chime when one pops up (not in Do not disturb, on the lock screen, for an update of the same one, or when the app asks for quiet; timers keep their own ring). Settings › Panels & alerts: on/off and your own sound file |
 | 0.61.0 | Caps Lock: pressing it shows a small On / Off card at the bottom middle, like the keyboard language one (needs i3.conf rendered again by setup) |

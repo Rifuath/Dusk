@@ -368,6 +368,10 @@ fn single_instance_toggle(kind: &str) -> bool {
             let alive = std::fs::read_to_string(format!("/proc/{pid}/comm"))
                 .map(|c| c.trim() == "dusk-pick")
                 .unwrap_or(false);
+            // a picker opened over its popup by Print (`Xc::global_key`): the popup stays, and keeps the file
+            if alive && pid == std::os::unix::process::parent_id() {
+                return false;
+            }
             if alive && pid != std::process::id() {
                 let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
                 let _ = std::fs::remove_file(&pidfile);
