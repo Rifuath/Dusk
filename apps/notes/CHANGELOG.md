@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.14.0 | Notes opens the note you had open last (in a study session, today's note as before) |
 | 1.13.0 | `:table` with no size opens a grid: h j k l (or the pointer) pick up to 8 columns and 8 rows, Enter or a click puts the table in; `:table 4x3` still works |
 | 1.12.0 | `:image` picks a picture in the file picker and puts it under the cursor, copied next to the note ("name 2" when the name is taken) |
 | 1.11.0 | Links between notes: type `[[` and the list finds the note (Enter or a click writes `[[Its name]]`, Esc doesn't); Enter or `gx` on a `[[link]]` opens that note (the nearest one when several share the name) |

@@ -484,6 +484,7 @@ impl App {
         if let Some(l) = at_line {
             ed.row = l.min(ed.lines.len() - 1);
         }
+        save_last(path);
         self.open = Some(Open { path: path.to_path_buf(), ed, saved, top: at_line.unwrap_or(0).saturating_sub(3), edited: None, fresh: true });
         self.reveal(path);
         self.focus = Focus::Editor;
@@ -2997,6 +2998,24 @@ fn side_file() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/state")).join("dusk/notes-list")
 }
 
+/// The note open last, if it's still there.
+fn load_last() -> Option<PathBuf> {
+    let p = PathBuf::from(std::fs::read_to_string(side_file().with_file_name("notes-last")).ok()?.trim());
+    p.is_file().then_some(p)
+}
+
+fn save_last(path: &Path) {
+    // tests open notes of their own: the real one stays
+    if cfg!(test) {
+        return;
+    }
+    let f = side_file().with_file_name("notes-last");
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, format!("{}\n", path.display()));
+}
+
 fn load_side(place: &str) -> bool {
     match std::fs::read_to_string(side_file()) {
         Ok(t) => t.trim() != "hidden",
@@ -3112,8 +3131,11 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
             app.open_path(&f, None);
         }
         None => {
+            // in a study session, today's note; else the one you had open last
             if ctx::active().is_some() {
                 app.today_note();
+            } else if let Some(p) = load_last() {
+                app.open_path(&p, None);
             }
         }
     }
