@@ -42,7 +42,7 @@ const TREE_ROW: f64 = 36.0;
 const STATUS: f64 = dusk_core::ui::FOOT;
 
 const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("f", "new folder"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
-const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
+const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("[[", "link a note"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
 const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
 const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
@@ -176,6 +176,8 @@ struct App {
     tag: Option<String>,
     query: String,
     searching: bool,
+    /// `[[` typed: the list picks a note to link to. Whether the list showed before.
+    linking: Option<bool>,
     /// f in the list: a new folder in Normal, its name being typed.
     new_folder: Option<String>,
     sel: usize,
@@ -260,6 +262,7 @@ impl App {
             tag: None,
             query: String::new(),
             searching: false,
+            linking: None,
             new_folder: None,
             sel: 0,
             list_top: 0,
@@ -867,27 +870,16 @@ impl App {
             self.open_map();
             return;
         }
-        // gx / gf: open the link or file under the cursor
+        // gx / gf: open the link or file under the cursor; Enter: the [[note]] under it
         if o.ed.mode == Mode::Normal && o.ed.pending() == "g" && matches!(key, Key::Char('x' | 'f')) {
             o.ed.key(K::Esc);
-            let line = &o.ed.lines[o.ed.row];
-            let at = line.char_indices().nth(o.ed.col).map_or(line.len(), |(b, _)| b);
-            let target = md::link_at(line, at).or_else(|| md::image(line).map(String::from));
-            match target {
-                Some(t) if t.starts_with("http") => spawn("xdg-open", &[&t]),
-                Some(t) => {
-                    let p = expand(&t, Some(&o.path));
-                    if p.extension().is_some_and(|e| e == "md") {
-                        let p = p.clone();
-                        self.open_path(&p, None);
-                    } else {
-                        spawn("xdg-open", &[&p.to_string_lossy()]);
-                    }
-                }
-                None => self.say("No link under the cursor", false),
-            }
+            self.follow_link(false);
             return;
         }
+        if o.ed.mode == Mode::Normal && o.ed.pending().is_empty() && key == Key::Enter && self.follow_link(true) {
+            return;
+        }
+        let Some(o) = &mut self.open else { return };
         let k = match (key, ctrl) {
             (Key::Char(c), true) => K::Ctrl(c.to_ascii_lowercase()),
             (Key::Char(c), false) => K::Ch(c),
@@ -908,6 +900,7 @@ impl App {
         };
         // Ctrl+[ is Esc
         let k = if k == K::Ctrl('[') { K::Esc } else { k };
+        let bracket = k == K::Ch('[');
         let fx = o.ed.key(k);
         if let Some(t) = o.ed.last_copy.take() {
             copy(&t);
@@ -916,6 +909,16 @@ impl App {
             o.edited.get_or_insert_with(Instant::now);
         }
         let insert = o.ed.mode == Mode::Insert;
+        // [[ starts a link: the list finds the note
+        if insert && bracket && o.ed.lines[o.ed.row].chars().take(o.ed.col).collect::<String>().ends_with("[[") {
+            self.linking = Some(self.side);
+            self.side = true;
+            self.focus = Focus::List;
+            self.set_view(self.home_view());
+            (self.searching, self.tag, self.sel) = (true, None, 0);
+            self.query.clear();
+            return;
+        }
         if let Some(m) = o.ed.message.clone() {
             self.say(m, false);
         }
@@ -963,8 +966,22 @@ impl App {
             }
             return;
         }
+        if self.linking.is_some() && key == Key::Escape {
+            self.end_link(None);
+            return;
+        }
         if self.searching {
             match key {
+                Key::Enter if self.linking.is_some() => {
+                    self.searching = false;
+                    // the first note found (not a folder over it)
+                    let rows = self.rows();
+                    if !matches!(rows.get(self.sel), Some(Row::Note(_))) {
+                        self.sel = rows.iter().position(|r| matches!(r, Row::Note(_))).unwrap_or(self.sel);
+                    }
+                    self.choose();
+                    return;
+                }
                 Key::Escape => {
                     self.searching = false;
                     self.query.clear();
@@ -1294,7 +1311,67 @@ impl App {
         }
     }
 
+    /// Open what's under the cursor: a [[note]], a web link, a file or picture. `notes_only`:
+    /// only a [[note]] (Enter). False: nothing of that under the cursor.
+    fn follow_link(&mut self, notes_only: bool) -> bool {
+        let Some(o) = &self.open else { return false };
+        let line = &o.ed.lines[o.ed.row];
+        let at = line.char_indices().nth(o.ed.col).map_or(line.len(), |(b, _)| b);
+        let target = md::link_at(line, at).or_else(|| md::image(line).map(String::from));
+        if notes_only && !target.as_ref().is_some_and(|t| t.starts_with("[[")) {
+            return false;
+        }
+        let here = o.path.clone();
+        match target {
+            Some(t) if t.starts_with("[[") => {
+                let name = &t[2..t.len() - 2];
+                match self.note_named(name, &here) {
+                    Some(p) => self.open_path(&p, None),
+                    None => self.say(format!("No note called {name}"), true),
+                }
+            }
+            Some(t) if t.starts_with("http") => spawn("xdg-open", &[&t]),
+            Some(t) => {
+                let p = expand(&t, Some(&here));
+                if p.extension().is_some_and(|e| e == "md") {
+                    self.open_path(&p, None);
+                } else {
+                    spawn("xdg-open", &[&p.to_string_lossy()]);
+                }
+            }
+            None => self.say("No link under the cursor", false),
+        }
+        true
+    }
+
+    /// The note a [[link]] names: by its title, else its file's name; the one nearest `from`
+    /// (in the most folders shared with it) when several are called that.
+    fn note_named(&self, name: &str, from: &Path) -> Option<PathBuf> {
+        let is = |n: &Note| n.title.eq_ignore_ascii_case(name) || n.path.file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(name));
+        let near = |n: &Note| n.path.components().zip(from.components()).take_while(|(a, b)| a == b).count();
+        self.all.iter().filter(|n| is(n)).max_by_key(|n| near(n)).map(|n| n.path.clone())
+    }
+
+    /// Done picking a note for a [[link]]: its name goes in (None: Esc, nothing does), and
+    /// you're back writing.
+    fn end_link(&mut self, name: Option<String>) {
+        let Some(side) = self.linking.take() else { return };
+        self.side = side;
+        self.searching = false;
+        self.query.clear();
+        self.focus = Focus::Editor;
+        if let (Some(name), Some(o)) = (name, &mut self.open) {
+            o.ed.insert_text(&format!("{name}]]"));
+            o.edited.get_or_insert_with(Instant::now);
+        }
+    }
+
     fn choose(&mut self) {
+        if let (Some(_), Some(Row::Note(n))) = (self.linking, self.rows().get(self.sel)) {
+            let name = n.title.clone();
+            self.end_link(Some(name));
+            return;
+        }
         let what = match self.rows().get(self.sel) {
             Some(Row::Note(n)) => Some((n.path.clone(), None, None)),
             Some(Row::Folder(f)) => {
@@ -3454,6 +3531,39 @@ mod tests {
         see(&mut app, Some("26-map-empty"));
         press(&mut app, "\tone\nitwo\noten\n");
         assert_eq!(std::fs::read_to_string(dir.join("New.md")).unwrap().trim(), "## onetwo\n\n## ten");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linking_notes() {
+        let (mut app, dir) = rich("link");
+        let (tx, _rx) = channel::<Msg>();
+        let other = dir.join("Big O.md");
+        std::fs::write(&other, "# Big O\n").unwrap();
+        let big = Note { path: other.clone(), context: String::new(), session: String::new(), day: None, claude: false, title: "Big O".into(), tags: vec![], modified: 0 };
+        app.all.push(big.clone());
+        let mut press = |app: &mut App, keys: &str| {
+            for c in keys.chars() {
+                app.key(if c == '\n' { Key::Enter } else if c == '\u{1b}' { Key::Escape } else { Key::Char(c) }, false, &tx);
+                see(app, None);
+            }
+        };
+        // [[ finds the note in the list; Enter writes its name
+        press(&mut app, "Go[[");
+        assert!(app.linking.is_some() && app.searching && app.focus == Focus::List);
+        press(&mut app, "big\n");
+        assert!(app.focus == Focus::Editor);
+        let o = app.open.as_ref().unwrap();
+        assert_eq!(o.ed.lines.last().unwrap(), "[[Big O]]");
+        // Esc leaves just the [[
+        press(&mut app, "\n[[\u{1b}");
+        assert!(app.linking.is_none() && app.open.as_ref().unwrap().ed.lines.last().unwrap() == "[[");
+        // Enter on the link opens that note
+        press(&mut app, "\u{1b}kh");
+        // (saving read the notebook again, without this test's note)
+        app.all.push(big);
+        press(&mut app, "\n");
+        assert_eq!(app.open.as_ref().unwrap().path, other);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.11.0 | Links between notes: type `[[` and the list finds the note (Enter or a click writes `[[Its name]]`, Esc doesn't); Enter or `gx` on a `[[link]]` opens that note (the nearest one when several share the name) |
 | 1.10.0 | List items show a bullet `•` instead of their `-`, `*` or `+` (the mark is back while the cursor is on the line) |
 | 1.9.0 | The mind map opens fully folded: the main branches show, `z` opens one level at a time, `Z` opens them all |
 | 1.8.4 | Long lines break after a sentence (or at the margin) for pasted text too, and for a note's old lines as it opens, saved after (one `u` brings them back). Headings, tables, code, formulas and the words of a link or of bold text are never broken |

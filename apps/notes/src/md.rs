@@ -199,6 +199,14 @@ fn inline(text: &str, from: usize, out: &mut Vec<Span>) {
                 continue;
             }
         }
+        // [[a note's name]]
+        if let Some(n) = rest.strip_prefix("[[").and_then(|r| r.find("]]")).filter(|n| *n > 0) {
+            out.push(Span { start: i, end: i + 2, style: Style::Mark });
+            out.push(Span { start: i + 2, end: i + 2 + n, style: Style::Link });
+            out.push(Span { start: i + 2 + n, end: i + 4 + n, style: Style::Mark });
+            i += n + 4;
+            continue;
+        }
         // ![alt](path) and [text](url)
         if b[i] == b'[' || (b[i] == b'!' && rest.starts_with("![")) {
             let open = if b[i] == b'!' { i + 1 } else { i };
@@ -304,6 +312,10 @@ pub fn link_at(line: &str, at: usize) -> Option<String> {
     if t.starts_with("http") {
         return Some(t.to_string());
     }
+    // [[a note's name]]: as it's written, for the caller to look up
+    if line[..s.start].ends_with("[[") {
+        return Some(format!("[[{t}]]"));
+    }
     // [text](url): the url is after it
     let after = &line[s.end..];
     let u = after.strip_prefix("](")?;
@@ -316,6 +328,13 @@ mod tests {
 
     fn styled(text: &str) -> Vec<(&str, Style)> {
         line(text, false).1.iter().map(|s| (&text[s.start..s.end], s.style)).collect()
+    }
+
+    #[test]
+    fn note_links() {
+        assert_eq!(styled("see [[Big O]] too"), [("[[", Style::Mark), ("Big O", Style::Link), ("]]", Style::Mark)]);
+        assert_eq!(link_at("see [[Big O]] too", 7).as_deref(), Some("[[Big O]]"));
+        assert!(styled("[[]] and [[ open").is_empty());
     }
 
     #[test]
