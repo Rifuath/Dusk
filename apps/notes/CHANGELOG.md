@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.12.0 | `:image` picks a picture in the file picker and puts it under the cursor, copied next to the note ("name 2" when the name is taken) |
 | 1.11.0 | Links between notes: type `[[` and the list finds the note (Enter or a click writes `[[Its name]]`, Esc doesn't); Enter or `gx` on a `[[link]]` opens that note (the nearest one when several share the name) |
 | 1.10.0 | List items show a bullet `•` instead of their `-`, `*` or `+` (the mark is back while the cursor is on the line) |
 | 1.9.0 | The mind map opens fully folded: the main branches show, `z` opens one level at a time, `Z` opens them all |

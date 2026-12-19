@@ -42,7 +42,7 @@ const TREE_ROW: f64 = 36.0;
 const STATUS: f64 = dusk_core::ui::FOOT;
 
 const LIST_KEYS: Keys = ("In the list", &[("j/k", "move"), ("h/l", "tabs"), ("⏎", "open, or fold"), ("n", "new note"), ("f", "new folder"), ("m", "as a mind map"), ("/", "find"), ("t", "tags"), ("d", "dates"), ("x", "to the bin"), ("u", "bring it back"), ("R", "revise its cards"), ("r", "read again"), ("Tab", "back to writing")]);
-const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("[[", "link a note"), ("gm", "as a mind map"), (":table", "a table"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
+const WRITE_KEYS: Keys = ("While writing", &[("Tab", "the list"), ("Ctrl+B", "list on or off"), ("Ctrl+C", "copy what's selected"), ("Ctrl+V", "paste a picture"), ("gx", "open the link"), ("[[", "link a note"), ("gm", "as a mind map"), (":table", "a table"), (":image", "a picture"), (":todo", "a tick box"), (":shots", "add screenshots"), (":folder", "open its folder"), (":delete", "to the bin"), ("%", "the matching bracket"), ("* #", "find the word, on or back"), (":w", "save"), (":help", "these keys"), ("vim", "keys work too")]);
 const CLAUDE_KEYS: Keys = ("Claude", &[("c", "sum up the class"), ("C", "the whole course"), ("O", "everything"), (":sum", "the same, writing"), (":ask", "then a question"), (":stop", "stop it")]);
 const KEYS: &[Keys] = &[LIST_KEYS, WRITE_KEYS, ("Anywhere", ANYWHERE)];
 const KEYS_CLAUDE: &[Keys] = &[LIST_KEYS, WRITE_KEYS, CLAUDE_KEYS, ("Anywhere", ANYWHERE)];
@@ -696,6 +696,7 @@ impl App {
             },
             "map" | "mindmap" => self.open_map(),
             "table" => self.make_table(arg),
+            "image" | "img" | "picture" => self.insert_image(),
             "todo" | "task" | "check" => {
                 if let Some(o) = &mut self.open {
                     o.ed.toggle_todo();
@@ -787,20 +788,38 @@ impl App {
                 .status()
                 .is_ok_and(|s| s.success());
             if ok {
-                let line = format!("![{}](<{name}>)", name.trim_end_matches(".png"));
-                if o.ed.lines[o.ed.row].trim().is_empty() {
-                    o.ed.lines[o.ed.row] = line;
-                } else {
-                    o.ed.lines.insert(o.ed.row + 1, line);
-                    o.ed.row += 1;
-                }
-                o.ed.col = 0;
-                o.edited = Some(Instant::now());
+                picture_line(o, &name);
             }
         } else if let Some(t) = std::process::Command::new("xclip").args(["-o", "-selection", "clipboard"]).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) {
             o.ed.insert_text(&t.replace("\r\n", "\n"));
             o.edited = Some(Instant::now());
         }
+    }
+
+    /// `:image`: a picture picked in the file picker, copied next to the note (unless it's
+    /// there already) and shown under the cursor.
+    fn insert_image(&mut self) {
+        let Some(dir) = self.open.as_ref().and_then(|o| o.path.parent().map(Path::to_path_buf)) else { return };
+        let picked = std::process::Command::new("dusk-pick")
+            .args(["zenity", "--file-selection", "--title", "A picture for the note", "--file-filter", "Pictures | *.png *.jpg *.jpeg *.gif *.webp *.bmp *.svg"])
+            .output();
+        // nothing picked (Esc): nothing to do
+        let Some(src) = picked.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()) else { return };
+        let src = PathBuf::from(src);
+        let name = if src.parent() == Some(dir.as_path()) {
+            src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            let name = free_name(&dir, &src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "picture.png".into()));
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = std::fs::copy(&src, dir.join(&name)) {
+                return self.say(format!("Couldn't copy the picture: {e}"), true);
+            }
+            name
+        };
+        if let Some(o) = &mut self.open {
+            picture_line(o, &name);
+        }
+        self.save();
     }
 
     // -------------------------------------------------------------- keys
@@ -1593,6 +1612,27 @@ fn trash(path: &Path) -> std::io::Result<PathBuf> {
         return Err(e);
     }
     Ok(files.join(&pick))
+}
+
+/// A picture's line under the cursor (on it, when the line is empty); `name` is next to the note.
+fn picture_line(o: &mut Open, name: &str) {
+    let stem = Path::new(name).file_stem().map_or(name.into(), |s| s.to_string_lossy());
+    let line = format!("![{stem}](<{name}>)");
+    if o.ed.lines[o.ed.row].trim().is_empty() {
+        o.ed.lines[o.ed.row] = line;
+    } else {
+        o.ed.lines.insert(o.ed.row + 1, line);
+        o.ed.row += 1;
+    }
+    o.ed.col = 0;
+    o.edited = Some(Instant::now());
+}
+
+/// `name` in `dir`, or "name 2", "name 3"… when that's taken.
+fn free_name(dir: &Path, name: &str) -> String {
+    let p = Path::new(name);
+    let (stem, ext) = (p.file_stem().map_or(name.into(), |s| s.to_string_lossy()), p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
+    (1..).map(|i| if i == 1 { name.to_string() } else { format!("{stem} {i}{ext}") }).find(|n| !dir.join(n).exists()).unwrap_or_default()
 }
 
 fn sh_quote(s: &str) -> String {
@@ -3564,6 +3604,17 @@ mod tests {
         app.all.push(big);
         press(&mut app, "\n");
         assert_eq!(app.open.as_ref().unwrap().path, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pictures_get_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("dusk-notes-pic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_name(&dir, "cat.png"), "cat.png");
+        std::fs::write(dir.join("cat.png"), "").unwrap();
+        std::fs::write(dir.join("cat 2.png"), "").unwrap();
+        assert_eq!(free_name(&dir, "cat.png"), "cat 3.png");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
