@@ -85,6 +85,7 @@ fn work() {
         });
         let Some(mut job) = next else { break };
         run(&mut job);
+        job.items.clear();
         set_current(None);
         add_history(&job);
         tell(&job);
@@ -336,11 +337,36 @@ fn apply(job: &mut Job, line: &str) {
         if job.stage != s {
             job.percent = None;
             job.speed.clear();
+            job.items.clear();
+            job.total_seen = false;
         }
         job.stage = s.into();
     }
     if u.percent.is_some() {
+        job.total_seen |= job.stage == "download";
         job.percent = u.percent;
+        // a build counter: the package being built now
+        if job.stage == "build" {
+            if let Some(last) = job.items.last_mut() {
+                last.1 = u.percent;
+            }
+        }
+    }
+    if let Some((name, pc)) = u.item {
+        if job.stage == "download" {
+            // several at once: update this one, drop it when done
+            job.items.retain(|(n, _)| *n != name);
+            if pc.is_none_or(|p| p < 100.0) {
+                job.items.push((name, pc));
+            }
+            // one file only (no "Total" line): its percent is the job's
+            if !job.total_seen {
+                job.percent = pc;
+            }
+        } else {
+            // installs and builds go one at a time
+            job.items = vec![(name, pc)];
+        }
     }
     if let Some(sp) = u.speed {
         job.speed = sp;
@@ -455,6 +481,22 @@ mod tests {
         assert!(stopped("resolving dependencies...").contains("Nothing"));
         assert_eq!(command(&Job::new("remove", vec!["btop".into()], false))[2], "-Rns");
         assert!(queue_job("install", vec!["--root=/".into()], false).is_err());
+    }
+
+    #[test]
+    fn items_follow_each_package() {
+        let mut j = Job::new("install", vec!["a".into()], true);
+        apply(&mut j, " foo-1.0-1-x86_64   1.0 MiB  1.0 MiB/s 00:01 [###---]  40%");
+        assert_eq!((j.items.clone(), j.percent), (vec![("foo".into(), Some(40.0))], Some(40.0)));
+        apply(&mut j, " Total (1/2)   2.0 MiB  1.0 MiB/s 00:01 [###---]  20%");
+        apply(&mut j, " bar-2.0-1-any   1.0 MiB  1.0 MiB/s 00:01 [######]  3%");
+        // after a Total line the job keeps the overall figure, not a file's
+        assert_eq!((j.items.len(), j.percent), (2, Some(20.0)));
+        apply(&mut j, " foo-1.0-1-x86_64   1.0 MiB  1.0 MiB/s 00:01 [######]  100%");
+        assert_eq!(j.items, vec![("bar".into(), Some(3.0))]);
+        apply(&mut j, "==> Making package: openclaude 0.37.0-1");
+        apply(&mut j, "[ 30/300] Building CXX object x.o");
+        assert_eq!(j.items, vec![("openclaude".into(), Some(10.0))]);
     }
 
     #[test]

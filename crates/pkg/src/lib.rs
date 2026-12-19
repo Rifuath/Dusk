@@ -33,6 +33,13 @@ pub struct Job {
     pub detail: String,
     /// "4.2 MiB/s" while downloading.
     pub speed: String,
+    /// The packages in progress now (downloading, installing, building), each with its own
+    /// percent when it says.
+    #[serde(default)]
+    pub items: Vec<(String, Option<f32>)>,
+    /// pacman printed its "Total" line this stage: the overall percent comes from it.
+    #[serde(skip)]
+    pub total_seen: bool,
     /// It's waiting for an answer to this.
     pub question: Option<String>,
     /// Something to say ("Can't stop now: pacman is changing the system").

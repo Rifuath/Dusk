@@ -1091,12 +1091,31 @@ fn bar(cr: &cairo::Context, p: &Palette, (x0, y, w): (f64, f64, f64), frac: Opti
 }
 
 const JOB_H: f64 = 120.0;
+/// One package's row in the running card, and how many show before "and N more".
+const ITEM_H: f64 = 24.0;
+const ITEMS_MAX: usize = 5;
+
+/// Rows under the bar: the packages in progress, then "and N more" if they don't all fit.
+fn item_rows(j: &Job) -> usize {
+    match j.items.len() {
+        n if n > ITEMS_MAX => ITEMS_MAX + 1,
+        n => n,
+    }
+}
+
+/// The running card's height: taller by a row for each package in progress.
+fn job_h(j: &Job) -> f64 {
+    match item_rows(j) {
+        0 => JOB_H,
+        n => JOB_H + n as f64 * ITEM_H + 8.0,
+    }
+}
 
 /// Where the rows of earlier jobs start: under the running one and what waits.
 fn earlier_y(st: &St) -> f64 {
     let mut y = FIELD_Y;
-    if st.job.is_some() {
-        y += JOB_H + 12.0;
+    if let Some(j) = &st.job {
+        y += job_h(j) + 12.0;
     }
     if !st.queue.is_empty() {
         y += 28.0 + st.queue.len() as f64 * ROW1 + 8.0;
@@ -1111,7 +1130,7 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let mut y = FIELD_Y;
     if let Some(j) = &st.job {
         // the card for the job running now
-        k.card(cr, INSET, y, W - INSET * 2.0, JOB_H);
+        k.card(cr, INSET, y, W - INSET * 2.0, job_h(j));
         let c = if j.question.is_some() { p.peach } else { p.accent };
         let pc = j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default();
         let nw = k.n.measure(cr, &pc).0;
@@ -1133,6 +1152,20 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         };
         k.s.draw_clipped(cr, &msg, EDGE, y + 44.0, W - EDGE * 2.0 - nw - 12.0, mc);
         bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), j.percent, c, tick);
+        // each package in progress: name, its own bar, its percent
+        let (name_w, pc_w) = (180.0, 44.0);
+        for (i, (name, pc)) in j.items.iter().take(ITEMS_MAX).enumerate() {
+            let cy = y + 80.0 + i as f64 * ITEM_H + ITEM_H / 2.0;
+            k.s.draw_clipped(cr, name, EDGE, cy, name_w - 12.0, p.subtext0);
+            let bx = EDGE + name_w;
+            bar(cr, p, (bx, cy - 4.0, W - EDGE - pc_w - bx), *pc, c, tick);
+            k.right(cr, &pc.map(|p| format!("{p:.0} %")).unwrap_or_default(), W - EDGE, cy, k.quiet);
+        }
+        if j.items.len() > ITEMS_MAX {
+            let cy = y + 80.0 + ITEMS_MAX as f64 * ITEM_H + ITEM_H / 2.0;
+            k.s.draw(cr, &format!("and {} more", j.items.len() - ITEMS_MAX), EDGE, cy, k.quiet);
+        }
+        let below = job_h(j) - JOB_H;
         // the steps it goes through
         let steps: Vec<(&str, &str)> = if j.kind == "remove" { vec![("remove", "Remove"), ("hooks", "Finish")] } else if j.aur { vec![("sync", "Lists"), ("download", "Download"), ("build", "Build"), ("install", "Install"), ("hooks", "Finish")] } else { vec![("sync", "Lists"), ("download", "Download"), ("install", "Install"), ("hooks", "Finish")] };
         let order = |s: &str| match s {
@@ -1143,7 +1176,7 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             "hooks" => 4,
             _ => 0,
         };
-        let (mut sx, sy) = (EDGE, y + 96.0);
+        let (mut sx, sy) = (EDGE, y + 96.0 + below);
         for (key, label) in &steps {
             let (done, now) = (order(key) < order(&j.stage), order(key) == order(&j.stage));
             if done {
@@ -1155,7 +1188,7 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             sx += 16.0 + lw + 22.0;
         }
         k.right(cr, &format!("started {}", ago(j.started)), W - EDGE, sy, k.quiet);
-        y += JOB_H + 12.0;
+        y += job_h(j) + 12.0;
     }
     // ---- waiting
     if !st.queue.is_empty() {

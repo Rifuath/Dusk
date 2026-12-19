@@ -38,6 +38,15 @@ pub struct Update {
     pub percent: Option<f32>,
     pub speed: Option<String>,
     pub detail: Option<String>,
+    /// One package's own progress: its name, and its percent when it says.
+    pub item: Option<(String, Option<f32>)>,
+}
+
+/// "firefox-146.0.1-1-x86_64" → "firefox" (pacman may cut a long one short with "...").
+fn pkg_name(file: &str) -> String {
+    let f = file.trim_end_matches("...");
+    let parts: Vec<&str> = f.rsplitn(4, '-').collect();
+    if parts.len() == 4 { parts[3].to_string() } else { f.to_string() }
 }
 
 fn trailing_percent(l: &str) -> Option<f32> {
@@ -67,6 +76,9 @@ pub fn line(l: &str) -> Update {
     if low.starts_with("==> making package") || low.starts_with("==> starting build") || low.starts_with("==> starting package") || low.starts_with("==> retrieving sources") || low.starts_with("==> extracting sources") || low.starts_with("==> starting prepare") {
         u.stage = Some("build");
         u.detail = Some(l.trim_start_matches("==> ").to_string());
+        if let Some(rest) = l.trim_start_matches("==> ").strip_prefix("Making package: ") {
+            u.item = rest.split_whitespace().next().map(|n| (n.to_string(), None));
+        }
         return u;
     }
     // ninja / cmake style build counters: "[ 42/310] Building CXX…" or "[ 37%] Building…"
@@ -75,12 +87,12 @@ pub fn line(l: &str) -> Update {
             if let Some((a, b)) = inner.split_once('/') {
                 if let (Ok(a), Ok(b)) = (a.trim().parse::<f32>(), b.trim().parse::<f32>()) {
                     if b > 0.0 {
-                        return Update { stage: Some("build"), percent: Some(a / b * 100.0), speed: None, detail: Some(after.trim().to_string()) };
+                        return Update { stage: Some("build"), percent: Some(a / b * 100.0), detail: Some(after.trim().to_string()), ..Default::default() };
                     }
                 }
             }
             if let Some(p) = inner.trim().strip_suffix('%').and_then(|p| p.trim().parse::<f32>().ok()) {
-                return Update { stage: Some("build"), percent: Some(p), speed: None, detail: Some(after.trim().to_string()) };
+                return Update { stage: Some("build"), percent: Some(p), detail: Some(after.trim().to_string()), ..Default::default() };
             }
         }
     }
@@ -101,6 +113,7 @@ pub fn line(l: &str) -> Update {
                     Some(sz) => format!("{label} · {sz} so far"),
                     None => label.to_string(),
                 }),
+                ..Default::default()
             };
         }
     }
@@ -140,6 +153,12 @@ pub fn line(l: &str) -> Update {
         u.stage = Some(stage);
         u.percent = Some(((a - 1.0 + own) / b * 100.0).clamp(0.0, 100.0));
         u.detail = Some(capital(what));
+        // "installing firefox" → this package, at its own percent
+        if stage == "install" || stage == "remove" {
+            if let Some(name) = what.split_whitespace().nth(1) {
+                u.item = Some((name.to_string(), trailing_percent(l)));
+            }
+        }
         return u;
     }
     // download lines: " firefox-146.0.1-1-x86_64   68.2 MiB  12.3 MiB/s 00:05 [###---]  42%"
@@ -147,10 +166,16 @@ pub fn line(l: &str) -> Update {
         let speed = l.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[1].ends_with("/s")).map(|w| format!("{} {}", w[0], w[1]));
         if speed.is_some() || l.contains("MiB") || l.contains("KiB") {
             u.stage = Some("download");
-            u.percent = Some(p);
             u.speed = speed;
             let name = l.split_whitespace().next().unwrap_or("");
-            u.detail = Some(if name == "Total" { "All downloads".into() } else { name.to_string() });
+            if name == "Total" {
+                // the overall figure (pacman prints it when there's more than one file)
+                u.percent = Some(p);
+                u.detail = Some("All downloads".into());
+            } else {
+                // one file of several downloading at once: its own row, not the job's percent
+                u.item = Some((pkg_name(name), Some(p)));
+            }
             return u;
         }
     }
@@ -292,15 +317,21 @@ mod tests {
     fn stages() {
         let d = line(" firefox-146.0.1-1-x86_64   68.2 MiB  12.3 MiB/s 00:05 [######-----------]  42%");
         assert_eq!(d.stage, Some("download"));
-        assert_eq!(d.percent, Some(42.0));
+        assert_eq!(d.percent, None);
+        assert_eq!(d.item, Some(("firefox".into(), Some(42.0))));
         assert_eq!(d.speed.as_deref(), Some("12.3 MiB/s"));
+        let t = line(" Total (  3/10)        120.5 MiB  12.3 MiB/s 00:05 [######-----------]  37%");
+        assert_eq!((t.stage, t.percent, t.item), (Some("download"), Some(37.0), None));
+        assert_eq!(pkg_name("libayatana-appindicator-0.6.1-1-x86_64"), "libayatana-appindicator");
         let i = line("(2/4) installing obs-studio                        [##########---------]  50%");
         assert_eq!(i.stage, Some("install"));
         assert_eq!(i.percent, Some(37.5));
         assert_eq!(i.detail.as_deref(), Some("Installing obs-studio"));
+        assert_eq!(i.item, Some(("obs-studio".into(), Some(50.0))));
         assert_eq!(line("(1/1) checking keys in keyring   [####] 100%").stage, Some("check"));
         assert_eq!(line("(1/1) removing btop   [####] 100%").stage, Some("remove"));
         assert_eq!(line("==> Making package: yay-bin 13.1.0-1").stage, Some("build"));
+        assert_eq!(line("==> Making package: yay-bin 13.1.0-1").item, Some(("yay-bin".into(), None)));
         let n = line("[ 42/300] Building CXX object foo.o");
         assert_eq!(n.stage, Some("build"));
         assert_eq!(n.percent, Some(14.0));
