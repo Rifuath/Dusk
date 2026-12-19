@@ -1383,6 +1383,10 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
         app.cfg.bar.opacity = (o * 100.0).round() / 100.0;
     }
     ui.text_right(&ui.f.bold, &format!("{:.0} %", app.cfg.bar.opacity.clamp(0.3, 1.0) * 100.0), right(area), cy, ui.p.text);
+    let cy = row(ui, area, &mut y, "Logo", "The button that opens the app launcher");
+    ui.segmented("barlogo", right(area), cy, &mut app.cfg.bar.logo, &[("\u{f303}", "\u{f303}  Arch"), ("\u{f31a}", "\u{f31a}  Linux"), ("\u{f0594}", "\u{f0594}  Moon")]);
+    let cy = row(ui, area, &mut y, "Bar on every monitor", "Off: only on the main one");
+    ui.toggle("allmons", right(area), cy, &mut app.cfg.bar.all_monitors);
     clock_format(ui, app, area, &mut y);
     y += 16.0;
     barmods::arrange(ui, app, area, y);
