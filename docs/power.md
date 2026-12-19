@@ -64,8 +64,8 @@ sudoers rule for just that helper, so you type your password only the first time
 
 ## Fans and power (MSI laptops)
 
-On an MSI laptop quick settings has a **Fans** tile: Enter switches **Eco** mode on and off
-(cooler and quieter: no turbo boost), and its › opens **Fans & power**:
+On an MSI laptop quick settings has a **Fans** tile: Enter turns **Cooler Boost** on (fans at
+full speed, nothing else changes) and off (the fans go back to Auto), and its › opens **Fans & power**:
 
 - CPU and GPU temperature and fan speed, live
 - **Performance:** Eco, Comfort, Sport, Turbo, and **Eco on battery** (switches to Eco when

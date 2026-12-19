@@ -129,7 +129,7 @@ enum Item {
     Send,
     /// The password vault (Bitwarden): unlocked or locked; opens it.
     Vault,
-    /// MSI laptops: performance mode, fans, temperatures (Enter: Eco on / off; › the page).
+    /// MSI laptops: performance mode, fans, temperatures (Enter: Cooler Boost on / off; › the page).
     Fans,
     Vol,
     Light,
@@ -1047,12 +1047,14 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
         }
         // opens the vault (it asks for the master password when locked)
         Item::Vault => return Press::Run("dusk-pick vault".into()),
-        // Eco on / off (back to Comfort); without the driver, the page says how to get it
+        // Cooler Boost on (nothing else), off and the fans back to Auto; the mode stays as picked.
+        // Without the driver, the page says how to get it.
         Item::Fans => match &st.msi {
-            Some(m) => {
-                let to = if m.mode == "eco" { "comfort" } else { "eco" };
-                msi_set(st, tx, "mode", to, None);
+            Some(m) if m.boost => {
+                msi_set(st, tx, "boost", "off", None);
+                msi_set(st, tx, "fan", "auto", None);
             }
+            Some(_) => msi_set(st, tx, "boost", "on", None),
             None => return Press::Open(Page::Fans),
         },
         Item::Send => {
@@ -2277,7 +2279,7 @@ fn tile_of(st: &State, it: Item) -> (bool, &'static str, &'static str, String) {
         Item::Fans => {
             let t = st.cpu_temp.map(|t| format!(" · {t}°")).unwrap_or_default();
             match &st.msi {
-                Some(m) => (m.mode == "eco", G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::mode_label(&m.mode) })),
+                Some(m) => (m.boost, G_FAN, "Fans", format!("{}{t}", if m.boost { "Boost".to_string() } else { msi::mode_label(&m.mode) })),
                 None => (false, G_FAN, "Fans", st.cpu_temp.map(|t| format!("Set up · {t}°")).unwrap_or_else(|| "Set up".into())),
             }
         }

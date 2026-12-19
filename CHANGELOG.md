@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.60.3 | Quick settings: the Fans tile turns Cooler Boost on, and off with the fans back to Auto; it no longer changes the performance mode (pick that on the Fans page) |
 | 0.60.2 | Quick settings: the now-playing card shows the song's cover art in place of the music icon (any player that gives one, Dusk Music included) |
 | 0.60.1 | Now playing: Dusk Music cover art shows on the notification toast and lock screen (cached covers without a file extension now decode by content, WebP covers decode too, and late art updates refresh the visible toast) |
 | 0.60.0 | Packages: while a job runs, each package downloading, installing or building has its own row and bar (up to 5, then "and N more"), and the main percent is the overall one, so it no longer jumps between files |
