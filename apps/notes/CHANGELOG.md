@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.8.3 | Typing goes on to the next line only where the drawn line reaches the margin: the `**` and `*` around bold and italic words, hidden once you leave the line, no longer count |
 | 1.8.2 | Narrower margins: 8% each side in full screen (was 15%), 32 px in a window (was 64) |
 | 1.8.1 | No more line numbers: the gutter, its line and `:set nu/rnu/nonu` are gone, so the text starts at the margin |
 | 1.8.0 | Mind map: taking a branch out needs `x` twice; the first says what goes, with how many branches are under it, and any other key lets it be (`u` still brings it back) |

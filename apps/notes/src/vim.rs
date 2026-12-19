@@ -349,7 +349,7 @@ impl Ed {
             return;
         }
         let body = line.trim_end();
-        let n = body.chars().count();
+        let n = shown_len(body);
         let marker = list_marker(&line).map_or(line.len() - t.len(), str::len);
         let last = body.rsplit(' ').next().unwrap_or("");
         // "e.g." and "..." aren't the end of a sentence
@@ -1437,6 +1437,15 @@ fn byte_at(line: &str, col: usize) -> usize {
     line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
 }
 
+/// How many characters a line takes once the cursor leaves it: the ** and * around bold and
+/// italic words aren't drawn then (as the line is drawn in main.rs `line_layout`).
+fn shown_len(line: &str) -> usize {
+    let (_, spans) = md::line(line, false);
+    let styled = |m: &md::Span| spans.iter().any(|s| matches!(s.style, md::Style::Bold | md::Style::Italic) && (m.end == s.start || m.start == s.end));
+    let hidden: usize = spans.iter().filter(|m| m.style == md::Style::Mark && styled(m)).map(|m| line[m.start..m.end].chars().count()).sum();
+    line.chars().count() - hidden
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1484,6 +1493,14 @@ mod tests {
         let mut e = ed("a (b c) d");
         keys(&mut e, "0d%");
         assert_eq!(e.lines[0], " d");
+    }
+
+    #[test]
+    fn bold_marks_dont_count_toward_the_margin() {
+        // 73 characters, 4 of them ** that aren't drawn off the cursor's line: 69 fit in 72
+        let mut e = ed("");
+        keys(&mut e, &format!("i**{}** {} ", "a".repeat(30), "b".repeat(38)));
+        assert_eq!(e.lines.len(), 1, "{:?}", e.lines);
     }
 
     #[test]
