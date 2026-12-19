@@ -723,6 +723,11 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
             if let Some(hs) = &st.hs {
                 n.retain(|i| i.id != hs.ssid);
             }
+            // the list can see the network joined before `wifi_status` did: the header, the tile
+            // and Share go by st.wifi, so it follows the list
+            if let Some(a) = n.iter().find(|i| i.active) {
+                st.wifi.ssid = Some(a.id.clone());
+            }
             st.nets = n;
             st.scanning &= !done;
         }

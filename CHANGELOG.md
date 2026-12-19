@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.59.3 | Quick settings: joining a Wi-Fi network from its page shows Share under it straight away, and the page and the tile say it is connected without reopening |
 | 0.59.2 | Super+G and Print work while a popup holds the keyboard: the popup lets go, the notifications or the screenshot take over, and the popup gets its keys back after (so a popup can be in a screenshot) |
 | 0.59.1 | Setup installs Music's logo, and its launcher entry uses it |
 | 0.59.0 | Music can be your default music app: it's in Default apps and file managers' Open with, and plays the songs you open (Music 0.3.0) |
