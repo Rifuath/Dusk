@@ -448,6 +448,7 @@ fn run() -> Res<()> {
             }
             Some(Cmd::Media(Some(t))) => {
                 let same_song = last_track.as_ref().map(|l| l.title == t.title && l.artist == t.artist && l.player == t.player).unwrap_or(false);
+                let art_changed = last_track.as_ref().map(|l| l.art != t.art).unwrap_or(true);
                 let started = last_track.as_ref().map(|l| !l.playing && t.playing).unwrap_or(t.playing);
                 let visible = pops.iter().any(|p| p.kind.id() == MEDIA_ID);
                 last_track = Some(t.clone());
@@ -461,8 +462,11 @@ fn run() -> Res<()> {
                     }
                     relayout = true;
                 } else if visible {
-                    // play/pause toggled while the card is up: update it in place
+                    // play/pause toggled or cover art arrived while the card is up: update it in place
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
+                        if art_changed {
+                            p.pic = cover(&t.art);
+                        }
                         p.kind = Kind::Media(t);
                         draw(&xc, p, &k)?;
                     }
@@ -770,9 +774,9 @@ fn cover(url: &str) -> Option<cairo::ImageSurface> {
     load_raster(&sys::cover_file(url)?)
 }
 
-/// JPEG/PNG via the image crate, scaled to fit 128 px.
+/// JPEG/PNG/WebP via the image crate (by content, not extension), scaled to fit 128 px.
 fn load_raster(p: &std::path::Path) -> Option<cairo::ImageSurface> {
-    let img = image::open(p).ok()?.thumbnail(128, 128).to_rgba8();
+    let img = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(128, 128).to_rgba8();
     icons::from_rgba_rows(img.as_raw(), img.width(), img.height(), img.width() as usize * 4, 4)
 }
 
@@ -1034,6 +1038,21 @@ mod tests {
         assert_eq!(yes_no(&a(&[("accept", "Accept"), ("decline", "Decline")])), Some(("accept", "decline")));
         assert_eq!(yes_no(&a(&[("open", "Open"), ("folder", "Folder")])), None);
         assert_eq!(yes_no(&a(&[("copy", "Copy")])), None);
+    }
+
+    #[test]
+    fn raster_without_extension() {
+        let base = std::env::temp_dir().join(format!("dusk-notify-cover-{}", std::process::id()));
+        for (i, fmt) in [image::ImageFormat::Png, image::ImageFormat::Jpeg].into_iter().enumerate() {
+            let p = base.with_file_name(format!("dusk-notify-cover-{}-{i}", std::process::id()));
+            let mut f = std::fs::File::create(&p).unwrap();
+            image::DynamicImage::new_rgb8(160, 80).write_to(&mut f, fmt).unwrap();
+            drop(f);
+            let surf = load_raster(&p);
+            let _ = std::fs::remove_file(&p);
+            let surf = surf.expect("extensionless cached cover should decode");
+            assert_eq!((surf.width(), surf.height()), (128, 64));
+        }
     }
 
     /// DUSK_NOTIFY_PNG=dir cargo test -p dusk-notify pictures

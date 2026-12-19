@@ -10,5 +10,5 @@ dusk-core.workspace = true
 cairo-rs.workspace = true
 chrono.workspace = true
 x11rb.workspace = true
-image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
 libc = "0.2"

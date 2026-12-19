@@ -345,7 +345,8 @@ fn follow_media(tx: Sender<Msg>) -> Option<u32> {
 
 /// Album art from an MPRIS artUrl.
 fn cover(url: &str) -> Option<image::RgbaImage> {
-    Some(image::open(dusk_core::sys::cover_file(url)?).ok()?.thumbnail(128, 128).to_rgba8())
+    let p = dusk_core::sys::cover_file(url)?;
+    Some(image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(128, 128).to_rgba8())
 }
 
 #[cfg(test)]
@@ -357,5 +358,28 @@ mod tests {
         assert_eq!(player_name("spotify"), "Spotify");
         assert_eq!(player_name("firefox.instance_1_42"), "Firefox");
         assert_eq!(player_name(""), "Media");
+    }
+
+    #[test]
+    fn cover_from_data_url() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(160, 80).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let bytes = png.into_inner();
+        let alpha = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for c in bytes.chunks(3) {
+            let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | (*c.get(2).unwrap_or(&0) as u32);
+            b64.push(alpha[((n >> 18) & 63) as usize] as char);
+            b64.push(alpha[((n >> 12) & 63) as usize] as char);
+            b64.push(if c.len() > 1 { alpha[((n >> 6) & 63) as usize] as char } else { '=' });
+            b64.push(if c.len() > 2 { alpha[(n & 63) as usize] as char } else { '=' });
+        }
+        let url = format!("data:image/png;base64,{b64}");
+        let img = cover(&url);
+        if let Some(p) = dusk_core::sys::cover_file(&url) {
+            let _ = std::fs::remove_file(p);
+        }
+        let img = img.expect("data: URL cover should decode from extensionless cache file");
+        assert_eq!(img.dimensions(), (128, 64));
     }
 }
