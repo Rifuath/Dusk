@@ -346,7 +346,8 @@ impl Ed {
         if !plain(&self.lines[r], md::fences(&self.lines)[r]) {
             return;
         }
-        let Some((head, carry, rest)) = split(&self.lines[r], self.width) else { return };
+        let before = words_before(&self.lines, r, self.width);
+        let Some((head, carry, rest, _)) = split(&self.lines[r], self.width, before) else { return };
         // the space just typed stays, to type on after the word that went down
         let next = if rest.is_empty() { carry } else { format!("{carry}{rest} ") };
         self.col = next.chars().count();
@@ -361,13 +362,23 @@ impl Ed {
         let last = last.min(self.lines.len() - 1);
         let fences = md::fences(&self.lines);
         let mut out = Vec::new();
+        // the paragraph's words so far, for the break after 200
+        let mut before = words_before(&self.lines, first, self.width);
         for r in first..=last {
             let mut line = self.lines[r].clone();
-            if line.len() > self.width / 2 && plain(&line, fences[r]) {
-                while let Some((head, carry, rest)) = split(&line, self.width).filter(|s| !s.2.is_empty()) {
+            if !plain(&line, fences[r]) || line.trim().is_empty() || md_item(&line) {
+                before = 0;
+            }
+            if plain(&line, fences[r]) {
+                while let Some((head, carry, rest, sentence)) = split(&line, self.width, before).filter(|s| !s.2.is_empty()) {
+                    before = if sentence { 0 } else { before + words(&head) };
                     out.push(head);
                     line = carry + &rest;
                 }
+            }
+            before += words(&line);
+            if self.lines.get(r + 1).is_some_and(|next| broke(&line, next, self.width)) {
+                before = 0;
             }
             out.push(line);
         }
@@ -1467,15 +1478,20 @@ fn plain(line: &str, fenced: bool) -> bool {
     !(t.starts_with(['#', '|']) || t.starts_with("```") || t.starts_with("$$") || fenced)
 }
 
-/// Where a line too long for `width` columns breaks: after the first sentence's end past half of
-/// them, or before the word that would go past them. (the line, what the next one starts with so
-/// a list or quote carries on, the rest: empty when the sentence ends the line). None: it fits.
-fn split(line: &str, width: usize) -> Option<(String, String, String)> {
+/// A paragraph breaks after the first sentence that ends past this many words.
+const WORDS: usize = 200;
+
+/// Where a line breaks: before the word that would go past `width` columns, or after the first
+/// sentence that ends once its paragraph has `WORDS` words (`before`: the paragraph's words on
+/// the lines over it). (the line, what the next one starts with so a list or quote carries on,
+/// the rest: empty when the sentence ends the line, whether it broke at a sentence). None: no break.
+fn split(line: &str, width: usize, before: usize) -> Option<(String, String, String, bool)> {
     let t = line.trim_start();
     let marker = list_marker(line).map_or(line.len() - t.len(), str::len);
     let body = line.trim_end();
     let mut fits = None;
     let mut cut = None;
+    let mut sentence = false;
     // never inside a link, code, bold…: it would stop being one
     let spans = md::line(body, false).1;
     // every space after a word, and the line's end
@@ -1488,8 +1504,8 @@ fn split(line: &str, width: usize) -> Option<(String, String, String)> {
         }
         // "e.g." and "..." aren't the end of a sentence
         let last = head.rsplit(' ').next().unwrap_or("");
-        if n > width / 2 && head.ends_with(['.', '!', '?']) && last.matches(['.', '!', '?']).count() == 1 {
-            cut = Some(i);
+        if before + words(head) >= WORDS && ends_sentence(head) && last.matches(['.', '!', '?']).count() == 1 {
+            (cut, sentence) = (Some(i), true);
             break;
         }
         fits = Some(i);
@@ -1500,7 +1516,49 @@ fn split(line: &str, width: usize) -> Option<(String, String, String)> {
         Some(m) => " ".repeat(m.chars().count()),
         None => line[..line.len() - t.len()].to_string(),
     };
-    Some((body[..i].trim_end().to_string(), carry, body[i..].trim_start().to_string()))
+    Some((body[..i].trim_end().to_string(), carry, body[i..].trim_start().to_string(), sentence))
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', '!', '?'])
+}
+
+/// The words of a line, a list's mark not counted.
+fn words(line: &str) -> usize {
+    let t = line.trim_start();
+    list_marker(line).map_or(t, |m| &line[m.len()..]).split_whitespace().count()
+}
+
+/// A list item's first line (each item counts its words on its own).
+fn md_item(line: &str) -> bool {
+    list_marker(line).is_some_and(|m| !m.trim_start().starts_with('>'))
+}
+
+/// The line ended at a sentence, not at the margin: the next line's first word would have fit.
+fn broke(line: &str, next: &str, width: usize) -> bool {
+    let first = next.split_whitespace().next().map_or(0, |w| w.chars().count());
+    ends_sentence(line) && (next.trim().is_empty() || shown_len(line.trim_end()) + 1 + first <= width)
+}
+
+/// The words of the paragraph on the lines over `r`: back to a blank line, a heading, table or
+/// code, a list item's start, or a line that broke at a sentence.
+fn words_before(lines: &[String], r: usize, width: usize) -> usize {
+    if md_item(&lines[r]) {
+        return 0;
+    }
+    let fences = md::fences(lines);
+    let mut n = 0;
+    for k in (0..r).rev() {
+        let l = &lines[k];
+        if l.trim().is_empty() || !plain(l, fences[k]) || broke(l, &lines[k + 1], width) {
+            break;
+        }
+        n += words(l);
+        if md_item(l) {
+            break;
+        }
+    }
+    n
 }
 
 /// How many characters a line takes once the cursor leaves it: the ** and * around bold and
@@ -1571,20 +1629,43 @@ mod tests {
 
     #[test]
     fn pasted_and_old_long_lines_break_like_typed_ones() {
-        let para = "This first sentence is clearly longer than half. Then the second one follows here.";
+        let para = |n: usize| "one two three four five six seven eight nine ten. ".repeat(n / 10).trim_end().to_string();
+        // the lines that end at a sentence, not at the margin, and the words up to each
+        let breaks = |e: &Ed| {
+            let mut n = 0;
+            let mut at = vec![];
+            for (k, l) in e.lines.iter().enumerate() {
+                n += words(l);
+                if e.lines.get(k + 1).is_some_and(|next| !next.trim().is_empty() && !md_item(next) && broke(l, next, e.width)) {
+                    at.push(n);
+                }
+            }
+            at
+        };
+        // pasted: 250 words break once, at the sentence that ends at word 200
         let mut e = ed("");
         keys(&mut e, "i");
-        e.insert_text(para);
-        assert_eq!(e.lines, ["This first sentence is clearly longer than half.", "Then the second one follows here."]);
-        assert_eq!((e.row, e.col), (1, e.len(1)), "the cursor stays at the end of the paste");
+        e.insert_text(&para(250));
+        assert_eq!(breaks(&e), [200], "{:?}", e.lines);
+        assert!(e.lines.iter().all(|l| l.chars().count() <= 72));
+        assert_eq!((e.row, e.col), (e.lines.len() - 1, e.len(e.lines.len() - 1)), "the cursor stays at the end of the paste");
+        // 150 words: only the margin
+        let mut e = ed("");
+        keys(&mut e, "i");
+        e.insert_text(&para(150));
+        assert_eq!(breaks(&e), [0usize; 0]);
         // a note as it opens: broken, and one u brings it back
-        let mut e = ed(&format!("- {para}\nshort"));
+        let mut e = ed(&format!("{}\n\nshort", para(250)));
         assert!(e.reflow(0, usize::MAX, true));
-        assert_eq!(e.lines, ["- This first sentence is clearly longer than half.", "  Then the second one follows here.", "short"]);
+        assert_eq!(breaks(&e), [200]);
         keys(&mut e, "u");
-        assert_eq!(e.lines.len(), 2);
+        assert_eq!(e.lines.len(), 3);
+        // each list item counts on its own: 150 and 100 don't make 200
+        let mut e = ed(&format!("- {}\n- {}", para(150), para(100)));
+        e.reflow(0, usize::MAX, false);
+        assert_eq!(breaks(&e), [0usize; 0], "{:?}", e.lines);
         // code, and a link's words, are left whole
-        let mut e = ed(&format!("```\n{para}\n```"));
+        let mut e = ed(&format!("```\n{}\n```", para(250)));
         assert!(!e.reflow(0, usize::MAX, true));
         let link = format!("[{}](x)", "word ".repeat(16).trim_end());
         let mut e = ed(&link);
@@ -1593,17 +1674,27 @@ mod tests {
 
     #[test]
     fn long_lines_go_on_to_the_next() {
+        // typed: the margin, and the sentence that ends at word 200
+        let mut e = ed("");
+        keys(&mut e, &format!("i{} ", "one two three four five six seven eight nine ten. ".repeat(25).trim_end()));
+        let mut n = 0;
+        let at = e.lines.iter().position(|l| {
+            n += words(l);
+            n == 200
+        });
+        let k = at.expect("a line ends at word 200");
+        assert!(broke(&e.lines[k], &e.lines[k + 1], e.width) && e.lines.iter().all(|l| l.chars().count() <= 72), "{:?}", e.lines);
+        // a short sentence doesn't end its line any more
         let mut e = ed("");
         keys(&mut e, "iThis sentence is long enough to end its line here. And on.");
-        assert_eq!(e.lines, ["This sentence is long enough to end its line here.", "And on."]);
+        assert_eq!(e.lines.len(), 1);
         let mut e = ed("");
         keys(&mut e, "i- a list item that keeps on going and going, e.g. like this one does ");
-        assert_eq!(e.lines.len(), 1, "e.g. isn't a sentence's end");
         keys(&mut e, "and still more words until it is past seventy two ");
         assert!(e.lines[0].chars().count() <= 72 && e.lines[1].starts_with("  ") && !e.lines[1].starts_with("  -"), "{:?}", e.lines);
         let mut e = ed("");
-        keys(&mut e, "i## A heading that is long enough to be past half of the column. Yes ");
-        assert_eq!(e.lines.len(), 1);
+        keys(&mut e, &format!("i## {} ", "word ".repeat(30)));
+        assert_eq!(e.lines.len(), 1, "headings aren't broken");
     }
 
     #[test]

@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-notes"
-version = "1.14.0"
+version = "1.14.1"
 dependencies = [
  "cairo-rs",
  "chrono",
