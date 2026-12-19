@@ -8,6 +8,7 @@
 
 mod barmods;
 mod defapps;
+mod displays;
 mod find;
 mod fonts;
 mod icons;
@@ -50,6 +51,7 @@ enum Page {
     Keyboard,
     Terminal,
     Mouse,
+    Displays,
     Fonts,
     Panels,
     Sound,
@@ -59,7 +61,7 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str, &str); 15] = [
+const PAGES: [(Page, &str, &str); 16] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
@@ -68,6 +70,7 @@ const PAGES: [(Page, &str, &str); 15] = [
     (Page::Keyboard, "\u{f030c}", "Keyboard & apps"),
     (Page::Terminal, "\u{f018d}", "Terminal"),
     (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
+    (Page::Displays, "\u{f0379}", "Displays"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
     (Page::Panels, "\u{f009a}", "Notifications & sharing"),
     (Page::Sound, "\u{f057e}", "Sound"),
@@ -140,6 +143,8 @@ pub(super) struct App {
     hw: Option<Hw>,
     /// Slow work runs here, off the UI thread.
     queue: work::Queue,
+    /// For timers that wake the window (the display countdown).
+    tx: Sender<Msg>,
     password: String,
     job_running: bool,
     log: Vec<String>,
@@ -188,6 +193,12 @@ pub(super) struct App {
     set_wall_now: bool,
     /// The same for the lock and login screens' picture.
     set_lock_now: bool,
+    /// Monitors connected now (Displays page; None: read them again).
+    monitors: Option<Vec<dusk_core::display::Monitor>>,
+    /// A new monitor setup waiting to be kept: since when, and the one to go back to.
+    displays_keep: Option<(std::time::Instant, dusk_core::config::DisplaysConfig)>,
+    /// Go back to it now (the Displays page's Go back, or the time ran out).
+    displays_revert: bool,
     /// A small preview of the lock screen's picture (the file it's of).
     lock_thumb: Option<(PathBuf, Option<cairo::ImageSurface>)>,
     /// the picture chooser's thumbnails, kept while Settings is open
@@ -263,6 +274,7 @@ struct Search {
 fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
     let queue = work::Queue::new(tx.clone());
     App {
+        tx: tx.clone(),
         saved: cfg.to_toml(),
         wall_text: cfg.wallpaper.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
         cfg,
@@ -301,6 +313,9 @@ fn new_app(cfg: Config, tx: &Sender<Msg>, screen_w: u16) -> App {
         browse_lock: false,
         set_wall_now: false,
         set_lock_now: false,
+        monitors: None,
+        displays_keep: None,
+        displays_revert: false,
         lock_thumb: None,
         thumbs: Default::default(),
         avatar: None,
@@ -407,6 +422,11 @@ pub fn run() -> Res<()> {
             }
             if std::mem::take(&mut app.set_lock_now) {
                 set_lock_picture_now(&mut app);
+                redraw = true;
+                continue;
+            }
+            if std::mem::take(&mut app.displays_revert) || app.displays_keep.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() >= displays::KEEP_SECS) {
+                revert_displays(&mut app);
                 redraw = true;
                 continue;
             }
@@ -753,6 +773,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Keyboard => page_keyboard(ui, app, area),
         Page::Terminal => term::page(ui, app, area),
         Page::Mouse => page_mouse(ui, app, area),
+        Page::Displays => displays::page(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
         Page::Panels => page_panels(ui, app, area),
         Page::Sound => page_sound(ui, app, area),
@@ -1136,6 +1157,25 @@ fn set_wallpaper_now(app: &mut App) {
     }
 }
 
+/// Put back the monitor setup from before the last Apply (only that: other unsaved changes stay).
+fn revert_displays(app: &mut App) {
+    let Some((_, old)) = app.displays_keep.take() else { return };
+    let Ok(mut saved) = toml_parse(&app.saved) else { return };
+    let before = saved.clone();
+    saved.displays = old.clone();
+    app.cfg.displays = old;
+    app.hw();
+    match render::write_user(&saved, app.hw.as_ref().expect("hw"), false) {
+        Ok(log) => {
+            render::reload_session(&before, &saved, &log);
+            app.saved = saved.to_toml();
+            app.monitors = None;
+            app.status = ("Display settings went back".into(), false);
+        }
+        Err(e) => app.status = (format!("Couldn't go back: {e}"), true),
+    }
+}
+
 /// The lock and login screens' picture, saved as soon as it's chosen (only that; other unsaved
 /// changes stay unsaved). The lock screen reads it the next time it locks.
 fn set_lock_picture_now(app: &mut App) {
@@ -1170,12 +1210,27 @@ pub(super) fn apply(app: &mut App) {
         Ok(log) => {
             render::reload_session(&before, &app.cfg, &log);
             // a new LocalSend name or folder: restart the receiver so it uses them now
-            let (before, ls) = (&before.localsend, &app.cfg.localsend);
-            if ls.enabled && (before.name != ls.name || before.folder != ls.folder) {
+            let (was, ls) = (&before.localsend, &app.cfg.localsend);
+            if ls.enabled && (was.name != ls.name || was.folder != ls.folder) {
                 dusk_core::sys::spawn("dusk-send daemon");
             }
             app.saved = app.cfg.to_toml();
             app.undone = None;
+            if format!("{:?}", before.displays.outputs) != format!("{:?}", app.cfg.displays.outputs) {
+                app.displays_keep = Some((std::time::Instant::now(), before.displays.clone()));
+                app.monitors = None;
+                // the countdown on the Displays page, a frame a second until it's decided
+                let tx = app.tx.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..=displays::KEEP_SECS {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if tx.send(Msg::Tick).is_err() {
+                            break;
+                        }
+                    }
+                });
+                app.page = Page::Displays;
+            }
             // the login screen's copies: kept up to date here once `dusk greeter` made the folder
             let greeter_note = if dusk_core::config::sync_greeter(&app.cfg) || !std::path::Path::new("/etc/dusk/config.toml").exists() { "" } else { " (login screen: System → Update login screen)" };
             app.status = (format!("Applied ✓{greeter_note}"), false);
