@@ -8,6 +8,9 @@ In every popup, and in Settings and Notes, `?` lists all the keys there are (pre
 does it), and the line at the bottom says what Enter will do. Its keys can be clicked too. While
 you write in Notes, `:help` shows the list, because `?` searches backwards there.
 
+The shortcuts below work inside a popup too: Super+O in the launcher closes the launcher and
+opens quick settings, and pressing the open popup's own key closes it.
+
 | Key | Action |
 |---|---|
 | `mod+Enter` | kitty |

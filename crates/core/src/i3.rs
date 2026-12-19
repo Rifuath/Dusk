@@ -248,3 +248,52 @@ pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
     walk(tree, "", &mut out);
     out
 }
+
+/// The i3 command an `exec` binding of this config runs for a key (its plain keysym) and modifiers
+/// (X11 mask bits: Shift 1, Ctrl 4, Mod1 8, Mod4 64), with `$vars` filled in. Modes are skipped.
+pub fn exec_bound(conf: &str, sym: u32, mods: u16) -> Option<String> {
+    let mut vars: Vec<(&str, &str)> = conf.lines().filter_map(|l| l.trim().strip_prefix("set ")?.trim().split_once(char::is_whitespace)).map(|(k, v)| (k, v.trim())).collect();
+    vars.sort_by_key(|(k, _)| std::cmp::Reverse(k.len())); // $mod before $m
+    let subst = |s: &str| vars.iter().fold(s.to_string(), |s, (k, v)| s.replace(k, v));
+    let mut depth = 0;
+    for line in conf.lines().map(str::trim) {
+        depth += line.ends_with('{') as i32 - (line == "}") as i32;
+        let Some(rest) = line.strip_prefix("bindsym ").filter(|_| depth == 0) else { continue };
+        let mut words = rest.split_whitespace().skip_while(|w| w.starts_with("--"));
+        let (Some(key), cmd) = (words.next(), words.collect::<Vec<_>>().join(" ")) else { continue };
+        if !cmd.starts_with("exec") {
+            continue;
+        }
+        let key = subst(key);
+        let mut parts: Vec<&str> = key.split('+').collect();
+        let name = parts.pop().unwrap_or("");
+        let m = parts.iter().map(|p| match *p { "Shift" => 1, "Ctrl" | "Control" => 4, "Mod1" => 8, "Mod4" => 64, _ => 0x8000 }).fold(0u16, |a, b| a | b);
+        // shortcut: only the key names Dusk's own bindings use; others never match
+        let s = match name {
+            "grave" => 0x60, "period" => 0x2e, "comma" => 0x2c, "slash" => 0x2f, "minus" => 0x2d, "space" => 0x20,
+            "Tab" => 0xff09, "Escape" => 0xff1b, "Return" => 0xff0d,
+            n if n.chars().count() == 1 => n.chars().next()?.to_ascii_lowercase() as u32,
+            _ => continue,
+        };
+        if s == sym && m == mods {
+            return Some(subst(&cmd));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::exec_bound;
+
+    #[test]
+    fn finds_exec_bindings() {
+        let c = "set $mod Mod4\nset $term kitty\nbindsym $mod+o exec --no-startup-id dusk-pick quick\nbindsym $mod+Shift+v exec dusk-pick clip\nbindsym $mod+Return exec $term\nbindsym $mod+h focus left\nmode \"resize\" {\n    bindsym $mod+r mode \"default\"\n    bindsym $mod+x exec nope\n}\nbindsym $mod+r mode \"resize\"";
+        assert_eq!(exec_bound(c, 'o' as u32, 64).as_deref(), Some("exec --no-startup-id dusk-pick quick"));
+        assert_eq!(exec_bound(c, 'v' as u32, 64 | 1).as_deref(), Some("exec dusk-pick clip"));
+        assert_eq!(exec_bound(c, 'v' as u32, 64), None); // Shift missing
+        assert_eq!(exec_bound(c, 0xff0d, 64).as_deref(), Some("exec kitty"));
+        assert_eq!(exec_bound(c, 'h' as u32, 64), None); // not an exec
+        assert_eq!(exec_bound(c, 'x' as u32, 64), None); // inside a mode
+    }
+}

@@ -284,6 +284,26 @@ impl Xc {
         c.reply().is_ok_and(|r| r.mask.contains(KeyButMask::LOCK))
     }
 
+    /// Any other shortcut of the i3 config pressed in a dusk-pick popup: i3 runs it and this popup
+    /// goes. A new picker closes this one itself (the same key: closes it and opens nothing).
+    fn run_binding(&self, sym: u32, state: KeyButMask) -> bool {
+        let mods = u16::from(state) & u16::from(KeyButMask::SHIFT | KeyButMask::CONTROL | KeyButMask::MOD1 | KeyButMask::MOD4);
+        // only pickers: the lock screen, login and password prompts must never run commands
+        let pick = std::env::current_exe().ok().is_some_and(|p| p.file_name().is_some_and(|n| n == "dusk-pick"));
+        if !pick || mods & u16::from(KeyButMask::MOD1 | KeyButMask::MOD4) == 0 {
+            return false;
+        }
+        let Ok(mut i3) = crate::i3::I3::connect() else { return false };
+        let Some(cmd) = i3.config().ok().and_then(|c| crate::i3::exec_bound(&c, sym, mods)) else { return false };
+        let _ = self.ungrab();
+        let _ = i3.command(&cmd);
+        if cmd.contains("dusk-pick") {
+            // it kills this one as it starts; go anyway if it doesn't
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        std::process::exit(0);
+    }
+
     /// Super+G and Print are i3's, but a popup holding the keyboard swallows them: do what
     /// templates/i3.conf does with them, then take the keyboard back. True: it was one of them.
     // shortcut: $mod is taken as Super (Mod4); with modkey = "alt" Super+G still does it here.
@@ -300,7 +320,7 @@ impl Xc {
             0xff61 if state.contains(KeyButMask::SHIFT) => &["dusk-pick", "screenshot", "--mode", "area"],
             0xff61 if state.contains(KeyButMask::CONTROL) => &["dusk-pick", "screenshot", "--mode", "screen"],
             0xff61 => &["dusk-pick", "screenshot"],
-            _ => return false,
+            sym => return self.run_binding(sym, state),
         };
         let _ = self.ungrab();
         // a screenshot is done when it exits; `dusk-notify focus` only asks the notifications to
