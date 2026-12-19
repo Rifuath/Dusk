@@ -308,6 +308,10 @@ pub struct PanelsConfig {
     pub volume_sound: bool,
     /// That click: a short sound file (wav, ogg, flac); empty = Dusk's own gear click.
     pub click_sound: String,
+    /// A short chime when a notification pops up.
+    pub notify_sound: bool,
+    /// That chime: a sound file (wav, ogg, flac); empty = Dusk's own.
+    pub notify_sound_file: String,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
     pub clipboard: bool,
     /// Keep notifications for the history picker (mod+n).
@@ -318,7 +322,7 @@ pub struct PanelsConfig {
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), clipboard: true, notify_history: true, screen_time: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true }
     }
 }
 

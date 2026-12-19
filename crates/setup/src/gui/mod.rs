@@ -2205,6 +2205,10 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
         }
         ui.changed = false; // not a config change
     }
+    let cy = row(ui, area, &mut y, "Notification sound", "A short chime when a notification pops up");
+    ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
+    let cy = row(ui, area, &mut y, "Notification sound file", "A wav, ogg or flac file");
+    ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
     let cy = row(ui, area, &mut y, "Keep a history", "Missed ones too, for mod+n; apps can opt out");
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Screen time", "Time in each app for mod+Shift+t; stays here, kept 14 days");

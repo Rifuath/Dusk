@@ -176,7 +176,7 @@ fn tell(p: &Plan, clock_format: &str) {
         _ => format!("Set for {}", now::span(p.at - p.set)),
     };
     let script = format!(
-        "a=$(notify-send -a Now -i appointment-soon -t 60000 -A done=Done -A more='5 more min' --wait -- {} {}); case \"$a\" in done|more) dusk-pick now --mode \"$a\" --cmd {};; esac",
+        "a=$(notify-send -a Now -i appointment-soon -h boolean:suppress-sound:true -t 60000 -A done=Done -A more='5 more min' --wait -- {} {}); case \"$a\" in done|more) dusk-pick now --mode \"$a\" --cmd {};; esac",
         q(&title),
         q(&body),
         p.id

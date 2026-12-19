@@ -104,6 +104,7 @@ enum Sound {
     Tick,
     Warn,
     Ring,
+    Note,
 }
 
 /// The step click for brightness (volume clicks by itself when it changes).
@@ -116,10 +117,20 @@ pub fn ring() {
     play(Sound::Ring);
 }
 
+/// A notification popped up (Settings → Panels & alerts › Notification sound).
+pub fn note_sound() {
+    play(Sound::Note);
+}
+
 /// Play the beep in the background (on the default sink, so at the new volume).
 fn play(s: Sound) {
     let cfg = crate::Config::load();
-    if !cfg.panels.volume_sound && !matches!(s, Sound::Ring) {
+    let on = match s {
+        Sound::Ring => true,
+        Sound::Note => cfg.panels.notify_sound,
+        _ => cfg.panels.volume_sound,
+    };
+    if !on {
         return;
     }
     // a held key: one beep per ~70 ms is plenty
@@ -130,7 +141,11 @@ fn play(s: Sound) {
     }
     let _ = std::fs::write(&stamp, "");
     // your own click sound (Settings → Panels & alerts), if there's one
-    let own = matches!(s, Sound::Tick).then(|| own_sound(&cfg.panels.click_sound)).flatten();
+    let own = match s {
+        Sound::Tick => own_sound(&cfg.panels.click_sound),
+        Sound::Note => own_sound(&cfg.panels.notify_sound_file),
+        _ => None,
+    };
     let Some(file) = own.or_else(|| sound_file(s)) else { return };
     // muted / 0 %: nothing can be heard. (The click itself is made dense enough to be heard
     // at low volumes; boosting it here can't work on sound cards that turn the volume down in
@@ -172,6 +187,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
         Sound::Tick => "click-gear-2.wav",
         Sound::Warn => "volume-warn-1.wav",
         Sound::Ring => "ring-1.wav",
+        Sound::Note => "note-1.wav",
     };
     let path = sys::cache_dir().join(name);
     if !path.exists() {
@@ -180,6 +196,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
             Sound::Tick => CLICK.to_vec(),
             Sound::Warn => wav(&warn()),
             Sound::Ring => wav(&chime()),
+            Sound::Note => wav(&ding()),
         };
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes).ok()?;
@@ -220,6 +237,13 @@ fn chime() -> Vec<i16> {
     let mut v = three.clone();
     v.extend(std::iter::repeat(0.0).take((RATE / 1000 * 300) as usize));
     v.extend(three);
+    pcm(&v)
+}
+
+/// Two soft rising notes: "something came in".
+fn ding() -> Vec<i16> {
+    let mut v = tone(120, 880.0, 880.0, 0.08, 0.3);
+    v.extend(tone(180, 1175.0, 1175.0, 0.1, 0.3));
     pcm(&v)
 }
 
@@ -275,10 +299,11 @@ mod tests {
 
     #[test]
     fn wav_header() {
-        let w = wav(&warn());
-        assert_eq!(&w[..4], b"RIFF");
-        assert_eq!(&w[8..16], b"WAVEfmt ");
-        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
+        for w in [wav(&warn()), wav(&ding())] {
+            assert_eq!(&w[..4], b"RIFF");
+            assert_eq!(&w[8..16], b"WAVEfmt ");
+            assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
+        }
     }
 }
 

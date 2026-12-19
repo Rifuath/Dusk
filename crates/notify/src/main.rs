@@ -64,6 +64,8 @@ struct Note {
     actions: Vec<(String, String)>,
     icon: Option<String>,
     image: Option<Pixels>,
+    /// The app asked for no sound (the `suppress-sound` hint).
+    quiet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -175,8 +177,9 @@ impl Server {
             };
             let _ = dusk_core::notes::append(&sys::cache_dir().join("notes"), &n);
         }
+        let quiet = hints.get("suppress-sound").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
         let actions = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect();
-        let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image })));
+        let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image, quiet })));
         id
     }
 
@@ -381,6 +384,10 @@ fn run() -> Res<()> {
                     let path = icons::lookup(&name, 48, &icons::current_theme())?;
                     icons::load(&path, 48).or_else(|| load_raster(&path))
                 });
+                // once per notification: not again for each update of it (a progress bar)
+                if !n.quiet && !pops.iter().any(|p| p.kind.id() == n.id) {
+                    dusk_core::volume::note_sound();
+                }
                 let kind = Kind::Note(n);
                 upsert(&xc, &mut pops, kind, pic, &k, x0, start_y)?;
                 relayout = true;
@@ -1062,7 +1069,7 @@ mod tests {
         let k = Kit::new(&Config::load());
         let note = |summary: &str, body: &str, urgency, actions: &[(&str, &str)]| {
             let actions = actions.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-            Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None }))
+            Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None, quiet: false }))
         };
         let track = Track { player: "mpv".into(), playing: true, artist: "Marconi Union".into(), title: "Weightless".into(), album: "Ambient".into(), art: String::new() };
         let ask = [("a", "Accept"), ("d", "Decline")];
