@@ -294,6 +294,7 @@ fn run() -> Res<()> {
         tray::spawn(tx.clone());
         spawn_updates(tx.clone());
         spawn_reminders();
+        spawn_caps();
         // during a session, new downloads (and other tools' screenshots) move into it
         std::thread::spawn(dusk_core::ctx::watch);
     } else {
@@ -713,6 +714,41 @@ fn spawn_updates(tx: Sender<Msg>) {
             std::thread::sleep(Duration::from_secs(5));
         }
     });
+}
+
+/// The Caps Lock card (dusk-osd caps) each time Caps Lock goes on or off. Watched in X's own
+/// state, not as a key binding: popups grab the keyboard, and i3 never sees the key then.
+fn spawn_caps() {
+    std::thread::spawn(|| {
+        if let Err(e) = watch_caps() {
+            eprintln!("dusk-bar: Caps Lock card off: {e}");
+        }
+    });
+}
+
+fn watch_caps() -> Res<()> {
+    use dusk_core::x::x11rb::protocol::xkb::{self, ConnectionExt as _};
+    let xc = Xc::connect()?;
+    xc.conn.xkb_use_extension(1, 0)?.reply()?;
+    let part = xkb::StatePart::MODIFIER_LOCK;
+    let aux = xkb::SelectEventsAux::new().state_notify(xkb::SelectEventsAuxStateNotify { affect_state: part, state_details: part });
+    let none = xkb::EventType::from(0u16);
+    xc.conn.xkb_select_events(xkb::ID::USE_CORE_KBD.into(), none, none, xkb::MapPart::from(0u16), xkb::MapPart::from(0u16), &aux)?;
+    xc.conn.flush()?;
+    let mut on = xc.caps_lock();
+    loop {
+        if let Event::XkbStateNotify(e) = xc.conn.wait_for_event()? {
+            let now = e.locked_mods.contains(ModMask::LOCK);
+            // the lock screen shows Caps Lock itself
+            if now != on && !sys::locked() {
+                if let Ok(mut c) = std::process::Command::new("dusk-osd").arg("caps").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                    // the bar lives on: reap it, or each press leaves a zombie
+                    std::thread::spawn(move || c.wait());
+                }
+            }
+            on = now;
+        }
+    }
 }
 
 /// Schedule reminders (the main bar only): "Mathematics starts at 9:00" five minutes before,
