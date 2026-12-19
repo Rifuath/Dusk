@@ -133,6 +133,8 @@ enum Hit {
     /// The tick box on this line.
     Tick(usize),
     Map,
+    /// A cell of the table grid: a table this many columns and rows.
+    Grid(usize, usize),
 }
 
 /// A line drawn in the editor (or a cell of a table's), for clicks.
@@ -178,6 +180,8 @@ struct App {
     searching: bool,
     /// `[[` typed: the list picks a note to link to. Whether the list showed before.
     linking: Option<bool>,
+    /// `:table` with no size: the grid picking one, columns and rows (the header not counted).
+    grid: Option<(usize, usize)>,
     /// f in the list: a new folder in Normal, its name being typed.
     new_folder: Option<String>,
     sel: usize,
@@ -263,6 +267,7 @@ impl App {
             query: String::new(),
             searching: false,
             linking: None,
+            grid: None,
             new_folder: None,
             sel: 0,
             list_top: 0,
@@ -726,7 +731,19 @@ impl App {
     /// `:table`, `:table 4x3`: an empty table to fill in; in a table, line it up.
     fn make_table(&mut self, size: &str) {
         let Some(o) = &mut self.open else { return };
-        if !o.ed.tidy_table() {
+        if o.ed.tidy_table() {
+            self.save();
+        } else if size.is_empty() {
+            self.grid = Some((3, 2));
+        } else {
+            self.put_table(size);
+        }
+    }
+
+    /// A new table under the cursor, `size` "columns x rows".
+    fn put_table(&mut self, size: &str) {
+        let Some(o) = &mut self.open else { return };
+        {
             let Some(rows) = table::new_table(size) else {
                 self.say("Columns, then rows: :table 4x3", true);
                 return;
@@ -860,6 +877,20 @@ impl App {
     }
 
     fn editor_key(&mut self, key: Key, ctrl: bool, tx: &Sender<Msg>) {
+        if let Some((c, r)) = self.grid {
+            self.grid = match key {
+                Key::Char('h') | Key::Left => Some((c.saturating_sub(1).max(1), r)),
+                Key::Char('l') | Key::Right => Some(((c + 1).min(GRID), r)),
+                Key::Char('k') | Key::Up => Some((c, r.saturating_sub(1).max(1))),
+                Key::Char('j') | Key::Down => Some((c, (r + 1).min(GRID))),
+                Key::Enter | Key::Char(' ') => {
+                    self.put_table(&format!("{c}x{r}"));
+                    None
+                }
+                _ => None,
+            };
+            return;
+        }
         let Some(o) = &mut self.open else { return };
         let normal = o.ed.mode == Mode::Normal && o.ed.pending().is_empty();
         // the app's own keys
@@ -1424,6 +1455,13 @@ impl App {
     fn click(&mut self, x: f64, y: f64) {
         self.note = None;
         let hit = self.hits.iter().rev().find(|(hx, hy, w, h, _)| x >= *hx && x < hx + w && y >= *hy && y < hy + h).map(|h| h.4);
+        // the table grid: a cell puts that table in, anywhere else puts the grid away
+        if self.grid.take().is_some() {
+            if let Some(Hit::Grid(c, r)) = hit {
+                self.put_table(&format!("{c}x{r}"));
+            }
+            return;
+        }
         match hit {
             Some(Hit::Row(i)) => {
                 self.focus = Focus::List;
@@ -1451,6 +1489,8 @@ impl App {
                 self.focus = Focus::Editor;
                 self.map_click(x, y);
             }
+            // (taken above, while the grid is up)
+            Some(Hit::Grid(..)) => {}
             Some(Hit::Tick(r)) => {
                 if let Some(o) = &mut self.open {
                     o.ed.tick(r);
@@ -2037,6 +2077,7 @@ fn render(cr: &Context, app: &mut App, w: f64, h: f64) {
         draw_side(cr, app, h);
     }
     draw_editor(cr, app, w, h);
+    draw_grid(cr, app, w, h);
     draw_job(cr, app, w, h);
     draw_status(cr, app, w, h);
 }
@@ -2653,6 +2694,45 @@ fn draw_rev(cr: &Context, app: &mut App, x0: f64, w: f64, h: f64) {
 }
 
 /// The key line, along the whole window: the mode, what's going on, the keys for now.
+/// The table grid's most columns and rows.
+const GRID: usize = 8;
+
+/// `:table`'s grid over the note: the cells from the corner to the lit one are the table.
+/// The pointer over a cell lights it too, and a click puts that one in.
+fn draw_grid(cr: &Context, app: &mut App, w: f64, h: f64) {
+    let Some((mut c, mut r)) = app.grid else { return };
+    let (cell, gap) = (24.0, 4.0);
+    let side = GRID as f64 * (cell + gap) - gap;
+    let (bw, bh) = (side + 40.0, side + 76.0);
+    let x0 = app.side_w();
+    let (bx, by) = (x0 + ((w - x0 - bw) / 2.0).max(0.0), ((h - STATUS - bh) / 2.0).max(0.0));
+    let (gx, gy) = (bx + 20.0, by + 56.0);
+    // under the pointer
+    let (mx, my) = app.mouse;
+    if mx >= gx && mx < gx + side && my >= gy && my < gy + side {
+        (c, r) = (((mx - gx) / (cell + gap)) as usize + 1, ((my - gy) / (cell + gap)) as usize + 1);
+    }
+    let (k, p) = (&app.k, &app.pal);
+    x::fill_rounded(cr, bx, by, bw, bh, 12.0, k.card);
+    x::set(cr, p.surface1);
+    x::rounded(cr, bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0, 12.0);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    k.f.bold().sized(1.111).draw(cr, "A table", bx + 20.0, by + 22.0, p.text);
+    k.s.draw(cr, &format!("{c} × {r}, and a header row"), bx + 20.0, by + 40.0, p.overlay2);
+    let mut hits = vec![];
+    for j in 1..=GRID {
+        for i in 1..=GRID {
+            let (x, y) = (gx + (i - 1) as f64 * (cell + gap), gy + (j - 1) as f64 * (cell + gap));
+            let on = i <= c && j <= r;
+            x::fill_rounded(cr, x, y, cell, cell, 5.0, if on { p.accent } else { p.surface0 });
+            hits.push((x, y, cell + gap, cell + gap, Hit::Grid(i, j)));
+        }
+    }
+    app.hits.push((bx, by, bw, bh, Hit::Editor));
+    app.hits.extend(hits);
+}
+
 fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
     let (k, p) = (&app.k, &app.pal);
     let y = h - STATUS;
@@ -2680,6 +2760,10 @@ fn draw_status(cr: &Context, app: &App, w: f64, h: f64) {
             (_, false) => line(x, left, &[("Space", "answer"), ("e", "its note"), ("Esc", "stop")]),
             (_, true) => line(x, left, &[("l", "knew it"), ("h", "again"), ("e", "its note"), ("Esc", "stop")]),
         }
+        return;
+    }
+    if let Some((c, r)) = app.grid {
+        line(x + 8.0, format!("Puts in a table of {c} columns and {r} rows"), &[("h j k l", "size"), ("⏎", "put it in"), ("Esc", "cancel")]);
         return;
     }
     if app.focus == Focus::Editor || app.searching {
@@ -3604,6 +3688,36 @@ mod tests {
         app.all.push(big);
         press(&mut app, "\n");
         assert_eq!(app.open.as_ref().unwrap().path, other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn table_grid() {
+        let (mut app, dir) = rich("grid");
+        let (tx, _rx) = channel::<Msg>();
+        let mut press = |app: &mut App, keys: &str| {
+            for c in keys.chars() {
+                app.key(if c == '\n' { Key::Enter } else if c == '\u{1b}' { Key::Escape } else { Key::Char(c) }, false, &tx);
+                see(app, None);
+            }
+        };
+        let n = app.open.as_ref().unwrap().ed.lines.len();
+        press(&mut app, ":table\n");
+        assert_eq!(app.grid, Some((3, 2)));
+        press(&mut app, "llj");
+        see(&mut app, Some("27-table-grid"));
+        press(&mut app, "\n");
+        let o = app.open.as_ref().unwrap();
+        assert!(app.grid.is_none() && o.ed.lines.len() == n + 5, "a header, its line and 3 rows");
+        assert_eq!(table::cells(&o.ed.lines[o.ed.row]).len(), 5);
+        // Esc puts it away; a click on a cell puts that table in
+        press(&mut app, "\u{1b}:table\n\u{1b}");
+        assert!(app.grid.is_none());
+        // (in a table, :table tidies it: from the last line)
+        press(&mut app, "G:table\n");
+        let (hx, hy, ..) = *app.hits.iter().find(|h| h.4 == Hit::Grid(2, 1)).unwrap();
+        app.click(hx + 4.0, hy + 4.0);
+        assert!(app.grid.is_none() && app.open.as_ref().unwrap().ed.lines.len() == n + 5 + 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
