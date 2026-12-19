@@ -83,6 +83,12 @@ pub fn line(text: &str, fenced: bool) -> (Kind, Vec<Span>) {
 }
 
 /// A task: where its `- [ ] ` starts (it's 6 long), and whether it's ticked.
+/// A list item marked with `-`, `*` or `+` (not a task): where its mark is.
+pub fn bullet(line: &str) -> Option<usize> {
+    let t = line.trim_start();
+    (task(line).is_none() && (t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ "))).then(|| line.len() - t.len())
+}
+
 pub fn task(line: &str) -> Option<(usize, bool)> {
     let t = line.trim_start();
     let b = t.as_bytes();

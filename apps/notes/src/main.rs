@@ -1838,6 +1838,13 @@ fn line_layout(cr: &Context, app: &App, text: &str, fenced: bool, width: f64, se
             }
         }
     }
+    // a list's - shows as a bullet (drawn over it) when the cursor isn't on the line
+    if let (Some(at), false, md::Kind::Text) = (md::bullet(text), here, kind) {
+        let mut a = pango::AttrInt::new_foreground_alpha(1);
+        a.set_start_index(at as u32);
+        a.set_end_index(at as u32 + 1);
+        list.insert(a);
+    }
     if let (Some((at, _)), false, false) = (md::task(text), marker, kind == md::Kind::Code) {
         squash(&list, text, (at, at + 6), TICK_W, (px, px * 0.3));
     }
@@ -1893,6 +1900,8 @@ struct Look {
     formula: Option<Result<Formula, String>>,
     /// A table's row: its columns, and whether it's the header.
     table: Option<(Vec<f64>, bool)>,
+    /// A list item's mark, drawn as a bullet (the cursor isn't on its line).
+    bullet: Option<usize>,
 }
 
 /// Lines that are drawn together when the cursor isn't in them.
@@ -2185,7 +2194,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
 
     // each line, with its height for scrolling (pictures count)
     let look = |app: &mut App, r: usize| -> Look {
-        let mut v = Look { kind: md::Kind::Text, h: 0.0, parts: vec![], img: None, formula: None, table: None };
+        let mut v = Look { kind: md::Kind::Text, h: 0.0, parts: vec![], img: None, formula: None, table: None, bullet: None };
         let mut source = raw(r, r);
         let block = blocks[..blocks.partition_point(|b| b.0 <= r)].last().filter(|b| b.1 >= r);
         if let Some((a, b, what)) = block {
@@ -2247,6 +2256,7 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
         let here = sel_r.is_some() || focused && r == row;
         let (t, kind) = line_layout(cr, app, line, fences[r], text_w, sel_r, source, marker, here);
         v.kind = kind;
+        v.bullet = md::bullet(line).filter(|_| !here && kind == md::Kind::Text);
         v.h += t.size().1 + if matches!(kind, md::Kind::Heading(_)) { 14.0 } else { 10.0 };
         v.parts.push((0, 0.0, 0.0, t));
         if let Some(t) = md::image(line).filter(|_| kind != md::Kind::Code) {
@@ -2344,6 +2354,11 @@ fn draw_editor(cr: &Context, app: &mut App, w: f64, h: f64) {
                 app.k.tick(cr, bx, by, done);
                 app.hits.push((bx - 4.0, by - 4.0, 26.0, 26.0, Hit::Tick(r)));
             }
+        }
+        if let (Some(at), Some((_, _, _, t))) = (v.bullet, v.parts.first()) {
+            let s = pango::SCALE as f64;
+            let pos = t.l.index_to_pos(at as i32);
+            tf.draw_centered(cr, "•", text_x + (pos.x() + pos.width() / 2) as f64 / s, y + (pos.y() + pos.height() / 2) as f64 / s, p.subtext0);
         }
         for (start, dx, dy, t) in v.parts {
             t.draw(cr, text_x + dx, y + dy);
