@@ -45,6 +45,7 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `Ctrl+Print` | screenshot of the whole screen right away |
 | `mod+p` | eyedropper: click a pixel to copy its colour as `#rrggbb` |
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
+| play / pause, next, previous keys | control whatever is playing (Music, a browser, …) |
 
 Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows
 "Press again for over 100 %". Press again within a few seconds to go louder. Above 100 % the
