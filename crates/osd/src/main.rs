@@ -4,6 +4,7 @@
 //!   dusk-osd mic mute
 //!   dusk-osd brightness up|down
 //!   dusk-osd keyboard CODE   the keyboard language just switched to (shown, not changed)
+//!   dusk-osd caps         Caps Lock just changed (shown, read from X; i3 runs it on release)
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
 //! Volume goes up to 200 %, stopping once at 100 % with a warning, and beeps at the new level
@@ -34,6 +35,8 @@ enum Kind {
     Mic,
     Brightness,
     Keyboard,
+    /// Caps Lock: on when `muted` is false.
+    Caps,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +56,7 @@ impl State {
             Kind::Volume => "volume",
             Kind::Mic => "mic",
             Kind::Brightness => "brightness",
+            Kind::Caps => "caps",
             Kind::Keyboard => return format!("keyboard {}", self.code),
         };
         format!("{k} {} {} {}", self.pct, self.muted as u8, self.held as u8)
@@ -64,6 +68,7 @@ impl State {
             "volume" => Kind::Volume,
             "mic" => Kind::Mic,
             "brightness" => Kind::Brightness,
+            "caps" => Kind::Caps,
             "keyboard" => return Some(State::keyboard(it.next()?)),
             _ => return None,
         };
@@ -85,9 +90,13 @@ fn main() {
         return;
     }
     let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
-    let state = if what == "keyboard" && !how.is_empty() { Some(State::keyboard(how)) } else { change(what, how) };
+    let state = match what {
+        "keyboard" if !how.is_empty() => Some(State::keyboard(how)),
+        "caps" => Xc::connect().ok().map(|xc| State { kind: Kind::Caps, pct: 0, muted: !xc.caps_lock(), held: false, code: String::new() }),
+        _ => change(what, how),
+    };
     let Some(state) = state else {
-        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down · keyboard CODE");
+        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down · keyboard CODE · caps");
         std::process::exit(2);
     };
     let cfg = Config::load();
@@ -297,6 +306,8 @@ struct Ui {
 fn glyph(st: &State) -> &'static str {
     match st.kind {
         Kind::Keyboard => "\u{f030c}",
+        Kind::Caps if st.muted => "\u{f033f}",
+        Kind::Caps => "\u{f033e}",
         Kind::Volume if st.muted || st.pct == 0 => "\u{f0581}",
         Kind::Volume if st.pct <= 33 => "\u{f057f}",
         Kind::Volume if st.pct <= 66 => "\u{f0580}",
@@ -312,6 +323,8 @@ fn glyph(st: &State) -> &'static str {
 fn colour(p: &Palette, st: &State) -> Rgb {
     match st.kind {
         Kind::Keyboard => p.accent,
+        Kind::Caps if st.muted => p.overlay2,
+        Kind::Caps => p.peach,
         Kind::Mic if st.muted => p.red,
         _ if st.muted => p.overlay2,
         Kind::Volume if st.held || st.pct > volume::SAFE => p.peach,
@@ -356,6 +369,8 @@ fn render(ui: &Ui, st: &State) -> Res<cairo::ImageSurface> {
 
     if st.kind == Kind::Keyboard {
         keyboard(&cr, ui, st, w, cy);
+    } else if st.kind == Kind::Caps {
+        caps(&cr, k, !st.muted, c, w, cy);
     } else if st.held {
         // stopped at 100 %: say so instead of the bar
         k.t.draw(&cr, "Press again for over 100 %", BAR.0, cy, c);
@@ -382,6 +397,16 @@ fn render(ui: &Ui, st: &State) -> Res<cairo::ImageSurface> {
     }
     drop(cr);
     Ok(surf)
+}
+
+/// The Caps Lock toast's body: its name, then an On / Off chip shaped like the language chips.
+fn caps(cr: &cairo::Context, k: &Kit, on: bool, c: Rgb, w: f64, cy: f64) {
+    let cw = 44.0;
+    let x0 = w - 12.0 - cw - 4.0;
+    fill_rounded(cr, x0, cy - 16.0, cw + 4.0, 32.0, 8.0, k.card);
+    fill_rounded(cr, x0 + 2.0, cy - 14.0, cw, 28.0, 6.0, k.p.surface1);
+    k.centred(cr, &k.b, if on { "On" } else { "Off" }, x0 + 2.0 + cw / 2.0, cy, if on { c } else { k.p.subtext0 });
+    k.t.draw(cr, "Caps Lock", BAR.0, cy, k.p.text);
 }
 
 /// The keyboard toast's body: the language's name, then your languages as one control with the

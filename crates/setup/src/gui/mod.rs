@@ -2209,7 +2209,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Screen time", "Time in each app for mod+Shift+t; stays here, kept 14 days");
     ui.toggle("sctime", right(area), cy, &mut app.cfg.panels.screen_time);
-    let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys");
+    let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys, and Caps Lock");
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
     let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
     ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
