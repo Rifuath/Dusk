@@ -1021,7 +1021,7 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
     std::thread::spawn(move || {
         let _ = tx.send(Msg::Volume(sys::volume()));
         // Event-driven via `pactl subscribe` (pipewire-pulse). Falls back to slow polling.
-        let child = std::process::Command::new("pactl")
+        let child = sys::dies_with_parent(&mut std::process::Command::new("pactl"))
             .arg("subscribe")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1069,7 +1069,7 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
 /// MPRIS (browsers, Spotify, mpv …) through `playerctl --follow`: one line per change.
 fn spawn_media(tx: Sender<Msg>) {
     std::thread::spawn(move || loop {
-        let child = std::process::Command::new("playerctl")
+        let child = sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
             .args(["metadata", "--follow", "--format", "{{status}}\t{{artist}}\t{{title}}"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())

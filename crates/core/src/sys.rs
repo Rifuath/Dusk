@@ -70,6 +70,20 @@ pub fn spawn(cmd: &str) {
         .status();
 }
 
+/// A long-running helper (`playerctl --follow`, `pactl subscribe`) gets SIGTERM when we die,
+/// instead of running on under init after a restart. The kernel ties this to the *thread*
+/// that spawns it: spawn from a thread that lives as long as the process.
+pub fn dies_with_parent(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe; it runs in the child before exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        })
+    }
+}
+
 /// Run a program and return trimmed stdout ("" on failure).
 pub fn output(prog: &str, args: &[&str]) -> String {
     Command::new(prog)

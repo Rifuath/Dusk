@@ -744,7 +744,7 @@ fn close(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: 
 
 fn follow_players(tx: Sender<Cmd>) {
     std::thread::spawn(move || loop {
-        let child = std::process::Command::new("playerctl")
+        let child = dusk_core::sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
             .args(["metadata", "--follow", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
