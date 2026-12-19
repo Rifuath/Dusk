@@ -34,7 +34,7 @@
   (every word must match; "image" finds pictures); Enter keeps the results, Esc clears. `q` or
   Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
   secret are never kept. Turn it off in Settings → Night & power.
-- **Notification history** (`mod+n`): every notification, including the ones Do-not-disturb
+- **Notification history** (`mod+g` when no notification is on screen): every notification, including the ones Do-not-disturb
   kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
   one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
   last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`

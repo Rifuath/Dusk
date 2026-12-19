@@ -12,7 +12,7 @@
 //!   starts or changes, a card with cover art and ⏮ ⏯ ⏭ buttons appears.
 //! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
 //! * History: every notification (also the ones Do-Not-Disturb hid) goes to
-//!   ~/.cache/dusk/notes for `dusk-pick notes` (mod+n). Apps can opt out with the
+//!   ~/.cache/dusk/notes for `dusk-pick notes` (mod+g with nothing on screen). Apps can opt out with the
 //!   "transient" hint; Settings → Panels & alerts turns it off.
 //!
 //! Idle cost: zero wake-ups — it sleeps until a message, a player change or an expiry.
@@ -273,8 +273,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("focus") {
         let asked = session_builder().and_then(|b| b.build()).and_then(|c| c.call_method(Some(IFACE), KEYS_PATH, Some(KEYS_IFACE), "Focus", &()).map(|_| ()));
         if let Err(e) = asked {
+            // notifications are off: the history is all there is
             eprintln!("dusk-notify: couldn't reach the running dusk-notify: {e}");
-            std::process::exit(1);
+            sys::spawn("dusk-pick notes");
         }
         return;
     }
@@ -401,6 +402,9 @@ fn run() -> Res<()> {
                     keymap = Keymap::load(&xc)?;
                     take_keys(&xc, &mut pops, &mut focus, id)?;
                     relayout = true;
+                } else {
+                    // nothing on screen to answer: the history
+                    sys::spawn("dusk-pick notes");
                 }
             }
             Some(Cmd::X(Event::KeyPress(e))) if focus.is_some() => {

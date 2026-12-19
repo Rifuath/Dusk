@@ -2897,7 +2897,7 @@ fn headless(args: &[String]) -> i32 {
     prog.finish(r.as_ref().err().cloned());
     match r {
         Ok(_) => {
-            notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+Y) to read it", short_path(&scope.note())), id);
+            notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+N) to read it", short_path(&scope.note())), id);
             0
         }
         Err(e) => {
@@ -3059,7 +3059,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
     let pal = cfg.palette();
     let xc = Arc::new(Xc::connect()?);
     let file = file.map(|f| if f.is_absolute() { f } else { std::env::current_dir().unwrap_or_default().join(f) });
-    // running already: show it or hide it (Super+Y), like the dropdown terminal
+    // running already: show it or hide it (Super+N), like the dropdown terminal
     let sel = xc.conn.intern_atom(false, b"_DUSK_NOTES")?.reply()?.atom;
     if xc.conn.get_selection_owner(sel)?.reply()?.owner != x11rb::NONE {
         return toggle(&xc, file.as_deref(), keep);
@@ -3215,7 +3215,7 @@ fn run(file: Option<PathBuf>, keep: bool) -> Res<()> {
                         redraw = true;
                     }
                 }
-                // shown again from Super+Y or the session menu: the settings again, and a note to open
+                // shown again from Super+N or the session menu: the settings again, and a note to open
                 Msg::X(Event::PropertyNotify(e)) if e.atom == open_atom && e.state == Property::NEW_VALUE => {
                     let path = xc.conn.get_property(true, win, open_atom, AtomEnum::STRING, 0, 4096)?.reply().map(|r| String::from_utf8_lossy(&r.value).into_owned()).unwrap_or_default();
                     let notes = Config::load().notes;

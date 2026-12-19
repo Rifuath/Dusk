@@ -18,13 +18,12 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+c` | clock / calendar / weather panel, top right (see [Popups](popups.md#clock-calendar-and-weather)) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
-| `mod+y` | Notes: show or hide (today's class while a session runs) |
+| `mod+n` | Notes: show or hide (today's class while a session runs) |
 | `R` (in Notes' list) | revise: flashcards from the questions in your notes |
 | `mod+Shift+m` | Music: your files, radio and the sound of videos (see [Popups](popups.md#music)) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
-| `mod+n` | notification history |
-| `mod+g` | the keyboard to the notification on screen: Enter presses the lit button, `h l` or `1`–`3` choose, `y` / `n` accept / decline, `j k` the next one, `x` closes it, Esc goes back to your window |
+| `mod+g` | notifications: with none on screen, the history; else the keyboard to the one on screen: Enter presses the lit button, `h l` or `1`–`3` choose, `y` / `n` accept / decline, `j k` the next one, `x` closes it, Esc goes back to your window |
 | `mod+t` | apps running in the background (tray): open, their menu, quit |
 | `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
 | `mod+u` | updates waiting (and the Arch news to read first): the Packages popup's Updates view |
@@ -46,6 +45,12 @@ you write in Notes, `:help` shows the list, because `?` searches backwards there
 | `mod+p` | eyedropper: click a pixel to copy its colour as `#rrggbb` |
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
 | play / pause, next, previous keys | control whatever is playing (Music, a browser, …) |
+| `mod+comma` | Dusk Settings |
+| `mod+Ctrl+space` | next keyboard language (Settings › Keyboard & apps) |
+| `mod+q` | close window |
+| `mod+h/j/k/l` or arrows | focus; add Shift to move |
+| `mod+1…0` | workspaces |
+| `mod+r` | resize mode |
 
 Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows
 "Press again for over 100 %". Press again within a few seconds to go louder. Above 100 % the
@@ -55,12 +60,6 @@ small gear click at the new level, so you hear how loud it is, and dragging a sl
 a ratchet. Turn it off with `volume_sound = false` (Settings → Panels & alerts → Slider sounds),
 or use your own short sound file with `click_sound = "~/path/to/click.wav"`. The keys, scrolling
 on the bar, quick settings and the audio picker all behave this way.
-| `mod+comma` | Dusk Settings |
-| `mod+Ctrl+space` | next keyboard language (Settings › Keyboard & apps) |
-| `mod+q` | close window |
-| `mod+h/j/k/l` or arrows | focus; add Shift to move |
-| `mod+1…0` | workspaces |
-| `mod+r` | resize mode |
 
 Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), copied to the
 clipboard as PNG, and announced with a notification. No extra programs are needed.

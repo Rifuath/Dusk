@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.64.0 | Keys: Super+N shows or hides Notes (was Super+Y, now free); Super+G answers the notification on screen, or opens the notification history when none is showing (was Super+N). docs/keys.md: the table is whole again (needs i3.conf rendered again by setup) |
 | 0.63.0 | Media keys: play / pause, next and previous control whatever is playing (Music, a browser, …) through playerctl (needs i3.conf rendered again by setup) |
 | 0.62.2 | Print: taking a screenshot while a popup is open (quick settings, calendar, …) no longer closes that popup; it comes back once the shot is done |
 | 0.62.1 | Caps Lock card: shows inside popups too (they hold the keyboard, so the i3 key binding never ran); the main bar now watches Caps Lock itself. Setup drops the old i3 line |

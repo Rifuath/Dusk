@@ -58,7 +58,7 @@ pub struct NotesConfig {
     pub claude_path: String,
     /// "" (Claude Code's own choice), "opus", "sonnet" or "haiku".
     pub model: String,
-    /// Where Super+Y shows it: "window" (in the middle), "left" or "right" (a panel down that side).
+    /// Where Super+N shows it: "window" (in the middle), "left" or "right" (a panel down that side).
     pub place: String,
     /// The panel's width, % of the screen.
     pub width: u8,
@@ -314,7 +314,7 @@ pub struct PanelsConfig {
     pub notify_sound_file: String,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
     pub clipboard: bool,
-    /// Keep notifications for the history picker (mod+n).
+    /// Keep notifications for the history picker (mod+g).
     pub notify_history: bool,
     /// Count the time in each app for Your day (mod+Shift+t).
     pub screen_time: bool,

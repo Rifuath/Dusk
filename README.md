@@ -3,11 +3,11 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.63.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.64.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.jpg)
 
-| Notes (Super+Y), as a see-through side panel | Contexts and sessions (Super+X) |
+| Notes (Super+N), as a see-through side panel | Contexts and sessions (Super+X) |
 |---|---|
 | ![notes](docs/notes.jpg) | ![contexts](docs/session.jpg) |
 
@@ -55,12 +55,11 @@ asks before it swaps your login manager. Flags, each step, and VMs: [Install](do
 | `mod+Shift+f` | the shelf: files you're carrying somewhere |
 | `mod+Shift+t` | your day: screen time by context |
 | `mod+z` | now: timers, reminders and what's running |
-| `mod+y` | Notes: show or hide |
+| `mod+n` | Notes: show or hide |
 | `mod+Shift+m` | Music |
 | `mod+Tab` | window switcher |
 | `mod+Shift+v` | clipboard history |
-| `mod+n` | notification history |
-| `mod+g` | answer the notification on screen with keys |
+| `mod+g` | notifications: answer the one on screen with keys, or else the history |
 | `mod+grave` | dropdown terminal |
 | `mod+comma` | Dusk Settings |
 | `Print` | screenshot |

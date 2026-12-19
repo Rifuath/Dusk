@@ -70,7 +70,7 @@ From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathe
 
 ## Notes
 
-**Super+Y** opens Notes. While a session runs, it opens on today's note for that class
+**Super+N** opens Notes. While a session runs, it opens on today's note for that class
 (`~/Context/College/Mathematics/09_Dec_2026/Notes.md`). `n` makes another note in that
 day's folder (as many as you like). As a side panel, the list goes away once you pick a note. The
 list has tabs (`h l`): the **class** (only while a session runs, with just its notes), **All**
@@ -78,7 +78,7 @@ list has tabs (`h l`): the **class** (only while a session runs, with just its n
 Normal, notes go to `~/Context/Notes`. They're plain Markdown files: they stay with the
 class's files, and any editor can open them.
 
-Super+Y again hides it, like the dropdown terminal, and the next press brings it back as you
+Super+N again hides it, like the dropdown terminal, and the next press brings it back as you
 left it. If the session changed while it was hidden, it goes with it: the new class and
 today's note for it, or every note once the session ended. Settings › Panels & alerts › Notes chooses how it shows: a **window** in the middle, or a
 **panel down the left or right side** (with its width). **Background opacity** lets what's behind show

@@ -1828,8 +1828,8 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+Shift+v", "clipboard history"),
         ("mod+Shift+d", "storage"),
         ("mod+m", "system monitor"),
-        ("mod+n", "notifications"),
-        ("mod+g", "answer a notification"),
+        ("mod+n", "notes"),
+        ("mod+g", "notifications"),
         ("mod+grave", "dropdown terminal"),
         ("mod+period", "emoji"),
         ("mod+Shift+n", "Wi-Fi"),
@@ -2209,7 +2209,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
     let cy = row(ui, area, &mut y, "Notification sound file", "A wav, ogg or flac file");
     ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
-    let cy = row(ui, area, &mut y, "Keep a history", "Missed ones too, for mod+n; apps can opt out");
+    let cy = row(ui, area, &mut y, "Keep a history", "Missed ones too, for mod+g; apps can opt out");
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Screen time", "Time in each app for mod+Shift+t; stays here, kept 14 days");
     ui.toggle("sctime", right(area), cy, &mut app.cfg.panels.screen_time);
@@ -2235,8 +2235,8 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     let cy = row(ui, area, &mut y, "Save to", "Sorted into Pictures, Videos, Music…");
     ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
     y += 12.0;
-    section(ui, area, &mut y, "Notes and Claude (Super+Y)");
-    let cy = row(ui, area, &mut y, "Show as", "Super+Y shows it, and hides it again");
+    section(ui, area, &mut y, "Notes and Claude (Super+N)");
+    let cy = row(ui, area, &mut y, "Show as", "Super+N shows it, and hides it again");
     ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("left", "Left side"), ("right", "Right side")]);
     if app.cfg.notes.place != "window" {
         let cy = row(ui, area, &mut y, "Width", "Of the screen");

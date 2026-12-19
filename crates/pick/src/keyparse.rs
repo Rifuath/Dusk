@@ -309,7 +309,7 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
         };
     }
     if w.contains(&"dusk-notify") && w.contains(&"focus") {
-        return ("Apps".into(), "Answer the notification on screen (y n, Enter, Esc)".into());
+        return ("Apps".into(), "Notifications: answer the one on screen, or the history".into());
     }
     if w.contains(&"dusk-notes") {
         return ("Apps".into(), "Notes: show or hide (today's class while a session runs)".into());
