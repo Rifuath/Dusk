@@ -60,7 +60,7 @@ Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and sho
 popup, bar pill and quick settings slider turn peach, because amplifying past 100 % can
 distort or strain your speakers. Every step of the volume (and of the brightness) plays a
 small gear click at the new level, so you hear how loud it is, and dragging a slider sounds like
-a ratchet. Turn it off with `volume_sound = false` (Settings → Panels & alerts → Slider sounds),
+a ratchet. Turn it off with `volume_sound = false` (Settings → Sound → Slider sounds),
 or use your own short sound file with `click_sound = "~/path/to/click.wav"`. The keys, scrolling
 on the bar, quick settings and the audio picker all behave this way.
 

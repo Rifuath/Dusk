@@ -44,9 +44,12 @@ reloads in place.
   touchpad and for mice. Applied with `xinput` at login and on Apply (`dusk input` does it by hand).
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
-- **Panels & alerts:** weather city and units, notifications on/off (with a test button), how
-  long they stay, Do-Not-Disturb, notification history on/off, the volume/brightness popup
-  on/off.
+- **Notifications & sharing:** weather city and units, notifications on/off (with a test
+  button), how long they stay, Do-Not-Disturb, the now-playing card, notification history,
+  screen time, and LocalSend (receive, name, folder).
+- **Sound:** the notification chime and its file, the volume/brightness popup, slider sounds
+  and the click sound.
+- **Notes:** window or side panel, its width and opacity, and Claude in Notes.
 - **Default apps:** which app opens what when you click a file or a link, in groups: Internet
   (web browser, email, torrents), Documents (PDF, Word, spreadsheets, presentations, e-books),
   Pictures, video and music, Text and code, Files and folders. Each list has the apps that say

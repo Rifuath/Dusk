@@ -117,7 +117,7 @@ pub fn ring() {
     play(Sound::Ring);
 }
 
-/// A notification popped up (Settings → Panels & alerts › Notification sound).
+/// A notification popped up (Settings → Sound › Notification sound).
 pub fn note_sound() {
     play(Sound::Note);
 }
@@ -140,7 +140,7 @@ fn play(s: Sound) {
         return;
     }
     let _ = std::fs::write(&stamp, "");
-    // your own click sound (Settings → Panels & alerts), if there's one
+    // your own click sound (Settings → Sound), if there's one
     let own = match s {
         Sound::Tick => own_sound(&cfg.panels.click_sound),
         Sound::Note => own_sound(&cfg.panels.notify_sound_file),

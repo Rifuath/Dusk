@@ -43,7 +43,7 @@
   didn't answer stays as *missed*. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
   the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
   apps can opt out of history by marking a notification transient. Turn it off in Settings →
-  Panels & alerts.
+  Notifications & sharing.
 - **Dropdown terminal** (`mod+grave`, the key above Tab): your terminal down the left side of
   the screen, full height and a third wide (or the right side, or across the top, and its size:
   Settings → Terminal). Press again to hide it; whatever runs in it keeps running, and it comes
@@ -149,7 +149,7 @@ last 7 days, where `⏎` opens one.
   minutes (unless something plays).
 - The bar does the counting. It keeps the app's name and the times, **never window titles**, in
   `~/.local/share/dusk/days`; nothing leaves the computer and days are deleted after 14.
-- Turn it off in Settings → Panels & alerts → *Screen time*; delete that folder to forget it all.
+- Turn it off in Settings → Notifications & sharing → *Screen time*; delete that folder to forget it all.
 
 ## The shelf
 
@@ -312,7 +312,7 @@ running the LocalSend app on the same network can swap files with it. No account
 internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made on first use).
 
 - **Receiving** is off until you turn it on: the **LocalSend** tile in quick settings, Settings →
-  Panels & alerts, or `dusk-send on`. While it's on, other devices see this one by its name
+  Notifications & sharing, or `dusk-send on`. While it's on, other devices see this one by its name
   (your hostname, or the one you set in Settings).
 - **Every offer asks first**: a notification says who wants to send what ("Pixel 8 wants to
   send 3 photos · IMG_2041.jpg, … · 12.4 MB") with **Accept** and **Decline** (`mod+g`, then `y` or `n`); no answer in a

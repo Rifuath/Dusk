@@ -52,12 +52,14 @@ enum Page {
     Mouse,
     Fonts,
     Panels,
+    Sound,
+    Notes,
     Defaults,
     Icons,
     System,
 }
 
-const PAGES: [(Page, &str, &str); 13] = [
+const PAGES: [(Page, &str, &str); 15] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
@@ -67,7 +69,9 @@ const PAGES: [(Page, &str, &str); 13] = [
     (Page::Terminal, "\u{f018d}", "Terminal"),
     (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
-    (Page::Panels, "\u{f009a}", "Panels & alerts"),
+    (Page::Panels, "\u{f009a}", "Notifications & sharing"),
+    (Page::Sound, "\u{f057e}", "Sound"),
+    (Page::Notes, "\u{f082e}", "Notes"),
     (Page::Defaults, "\u{f003b}", "Default apps"),
     (Page::Icons, "\u{f024b}", "Apps & icons"),
     (Page::System, "\u{f0493}", "System"),
@@ -751,6 +755,8 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Mouse => page_mouse(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
         Page::Panels => page_panels(ui, app, area),
+        Page::Sound => page_sound(ui, app, area),
+        Page::Notes => page_notes(ui, app, area),
         Page::Defaults => defapps::page(ui, app, area),
         Page::Icons => icons::page(ui, app, area, tx),
         Page::System => page_system(ui, app, area, tx),
@@ -2199,7 +2205,7 @@ fn on_drop(app: &mut App, ev: DndEvent, over: bool, tx: &Sender<Msg>) -> bool {
 }
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Panels & alerts", "The clock panel, notifications, LocalSend and Notes");
+    let mut y = title(ui, area, "Notifications & sharing", "The clock panel, notifications and LocalSend");
     section(ui, area, &mut y, "Weather (clock panel)");
     let cy = row(ui, area, &mut y, "Location", "A city; empty guesses from your connection");
     ui.text_input("wloc", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
@@ -2229,20 +2235,12 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
         }
         ui.changed = false; // not a config change
     }
-    let cy = row(ui, area, &mut y, "Notification sound", "A short chime when a notification pops up");
-    ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
-    let cy = row(ui, area, &mut y, "Notification sound file", "A wav, ogg or flac file");
-    ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
     let cy = row(ui, area, &mut y, "Keep a history", "Missed ones too, for mod+g; apps can opt out");
     ui.toggle("nhist", right(area), cy, &mut app.cfg.panels.notify_history);
     let cy = row(ui, area, &mut y, "Screen time", "Time in each app for mod+Shift+t; stays here, kept 14 days");
     ui.toggle("sctime", right(area), cy, &mut app.cfg.panels.screen_time);
-    let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys, and Caps Lock");
-    ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
-    let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
-    ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
-    let cy = row(ui, area, &mut y, "Click sound", "A wav, ogg or flac file");
-    ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.click_sound, "built-in", false);
+    let cy = row(ui, area, &mut y, "Now-playing card", "With controls, when music starts or the track changes");
+    ui.toggle("mediacard", right(area), cy, &mut app.cfg.panels.media_card);
     y += 12.0;
     section(ui, area, &mut y, "LocalSend (share with phones)");
     let cy = row(ui, area, &mut y, "Receive files", "Nearby phones and PCs see this one; you Accept each time");
@@ -2258,8 +2256,24 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     ui.text_input("lsname", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.localsend.name, &host, false);
     let cy = row(ui, area, &mut y, "Save to", "Sorted into Pictures, Videos, Music…");
     ui.text_input("lsdir", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.localsend.folder, "~/Downloads", false);
-    y += 12.0;
-    section(ui, area, &mut y, "Notes and Claude (Super+N)");
+}
+
+fn page_sound(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Sound", "Chimes, clicks and the volume popup");
+    let cy = row(ui, area, &mut y, "Notification sound", "A short chime when a notification pops up");
+    ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
+    let cy = row(ui, area, &mut y, "Notification sound file", "A wav, ogg or flac file");
+    ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
+    let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys, and Caps Lock");
+    ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
+    let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
+    ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
+    let cy = row(ui, area, &mut y, "Click sound", "A wav, ogg or flac file");
+    ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.click_sound, "built-in", false);
+}
+
+fn page_notes(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Notes", "Notes and Claude, shown and hidden with Super+N");
     let cy = row(ui, area, &mut y, "Show as", "Super+N shows it, and hides it again");
     ui.segmented("notesplace", right(area), cy, &mut app.cfg.notes.place, &[("window", "Window"), ("left", "Left side"), ("right", "Right side")]);
     if app.cfg.notes.place != "window" {

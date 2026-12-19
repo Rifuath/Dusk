@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.70.0 | Settings: Panels & alerts is now three pages: Notifications & sharing (weather, notifications, screen time, LocalSend, and a new Now-playing card switch), Sound (chimes, clicks, the volume popup) and Notes |
 | 0.69.0 | Settings: Wallpaper › Memory for animation (64–1024 MB); Top bar › how often CPU/memory and Wi-Fi/battery/Bluetooth refresh |
 | 0.68.0 | Settings › Night & power: Eco on battery, on MSI laptops with msi-ec (it was only in quick settings) |
 | 0.67.0 | Settings › Top bar: pick the logo (Arch, Linux or a moon), and Bar on every monitor (off: only the main one) |

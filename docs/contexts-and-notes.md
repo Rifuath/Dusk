@@ -80,7 +80,7 @@ class's files, and any editor can open them.
 
 Super+N again hides it, like the dropdown terminal, and the next press brings it back as you
 left it. If the session changed while it was hidden, it goes with it: the new class and
-today's note for it, or every note once the session ended. Settings › Panels & alerts › Notes chooses how it shows: a **window** in the middle, or a
+today's note for it, or every note once the session ended. Settings › Notes chooses how it shows: a **window** in the middle, or a
 **panel down the left or right side** (with its width). **Background opacity** lets what's behind show
 through (the text stays solid; it needs the compositor). **Tab** (or Ctrl+B) hides the list for
 more room to write, and shows it again. Notes remembers this, and as a side panel it starts with
