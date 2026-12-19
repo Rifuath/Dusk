@@ -329,6 +329,11 @@ impl Kit {
     /// Every event of a popup goes through here first: clicks on the key line become keys, and
     /// while "all keys" is open it takes everything. None: nothing left for the popup to do.
     pub fn event(&self, xc: &Xc, keymap: &Keymap, ev: Event) -> Option<Event> {
+        if let Event::KeyPress(e) = &ev {
+            if xc.global_key(keymap, e.detail, e.state) {
+                return None;
+            }
+        }
         let Some(help) = self.help.borrow_mut().take() else { return Some(self.clicks(keymap, ev)) };
         let back = match &ev {
             Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {

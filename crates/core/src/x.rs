@@ -10,6 +10,7 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
+use std::sync::atomic::Ordering::Relaxed;
 use x11rb::wrapper::ConnectionExt as _;
 
 pub use x11rb;
@@ -53,6 +54,8 @@ pub struct Xc {
     pub atoms: Atoms,
     pub screen_w: u16,
     pub screen_h: u16,
+    /// The popup window that holds the keyboard (NONE before one opens), to take it back.
+    pub grabbed: std::sync::atomic::AtomicU32,
 }
 
 impl Xc {
@@ -62,7 +65,7 @@ impl Xc {
         let (root, depth, visual, sw, sh) =
             (s.root, s.root_depth, s.root_visual, s.width_in_pixels, s.height_in_pixels);
         let atoms = Atoms::new(&conn)?.reply()?;
-        Ok(Xc { conn, root, depth, visual, atoms, screen_w: sw, screen_h: sh })
+        Ok(Xc { conn, root, depth, visual, atoms, screen_w: sw, screen_h: sh, grabbed: std::sync::atomic::AtomicU32::new(x11rb::NONE) })
     }
 
     /// A 32-bit TrueColor visual (RGB + alpha), for windows that can be see-through when a
@@ -224,6 +227,10 @@ impl Xc {
         self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
         self.conn.map_window(win)?;
         self.conn.flush()?;
+        // the first one: a `?` popup over it closes again
+        if self.grabbed.load(Relaxed) == x11rb::NONE {
+            self.grabbed.store(win, Relaxed);
+        }
         // Keyboard may be held by i3 for a moment after a keybinding fired — retry.
         for _ in 0..100 {
             let k = self
@@ -275,6 +282,50 @@ impl Xc {
     pub fn caps_lock(&self) -> bool {
         let Ok(c) = self.conn.query_pointer(self.root) else { return false };
         c.reply().is_ok_and(|r| r.mask.contains(KeyButMask::LOCK))
+    }
+
+    /// Super+G and Print are i3's, but a popup holding the keyboard swallows them: do what
+    /// templates/i3.conf does with them, then take the keyboard back. True: it was one of them.
+    // shortcut: $mod is taken as Super (Mod4); with modkey = "alt" Super+G still does it here.
+    pub fn global_key(&self, keymap: &Keymap, code: u8, state: KeyButMask) -> bool {
+        let win = self.grabbed.load(Relaxed);
+        if win == x11rb::NONE {
+            return false;
+        }
+        // the screenshot's own menu: Print there isn't a second screenshot
+        let shooting = std::env::args().nth(1).as_deref() == Some("screenshot");
+        let args: &[&str] = match keymap.sym(code) {
+            0xff61 if shooting => return false,
+            0x67 if state.contains(KeyButMask::MOD4) => &["dusk-notify", "focus"],
+            0xff61 if state.contains(KeyButMask::SHIFT) => &["dusk-pick", "screenshot", "--mode", "area"],
+            0xff61 if state.contains(KeyButMask::CONTROL) => &["dusk-pick", "screenshot", "--mode", "screen"],
+            0xff61 => &["dusk-pick", "screenshot"],
+            _ => return false,
+        };
+        let _ = self.ungrab();
+        // a screenshot is done when it exits; `dusk-notify focus` only asks the notifications to
+        // take the keys, so wait for them to take the keyboard (up to 1 s) and let it go again
+        let ran = std::process::Command::new(args[0]).args(&args[1..]).status().is_ok_and(|s| s.success());
+        let grab = || self.try_grab(win).unwrap_or(false);
+        if ran && args[0] == "dusk-notify" {
+            for _ in 0..40 {
+                let k = self.conn.grab_keyboard(true, win, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC).ok().and_then(|c| c.reply().ok());
+                if !k.is_some_and(|k| k.status == GrabStatus::SUCCESS) {
+                    break;
+                }
+                let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                let _ = self.conn.flush();
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        // shortcut: the popup stands still while the other has the keys (5 min at most)
+        for _ in 0..12_000 {
+            if grab() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        true
     }
 
     /// Let go of the keyboard and pointer (another popup needs them for a while).
@@ -465,6 +516,11 @@ impl Keymap {
             state |= KeyButMask::SHIFT;
         }
         Some((self.min + i.0 as u8, state))
+    }
+
+    /// The key's plain keysym (no Shift).
+    pub fn sym(&self, code: u8) -> u32 {
+        self.syms.get(code.saturating_sub(self.min) as usize * self.per as usize).copied().unwrap_or(0)
     }
 
     /// Returns (key, ctrl held).
