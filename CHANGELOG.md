@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.68.0 | Settings › Night & power: Eco on battery, on MSI laptops with msi-ec (it was only in quick settings) |
 | 0.67.0 | Settings › Top bar: pick the logo (Arch, Linux or a moon), and Bar on every monitor (off: only the main one) |
 | 0.66.0 | Settings: Apply restarts only what a change needs. i3 restarts only when its config changed; otherwise just the bar, wallpaper, notifications, pointer settings, picom or kitty that read the changed setting, so most changes no longer make the bar and wallpaper blink |
 | 0.65.0 | Keys: a Super shortcut pressed while a popup has the keyboard now works (it used to do nothing): the popup closes and the shortcut runs, and the popup's own key closes it. Print and Super+G keep the popup open, as before |

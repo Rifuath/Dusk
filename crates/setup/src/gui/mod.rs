@@ -1807,6 +1807,10 @@ fn page_power(ui: &mut Ui, app: &mut App, area: R) {
             app.cfg.power.saver_at = at as u8;
         }
     }
+    if dusk_core::msi::driver_loaded() {
+        let cy = row(ui, area, &mut y, "Eco on battery", "Eco mode when unplugged, back to your mode on AC");
+        ui.toggle("ecobatt", right(area), cy, &mut app.cfg.power.eco_on_battery);
+    }
     let cy = row(ui, area, &mut y, "Dim before locking", "The screen fades 10 s first; touch anything to cancel");
     ui.toggle("dimlock", right(area), cy, &mut app.cfg.power.dim_before_lock);
     let cy = row(ui, area, &mut y, "Clipboard history", "Remember copied text and images (mod+Shift+v)");

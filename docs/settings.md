@@ -30,7 +30,7 @@ reloads in place.
 - **Lock screen:** dusk-lock or plain i3lock (no ring), idle timeout, wallpaper, now-playing
   card, preview button.
 - **Night & power:** night light schedule and warmth, battery warnings, automatic power saver,
-  dimming before the lock, clipboard history on/off.
+  **Eco on battery** (MSI laptops with msi-ec), dimming before the lock, clipboard history on/off.
 - **Keyboard & apps:** modifier key, terminal, **keyboard languages**, and a shortcut cheat
   sheet. Add a language by typing its name or code (Arabic, Dhivehi, `de`…) and clicking it;
   **Make first** picks the one used at login (English by default), **Remove** takes one away.
