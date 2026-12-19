@@ -3,3 +3,5 @@
 /graphify-out
 /.claude/plan.md
 /.claude/settings.local.json
+.agents/
+GEMINI.md
