@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.60.5 | Bar: a scrolling song title repaints only its own strip each frame, not the whole bar (was about 9% CPU for the bar and 5% for Xorg while music played) |
 | 0.60.4 | Bar, notifications and lock screen: their playerctl and pactl helpers now stop when they do; before, every restart left them running (about 10 MiB each, hundreds of MiB after a day) |
 | 0.60.3 | Quick settings: the Fans tile turns Cooler Boost on, and off with the fans back to Auto; it no longer changes the performance mode (pick that on the Fans page) |
 | 0.60.2 | Quick settings: the now-playing card shows the song's cover art in place of the music icon (any player that gives one, Dusk Music included) |

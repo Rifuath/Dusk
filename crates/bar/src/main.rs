@@ -328,6 +328,8 @@ fn run() -> Res<()> {
         hover_hit: None,
         // the context pill says what happens to them
         dnd: if takes_files { Some(Dnd::new(&xc, win)?) } else { None },
+        title: Default::default(),
+        scroll_due: false,
     };
     bar.draw(&st)?;
     loop {
@@ -339,6 +341,8 @@ fn run() -> Res<()> {
         }
         if dirty {
             bar.draw(&st)?;
+        } else if std::mem::take(&mut bar.scroll_due) {
+            bar.draw_title(&st)?;
         }
     }
     Ok(())
@@ -403,7 +407,10 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
             }
             replace(&mut st.media, m)
         }
-        Msg::Scroll => true,
+        Msg::Scroll => {
+            bar.scroll_due = true;
+            false
+        }
         Msg::Compositor(on) => replace(&mut bar.composited, on),
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
@@ -1127,6 +1134,10 @@ struct Bar {
     /// The click area under the pointer (for modules with several buttons, like media).
     hover_hit: Option<(f64, f64)>,
     dnd: Option<Dnd>,
+    /// Where the scrolling title was last drawn (x, width): a scroll frame repaints only that.
+    title: std::cell::Cell<Option<(f64, f64)>>,
+    /// A scroll frame is due (the next one is drawn alone unless the whole bar redraws).
+    scroll_due: bool,
 }
 
 /// What a module looks like.
@@ -1711,16 +1722,8 @@ impl Bar {
                 // a long title scrolls round in the room of TITLE_CHARS, while it plays
                 if long && m.playing {
                     let room = self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0;
-                    let text = format!("{}{TITLE_GAP}", m.label);
-                    let lap = self.bold.measure(cr, &text).0;
-                    let t = st.media_since.map_or(0.0, |t| t.elapsed().as_secs_f64()) % (TITLE_REST + lap / TITLE_SPEED);
-                    let off = ((t - TITLE_REST).max(0.0) * TITLE_SPEED).round();
-                    cr.save().ok();
-                    cr.rectangle(tx, 0.0, room, self.h as f64);
-                    cr.clip();
-                    self.bold.draw(cr, &text, tx - off, cy, p.text);
-                    self.bold.draw(cr, &text, tx - off + lap, cy, p.text);
-                    cr.restore().ok();
+                    self.title.set(Some((tx, room)));
+                    self.scrolled_title(cr, st, tx, room);
                     scroll_on();
                 } else {
                     self.bold.draw(cr, &truncate(&m.label, TITLE_CHARS), tx, cy, p.text);
@@ -1733,7 +1736,51 @@ impl Bar {
         }
     }
 
+    /// The long title at its place in the scroll, clipped to `room` from `tx`.
+    fn scrolled_title(&self, cr: &cairo::Context, st: &State, tx: f64, room: f64) {
+        let Some(m) = st.media.as_ref() else { return };
+        let text = format!("{}{TITLE_GAP}", m.label);
+        let lap = self.bold.measure(cr, &text).0;
+        let t = st.media_since.map_or(0.0, |t| t.elapsed().as_secs_f64()) % (TITLE_REST + lap / TITLE_SPEED);
+        let off = ((t - TITLE_REST).max(0.0) * TITLE_SPEED).round();
+        let cy = self.h as f64 / 2.0;
+        cr.save().ok();
+        cr.rectangle(tx, 0.0, room, self.h as f64);
+        cr.clip();
+        self.bold.draw(cr, &text, tx - off, cy, self.pal.text);
+        self.bold.draw(cr, &text, tx - off + lap, cy, self.pal.text);
+        cr.restore().ok();
+    }
+
+    /// A scroll frame: repaint and send only the title's strip, not the whole bar
+    /// (a full redraw 15 times a second cost the bar ~9% CPU and Xorg ~5%).
+    fn draw_title(&self, st: &State) -> Res<()> {
+        let Some((tx, room)) = self.title.get() else { return Ok(()) };
+        let (x0, x1) = (tx.floor(), (tx + room).ceil().min(self.w as f64));
+        let sw = (x1 - x0).max(1.0) as u16;
+        let see_through = self.depth == 32;
+        let surf = if see_through { cairo::ImageSurface::create(cairo::Format::ARgb32, sw as i32, self.h.max(1) as i32)? } else { x::new_surface(sw, self.h) };
+        {
+            let cr = cairo::Context::new(&surf)?;
+            // the bar's own background, as `draw` paints it
+            let (r, g, b) = self.pal.base.f();
+            let alpha = if see_through && self.composited { self.opacity } else { 1.0 };
+            cr.set_operator(cairo::Operator::Source);
+            cr.set_source_rgba(r, g, b, alpha);
+            cr.paint()?;
+            cr.set_operator(cairo::Operator::Over);
+            cr.translate(-x0, 0.0);
+            self.scrolled_title(&cr, st, tx, room);
+        }
+        self.xc.put_surface_depth(self.win, self.gc, &surf, x0 as i16, 0, self.depth)?;
+        self.xc.conn.flush()?;
+        scroll_on();
+        Ok(())
+    }
+
     fn draw(&mut self, st: &State) -> Res<()> {
+        self.title.set(None);
+        self.scroll_due = false;
         let see_through = self.depth == 32;
         let surf = if see_through {
             cairo::ImageSurface::create(cairo::Format::ARgb32, self.w.max(1) as i32, self.h.max(1) as i32)?
@@ -2061,6 +2108,8 @@ mod tests {
             hover: None,
             hover_hit: None,
             dnd: None,
+            title: Default::default(),
+            scroll_due: false,
         };
         use now::What;
         let all = [
