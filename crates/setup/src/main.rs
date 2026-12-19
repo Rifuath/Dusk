@@ -5,6 +5,7 @@
 //!   dusk configs        only (re)write your user configs (i3, kitty, xinitrc, dusk)
 //!   dusk greeter        only set up the login screen (greetd + dusk-greet)
 //!   dusk input         apply the touchpad/mouse settings now (i3 runs this at login)
+//!   dusk display       apply the monitor settings now (i3 runs this at login)
 //!   dusk doctor         show what was detected and what's missing
 //!   dusk gpu [on|off]   turn the NVIDIA card of a hybrid laptop off or on (or show its state)
 //!   dusk palette        print the colours in use
@@ -45,6 +46,8 @@ enum Cmd {
     },
     /// Apply the touchpad and mouse settings to every connected pointer
     Input,
+    /// Apply the monitor settings (Settings › Displays) now
+    Display,
     /// Keyboard languages: show the one in use, `next` switches, `set <code>` picks one
     Kb {
         action: Option<String>,
@@ -112,7 +115,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "kb", "grub", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "display", "kb", "grub", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -154,6 +157,12 @@ fn main() {
                 if let Err(e) = dusk_core::keyboard::set(first) {
                     println!("{e}");
                 }
+            }
+            Ok(())
+        }
+        Cmd::Display => {
+            for l in dusk_core::display::apply(&dusk_core::Config::load().displays) {
+                println!("{l}");
             }
             Ok(())
         }

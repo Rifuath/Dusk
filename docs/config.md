@@ -91,6 +91,17 @@ pause_when_covered = true
 
 [keyboard]
 layouts = ["us", "mv"]   # keyboard languages (X layout codes); the first at login
+
+[displays]
+scale = 0                 # whole-session scale in %, as Xft.dpi (0 leaves it alone)
+
+[[displays.outputs]]      # one per monitor; monitors not listed are left as they are
+name = "HDMI-1"           # as `xrandr` names it
+on = true
+mode = "2560x1440"        # empty: its preferred one
+rate = "74.97"            # empty: the best for the mode
+place = "right-of eDP-1"  # left-of, right-of, above, below, same-as; empty: anywhere
+primary = true
 ```
 
 After a hand edit, run `dusk configs` and then press `mod+Shift+r`.

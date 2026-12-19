@@ -3,6 +3,7 @@
 pub mod config;
 pub mod ctx;
 pub mod day;
+pub mod display;
 pub mod dnd;
 pub mod filekind;
 pub mod gamma;

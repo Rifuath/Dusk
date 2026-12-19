@@ -33,6 +33,7 @@ pub struct Config {
     pub term: TermConfig,
     pub notes: NotesConfig,
     pub keyboard: KeyboardConfig,
+    pub displays: DisplaysConfig,
 }
 
 /// Keyboard languages: X layout codes ("us", "ara", "mv"); the first is used at login.
@@ -45,6 +46,36 @@ pub struct KeyboardConfig {
 impl Default for KeyboardConfig {
     fn default() -> Self {
         KeyboardConfig { layouts: vec!["us".into()] }
+    }
+}
+
+/// Monitors (Settings › Displays, `dusk display`). Monitors not named here are left as they are.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplaysConfig {
+    pub outputs: Vec<OutputConfig>,
+    /// Scale for the whole session in percent (Xft.dpi = 96 × scale / 100); 0 leaves it alone.
+    pub scale: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    /// As xrandr names it: "eDP-1", "HDMI-1".
+    pub name: String,
+    pub on: bool,
+    /// "1920x1080"; empty: its preferred one.
+    pub mode: String,
+    /// "60.00"; empty: the best for the mode.
+    pub rate: String,
+    /// "right-of eDP-1" (left-of, right-of, above, below, same-as); empty: where xrandr puts it.
+    pub place: String,
+    pub primary: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        OutputConfig { name: String::new(), on: true, mode: String::new(), rate: String::new(), place: String::new(), primary: false }
     }
 }
 
@@ -469,6 +500,7 @@ impl Default for Config {
             hotspot: HotspotConfig::default(),
             notes: NotesConfig::default(),
             keyboard: KeyboardConfig::default(),
+            displays: DisplaysConfig::default(),
             term: TermConfig::default(),
         }
     }

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.71.0 | Displays: a [displays] config section and `dusk display`, run at login and on i3 restart: monitors on or off, resolution, refresh rate, place, the main one (one xrandr call) and a session scale (Xft.dpi). Monitors it doesn't name are left alone, and it never turns every monitor off (needs i3.conf rendered again by setup) |
 | 0.70.0 | Settings: Panels & alerts is now three pages: Notifications & sharing (weather, notifications, screen time, LocalSend, and a new Now-playing card switch), Sound (chimes, clicks, the volume popup) and Notes |
 | 0.69.0 | Settings: Wallpaper › Memory for animation (64–1024 MB); Top bar › how often CPU/memory and Wi-Fi/battery/Bluetooth refresh |
 | 0.68.0 | Settings › Night & power: Eco on battery, on MSI laptops with msi-ec (it was only in quick settings) |

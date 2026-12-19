@@ -488,6 +488,9 @@ pub fn reload_session(old: &Config, cfg: &Config, log: &[String]) {
         if cfg.panels.notifications && differ(|c| format!("{:?}{:?}{}{}{}{}", c.panels, c.bar, c.theme, c.accent, c.darken, c.font)) {
             dusk_core::sys::spawn("dusk-notify");
         }
+        if differ(|c| format!("{:?}", c.displays)) {
+            run("dusk display");
+        }
         if differ(|c| format!("{:?}{:?}", c.touchpad, c.mouse)) {
             run("dusk input");
         }
