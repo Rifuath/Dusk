@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.72.1 | Settings › Displays: the Refresh rate row shows with the Best resolution too (it lists that resolution's rates) |
 | 0.72.0 | Settings › Displays: monitors on or off, resolution, refresh rate, place and the main one, and a scale for the session. A changed setup asks to be kept and goes back by itself after 15 s; after Apply the bar and wallpaper follow the new layout |
 | 0.71.0 | Displays: a [displays] config section and `dusk display`, run at login and on i3 restart: monitors on or off, resolution, refresh rate, place, the main one (one xrandr call) and a session scale (Xft.dpi). Monitors it doesn't name are left alone, and it never turns every monitor off (needs i3.conf rendered again by setup) |
 | 0.70.0 | Settings: Panels & alerts is now three pages: Notifications & sharing (weather, notifications, screen time, LocalSend, and a new Now-playing card switch), Sound (chimes, clicks, the volume popup) and Notes |

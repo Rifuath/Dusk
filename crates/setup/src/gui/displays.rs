@@ -69,12 +69,18 @@ pub(super) fn page(ui: &mut Ui, app: &mut App, area: R) {
                 o.mode = if mi == 0.0 { String::new() } else { names[mi as usize - 1].clone() };
                 o.rate.clear();
             }
-            let rates: Vec<String> = m.modes.iter().find(|(md, _)| *md == o.mode).map(|(_, r)| r.clone()).unwrap_or_default();
+            // "Best" resolution: the rates of the one it prefers
+            let shown = if o.mode.is_empty() { m.preferred.clone().unwrap_or_default() } else { o.mode.clone() };
+            let rates: Vec<String> = m.modes.iter().find(|(md, _)| *md == shown).map(|(_, r)| r.clone()).unwrap_or_default();
             if !rates.is_empty() {
                 let cy = row(ui, area, &mut y, "Refresh rate", "");
                 let mut ri = rates.iter().position(|r| *r == o.rate).map_or(0, |i| i + 1) as f64;
                 if ui.stepper(&k("rate"), right(area), cy, &mut ri, 0.0, rates.len() as f64, 1.0, &|v| if v == 0.0 { "Best".to_string() } else { format!("{} Hz", rates[v as usize - 1]) }) {
                     o.rate = if ri == 0.0 { String::new() } else { rates[ri as usize - 1].clone() };
+                    // xrandr takes a rate only with a mode
+                    if !o.rate.is_empty() && o.mode.is_empty() {
+                        o.mode = shown.clone();
+                    }
                 }
             }
             // shortcut: placed against one other monitor (the first other one), enough for two or three; a drag-to-arrange canvas if four ever matter
