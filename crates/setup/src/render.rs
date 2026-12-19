@@ -465,12 +465,39 @@ fn ensure_zshrc(home: &std::path::Path) -> std::io::Result<Vec<String>> {
     }
 }
 
-/// Make the running session pick up new configs: restart i3 in place (re-runs dusk-bar /
-/// dusk-wall via exec_always) and ask kitty to reload its config.
-pub fn reload_session(cfg: &Config) {
+/// Bring the running session up to date after `write_user` (its `log` says which files it
+/// wrote): restart only what reads a setting that changed, so most changes don't blink.
+pub fn reload_session(old: &Config, cfg: &Config, log: &[String]) {
     reload_gtk(cfg);
-    let _ = std::process::Command::new("i3-msg").arg("restart").output();
-    let _ = std::process::Command::new("pkill").args(["-USR1", "-x", "kitty"]).output();
+    let wrote = |f: &str| log.iter().any(|l| l.strip_prefix("write ").is_some_and(|p| p.ends_with(f)));
+    let differ = |f: fn(&Config) -> String| f(old) != f(cfg);
+    let run = |c: &str| {
+        let _ = std::process::Command::new("sh").arg("-c").arg(c).output();
+    };
+    if wrote("i3/config") {
+        // re-runs every exec_always: bar, wallpaper, picom, notify, clip, input, xsettingsd
+        run("i3-msg restart");
+    } else {
+        // what dusk-bar and dusk-wall read at start (they replace their older copy)
+        if differ(|c| format!("{:?}{:?}{:?}{:?}{:?}{}{}{}{}{}", c.bar, c.keyboard, c.power, c.night, c.i3, c.theme, c.accent, c.accent_from_wallpaper, c.darken, c.font)) {
+            dusk_core::sys::spawn("dusk-bar");
+        }
+        if differ(|c| format!("{:?}{}{}{}", c.wallpaper, c.theme, c.accent, c.darken)) {
+            dusk_core::sys::spawn("dusk-wall");
+        }
+        if cfg.panels.notifications && differ(|c| format!("{:?}{:?}{}{}{}{}", c.panels, c.bar, c.theme, c.accent, c.darken, c.font)) {
+            dusk_core::sys::spawn("dusk-notify");
+        }
+        if differ(|c| format!("{:?}{:?}", c.touchpad, c.mouse)) {
+            run("dusk input");
+        }
+        if wrote("picom/picom.conf") {
+            run("pkill -USR1 -x picom"); // picom reloads its config on USR1
+        }
+    }
+    if wrote("kitty/kitty.conf") {
+        run("pkill -USR1 -x kitty");
+    }
 }
 
 #[cfg(test)]

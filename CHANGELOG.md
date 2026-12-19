@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.66.0 | Settings: Apply restarts only what a change needs. i3 restarts only when its config changed; otherwise just the bar, wallpaper, notifications, pointer settings, picom or kitty that read the changed setting, so most changes no longer make the bar and wallpaper blink |
 | 0.65.0 | Keys: a Super shortcut pressed while a popup has the keyboard now works (it used to do nothing): the popup closes and the shortcut runs, and the popup's own key closes it. Print and Super+G keep the popup open, as before |
 | 0.64.0 | Keys: Super+N shows or hides Notes (was Super+Y, now free); Super+G answers the notification on screen, or opens the notification history when none is showing (was Super+N). docs/keys.md: the table is whole again (needs i3.conf rendered again by setup) |
 | 0.63.0 | Media keys: play / pause, next and previous control whatever is playing (Music, a browser, …) through playerctl (needs i3.conf rendered again by setup) |

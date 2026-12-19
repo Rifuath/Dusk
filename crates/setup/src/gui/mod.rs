@@ -1116,9 +1116,10 @@ fn set_wallpaper_now(app: &mut App) {
     let Ok(mut saved) = toml_parse(&app.saved) else { return };
     saved.wallpaper.path = app.cfg.wallpaper.path.clone();
     app.hw();
+    let before = toml_parse(&app.saved).unwrap_or_else(|_| saved.clone());
     match render::write_user(&saved, app.hw.as_ref().expect("hw"), false) {
-        Ok(_) => {
-            render::reload_session(&saved);
+        Ok(log) => {
+            render::reload_session(&before, &saved, &log);
             app.saved = saved.to_toml();
             // the login screen shows this one too, unless it has its own
             dusk_core::config::sync_greeter(&saved);
@@ -1158,12 +1159,12 @@ pub(super) fn apply(app: &mut App) {
     let path = app.wall_text.trim();
     app.cfg.wallpaper.path = if path.is_empty() { None } else { Some(expand(path)) };
     app.hw();
-    let before = dusk_core::Config::load().localsend;
+    let before = dusk_core::Config::load();
     match render::write_user(&app.cfg, app.hw.as_ref().expect("hw"), false) {
-        Ok(_) => {
-            render::reload_session(&app.cfg);
+        Ok(log) => {
+            render::reload_session(&before, &app.cfg, &log);
             // a new LocalSend name or folder: restart the receiver so it uses them now
-            let ls = &app.cfg.localsend;
+            let (before, ls) = (&before.localsend, &app.cfg.localsend);
             if ls.enabled && (before.name != ls.name || before.folder != ls.folder) {
                 dusk_core::sys::spawn("dusk-send daemon");
             }
