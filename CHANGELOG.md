@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.69.0 | Settings: Wallpaper › Memory for animation (64–1024 MB); Top bar › how often CPU/memory and Wi-Fi/battery/Bluetooth refresh |
 | 0.68.0 | Settings › Night & power: Eco on battery, on MSI laptops with msi-ec (it was only in quick settings) |
 | 0.67.0 | Settings › Top bar: pick the logo (Arch, Linux or a moon), and Bar on every monitor (off: only the main one) |
 | 0.66.0 | Settings: Apply restarts only what a change needs. i3 restarts only when its config changed; otherwise just the bar, wallpaper, notifications, pointer settings, picom or kitty that read the changed setting, so most changes no longer make the bar and wallpaper blink |

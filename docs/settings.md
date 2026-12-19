@@ -17,9 +17,10 @@ reloads in place.
   back). The clock format is picked from a list that shows each one as it reads now, or
   written by hand under Custom… with the codes explained.
 - **Top bar** also has position, height, clock format, the logo (Arch, Linux or a moon) and
-  **Bar on every monitor** (off: only the main one).
-- **Wallpaper:** pick a GIF/PNG/JPG from a grid of thumbnails (or drop one on the window), fill or fit, frame-rate cap, pause
-  rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
+  **Bar on every monitor** (off: only the main one), and how often CPU/memory and
+  Wi-Fi/battery/Bluetooth refresh (longer uses less power).
+- **Wallpaper:** pick a GIF/PNG/JPG from a grid of thumbnails (or drop one on the window), fill or fit, frame-rate cap, memory for
+  animation (more keeps big GIFs smooth), pause rules. Videos and huge GIFs get a *Make light GIF* button (ffmpeg) you can pause or cancel.
   **Accent from wallpaper** is a switch next to the picture: it takes the accent from the
   wallpaper (its most common vivid colour, made light enough to read; the dot shows it) and
   keeps following it when you change the wallpaper, so the bar, borders, pickers, GTK apps and

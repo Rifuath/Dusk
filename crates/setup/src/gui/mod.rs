@@ -1387,6 +1387,16 @@ fn page_bar(ui: &mut Ui, app: &mut App, area: R) {
     ui.segmented("barlogo", right(area), cy, &mut app.cfg.bar.logo, &[("\u{f303}", "\u{f303}  Arch"), ("\u{f31a}", "\u{f31a}  Linux"), ("\u{f0594}", "\u{f0594}  Moon")]);
     let cy = row(ui, area, &mut y, "Bar on every monitor", "Off: only on the main one");
     ui.toggle("allmons", right(area), cy, &mut app.cfg.bar.all_monitors);
+    let cy = row(ui, area, &mut y, "CPU and memory refresh", "Longer uses less power");
+    let mut si = app.cfg.bar.sys_interval as f64;
+    if ui.stepper("sysint", right(area), cy, &mut si, 1.0, 60.0, 1.0, &|v| format!("{v} s")) {
+        app.cfg.bar.sys_interval = si as u64;
+    }
+    let cy = row(ui, area, &mut y, "Wi-Fi, battery and Bluetooth refresh", "Longer uses less power");
+    let mut sl = app.cfg.bar.slow_interval as f64;
+    if ui.stepper("slowint", right(area), cy, &mut sl, 2.0, 120.0, 2.0, &|v| format!("{v} s")) {
+        app.cfg.bar.slow_interval = sl as u64;
+    }
     clock_format(ui, app, area, &mut y);
     y += 16.0;
     barmods::arrange(ui, app, area, y);
@@ -1612,6 +1622,11 @@ fn page_wallpaper(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     let mut f = app.cfg.wallpaper.max_fps as f64;
     if ui.stepper("fps", right(area), cy, &mut f, 1.0, 30.0, 1.0, &|v| format!("{v} fps")) {
         app.cfg.wallpaper.max_fps = f as u32;
+    }
+    let cy = row(ui, area, &mut y, "Memory for animation", "More keeps big GIFs smooth; less saves RAM");
+    let mut mb = app.cfg.wallpaper.budget_mb as f64;
+    if ui.stepper("wallmem", right(area), cy, &mut mb, 64.0, 1024.0, 64.0, &|v| format!("{v} MB")) {
+        app.cfg.wallpaper.budget_mb = mb as u32;
     }
     let cy = row(ui, area, &mut y, "Pause on battery", "Show a still frame when unplugged");
     ui.toggle("pbat", right(area), cy, &mut app.cfg.wallpaper.pause_on_battery);
