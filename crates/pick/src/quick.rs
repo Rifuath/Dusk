@@ -151,6 +151,9 @@ struct Media {
     pos: f64,
     len: f64,
     at: Instant,
+    /// MPRIS artUrl, and its picture at 48 px (None: no cover, the icon shows)
+    art: String,
+    pic: Option<cairo::ImageSurface>,
 }
 
 impl Media {
@@ -288,7 +291,7 @@ impl State {
             mic: sys::mic(),
             vol: dusk_core::volume::get(),
             light: sys::brightness(),
-            media: media(),
+            media: media(None),
             nets: vec![],
             scanning: false,
             devs: vec![],
@@ -317,8 +320,9 @@ impl State {
     }
 }
 
-fn media() -> Option<Media> {
-    let s = sys::output("playerctl", &["metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{position}}\t{{mpris:length}}"]);
+/// What's playing; `prev` keeps its picture when the cover is the same.
+fn media(prev: Option<&Media>) -> Option<Media> {
+    let s = sys::output("playerctl", &["metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}"]);
     let f: Vec<&str> = s.trim_end_matches('\n').split('\t').collect();
     let get = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
     let (player, status, artist, title) = (get(0), get(1), get(2), get(3));
@@ -326,7 +330,20 @@ fn media() -> Option<Media> {
         return None;
     }
     let secs = |i: usize| get(i).parse::<f64>().map_or(0.0, |us| us / 1e6);
-    Some(Media { player, playing: status == "Playing", title, artist, pos: secs(4), len: secs(5), at: Instant::now() })
+    let art = get(6);
+    // shortcut: an uncached http cover is fetched here (up to 4 s); usually notify has cached it already
+    let pic = match prev {
+        Some(p) if p.art == art => p.pic.clone(),
+        _ => cover(&art),
+    };
+    Some(Media { player, playing: status == "Playing", title, artist, pos: secs(4), len: secs(5), at: Instant::now(), art, pic })
+}
+
+/// Album art from an MPRIS artUrl, decoded by content (cached covers have no extension), 48 px.
+fn cover(url: &str) -> Option<cairo::ImageSurface> {
+    let img = image::ImageReader::open(sys::cover_file(url)?).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = img.resize_to_fill(48, 48, image::imageops::FilterType::Triangle).to_rgba8();
+    dusk_core::icons::from_rgba_rows(img.as_raw(), img.width(), img.height(), img.width() as usize * 4, 4)
 }
 
 /// What a press on the main page leads to.
@@ -644,7 +661,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             Msg::Frame => {
                 // now and then, read it again: the next song, or a seek from elsewhere
                 if st.media.as_ref().is_some_and(|m| m.at.elapsed() > Duration::from_secs(3)) {
-                    if let Some(m) = media() {
+                    if let Some(m) = media(st.media.as_ref()) {
                         st.media = Some(m);
                     }
                 }
@@ -1070,7 +1087,7 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
             };
             sys::run_ok("playerctl", &[cmd]);
             std::thread::sleep(Duration::from_millis(150));
-            st.media = media();
+            st.media = media(st.media.as_ref());
         }
         Item::Shot => return Press::Run("dusk-pick screenshot --mode area".into()),
         Item::Settings => return Press::Run("dusk".into()),
@@ -2335,8 +2352,18 @@ fn draw_media(cr: &cairo::Context, k: &Kit, m: &Media, y: f64, still: bool) {
     fill_rounded(cr, EDGE, y, W - EDGE * 2.0, MEDIA_H, RAD, k.card);
     let spotify = m.player.to_lowercase().contains("spotify");
     let c = if spotify { p.green } else { p.lavender };
-    fill_rounded(cr, EDGE + 8.0, y + 8.0, 48.0, 48.0, 8.0, c.mix(p.base, 0.7));
-    k.ih.draw_centered(cr, if spotify { "\u{f04c7}" } else { G_MUSIC }, EDGE + 32.0, y + 32.0, c);
+    if let Some(pic) = &m.pic {
+        // the cover, clipped to the same rounded square the icon sits in
+        let _ = cr.save();
+        x::rounded(cr, EDGE + 8.0, y + 8.0, 48.0, 48.0, 8.0);
+        cr.clip();
+        let _ = cr.set_source_surface(pic, EDGE + 8.0, y + 8.0);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    } else {
+        fill_rounded(cr, EDGE + 8.0, y + 8.0, 48.0, 48.0, 8.0, c.mix(p.base, 0.7));
+        k.ih.draw_centered(cr, if spotify { "\u{f04c7}" } else { G_MUSIC }, EDGE + 32.0, y + 32.0, c);
+    }
     let (tx, tw) = (EDGE + 68.0, 181.0 - 68.0 - 8.0);
     k.b.draw_clipped(cr, if m.title.is_empty() { "Unknown title" } else { &m.title }, tx, y + 24.0, tw, p.text);
     let by = if m.artist.is_empty() { m.player.split('.').next().unwrap_or("") } else { &m.artist };
@@ -2558,7 +2585,7 @@ mod tests {
             mic: None,
             vol: Some((40, false)),
             light: light.then_some(50),
-            media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into(), pos: 74.0, len: 230.0, at: Instant::now() }),
+            media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into(), pos: 74.0, len: 230.0, at: Instant::now(), art: String::new(), pic: None }),
             nets: vec![],
             scanning: false,
             devs: vec![],
