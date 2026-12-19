@@ -2,7 +2,7 @@
 name = "dusk-notes"
 description = "Notes for dusk: Markdown with vim keys, #tags, pictures, and Claude's notes on your classes"
 # its own version: Notes doesn't follow Dusk's (see CHANGELOG.md here)
-version = "1.8.4"
+version = "1.9.0"
 edition.workspace = true
 license.workspace = true
 

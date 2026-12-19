@@ -47,7 +47,7 @@ impl App {
         self.map.as_ref().is_some_and(|m| m.typing.is_some())
     }
 
-    fn nodes(&self) -> Vec<Node> {
+    pub(crate) fn nodes(&self) -> Vec<Node> {
         let Some(o) = &self.open else { return vec![] };
         let all = map::parse(&o.ed.lines, &o.path.file_stem().unwrap_or_default().to_string_lossy());
         map::fold(all, self.map.as_ref().map_or(&[], |m| &m.folded))
@@ -64,10 +64,21 @@ impl App {
         o.ed.key(K::Esc);
         self.map = Some(MapView { sel: None, typing: None, cam: (0.0, 0.0), follow: true, zoom: 0.0, at: vec![], scale: 1.0, mid: (0.0, 0.0), drag: None, folded: vec![], armed: None });
         self.focus = Focus::Editor;
-        // where the cursor is in the note: the last branch that starts before it
+        // it opens fully folded: the main branches show, and z opens one level at a time
+        let nodes = self.nodes();
+        if let Some(m) = &mut self.map {
+            m.folded = nodes.iter().skip(1).filter(|n| !n.kids.is_empty()).map(|n| n.line).collect();
+        }
+        // where the cursor is in the note: the last branch that starts before it, or the main
+        // branch it's folded under
         let row = self.open.as_ref().map_or(0, |o| o.ed.row);
-        let at = self.nodes().iter().rev().find(|n| n.line.is_some_and(|l| l <= row)).and_then(|n| n.line);
-        self.light(at);
+        let at = nodes.iter().rposition(|n| n.line.is_some_and(|l| l <= row)).map(|mut i| {
+            while i != 0 && nodes[i].parent != 0 {
+                i = nodes[i].parent;
+            }
+            nodes[i].line
+        });
+        self.light(at.flatten());
     }
 
     fn light(&mut self, line: Option<usize>) {

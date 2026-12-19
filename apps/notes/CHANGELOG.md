@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.9.0 | The mind map opens fully folded: the main branches show, `z` opens one level at a time, `Z` opens them all |
 | 1.8.4 | Long lines break after a sentence (or at the margin) for pasted text too, and for a note's old lines as it opens, saved after (one `u` brings them back). Headings, tables, code, formulas and the words of a link or of bold text are never broken |
 | 1.8.3 | Typing goes on to the next line only where the drawn line reaches the margin: the `**` and `*` around bold and italic words, hidden once you leave the line, no longer count |
 | 1.8.2 | Narrower margins: 8% each side in full screen (was 15%), 32 px in a window (was 64) |

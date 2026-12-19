@@ -3406,6 +3406,9 @@ mod tests {
         let saved = || std::fs::read_to_string(dir.join("N.md")).unwrap();
         press(&mut app, "gm");
         assert!(app.map.is_some());
+        // it opens fully folded: only the main branches show
+        let nodes = app.nodes();
+        assert!(nodes.iter().skip(1).all(|n| n.parent == 0) && nodes.iter().any(|n| n.hidden > 0), "{nodes:?}");
         see(&mut app, Some("24-map"));
         // To do is on the right; a branch under it, one under that
         press(&mut app, "l\tRevise\tsums $x^2$");
@@ -3415,7 +3418,7 @@ mod tests {
         // renamed, taken out, brought back; an empty new one leaves nothing
         press(&mut app, "hi now\n");
         assert!(saved().contains("\n- Revise now\n"));
-        press(&mut app, "x");
+        press(&mut app, "xx");
         assert!(!saved().contains("Revise") && !saved().contains("sums") && saved().contains("| Rule"));
         press(&mut app, "u");
         let before = saved();
