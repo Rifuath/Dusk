@@ -14,6 +14,7 @@ mod detect;
 mod gpu;
 mod grub;
 mod gui;
+mod mounts;
 mod render;
 mod steps;
 
@@ -52,6 +53,16 @@ enum Cmd {
     Kb {
         action: Option<String>,
         code: Option<String>,
+    },
+    /// Mount the other internal disks (never Windows, recovery or EFI); run as root at startup
+    /// by dusk-mounts.service
+    Mounts {
+        /// Whose they are (owner of NTFS/FAT files, and whose Settings say on or off)
+        #[arg(long)]
+        user: String,
+        /// Print what would be mounted, change nothing (it still looks inside NTFS partitions)
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show detected hardware and missing pieces
     Doctor,
@@ -115,7 +126,7 @@ fn main() {
     // sudo askpass mode: the Settings app points SUDO_ASKPASS at us and the password
     // sits in a 0600 file it deletes right after the job.
     if let Ok(f) = std::env::var("DUSK_ASKPASS") {
-        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "display", "kb", "grub", "doctor", "gpu", "palette", "settings"].contains(&a.as_str())).unwrap_or(true) {
+        if std::env::args().nth(1).map(|a| !a.starts_with('-') && !["install", "configs", "greeter", "input", "display", "kb", "grub", "doctor", "gpu", "palette", "settings", "mounts"].contains(&a.as_str())).unwrap_or(true) {
             print!("{}", std::fs::read_to_string(f).unwrap_or_default());
             return;
         }
@@ -160,6 +171,7 @@ fn main() {
             }
             Ok(())
         }
+        Cmd::Mounts { user, dry_run } => mounts::run_all(&user, dry_run),
         Cmd::Display => {
             for l in dusk_core::display::apply(&dusk_core::Config::load().displays) {
                 println!("{l}");

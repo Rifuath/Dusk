@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.76.0 | Drives: the other internal disks mount at startup at /mnt/&lt;label&gt;, in the background (dusk-mounts.service, set up by install). Never Windows (looked for once per partition, then remembered), recovery, EFI, swap or Linux system partitions, nor anything in /etc/fstab. One that won't mount (Windows Fast Startup) is named in a notification at login. Settings › System › Mount internal drives at startup turns it off |
 | 0.75.0 | Updates: after a kernel upgrade the bar says once, in a notification, to restart when you can (new drivers, like USB drives, need it); its Restart button opens the power menu |
 | 0.74.0 | Install: Thunar is no longer installed, and Dusk no longer adds its right-click actions. The folder launcher on the bar opens your default file manager (`xdg-open ~`); a launcher that was exactly `thunar` becomes that. Thunar already installed stays (`sudo pacman -Rns thunar` removes it) |
 | 0.73.0 | Drives: the bar mounts a USB stick or SD card as soon as it's plugged in, and ones already in at login, so file managers like Arke see it (one "connected · mounted at" notification). Settings › System › Auto-mount USB drives turns it off |

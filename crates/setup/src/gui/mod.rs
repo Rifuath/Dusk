@@ -2407,6 +2407,8 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     y += card.h + 14.0;
     let cy = row(ui, area, &mut y, "Auto-mount USB drives", "Mount USB sticks and SD cards as soon as they're plugged in");
     ui.toggle("automount", right(area), cy, &mut app.cfg.panels.auto_mount);
+    let cy = row(ui, area, &mut y, "Mount internal drives at startup", "Other disks at /mnt, never Windows or recovery; from the next start");
+    ui.toggle("mountint", right(area), cy, &mut app.cfg.panels.mount_internal);
     y += 12.0;
     section(ui, area, &mut y, "Password");
     y -= 18.0;

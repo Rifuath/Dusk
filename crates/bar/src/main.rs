@@ -286,6 +286,7 @@ fn run() -> Res<()> {
     spawn_drives(tx.clone(), child_of.is_none());
     if child_of.is_none() {
         spawn_kernel_watch();
+        spawn_mount_notice();
     }
     // the tray host lives on the main bar (one app per session can be it)
     spawn_pkg(tx.clone());
@@ -1071,6 +1072,25 @@ fn spawn_drives(tx: Sender<Msg>, notify: bool) {
             if tx.send(Msg::Drives(last.clone())).is_err() {
                 break;
             }
+        }
+    });
+}
+
+/// Internal disks dusk-mounts.service couldn't mount this boot (/run/dusk-mounts: "name\treason"
+/// lines), said once per boot even if the bar restarts. It runs in the background, so wait a bit.
+fn spawn_mount_notice() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        let told = std::path::Path::new(&std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("dusk-mounts-told");
+        let Ok(text) = std::fs::read_to_string("/run/dusk-mounts") else { return };
+        if text.trim().is_empty() || told.exists() {
+            return;
+        }
+        let _ = std::fs::write(&told, "");
+        for name in text.lines().filter_map(|l| l.split('\t').next()).filter(|n| !n.is_empty()) {
+            let _ = std::process::Command::new("notify-send")
+                .args(["-a", "Drives", "-i", "drive-harddisk", &format!("{name} wasn't mounted"), "Windows may have left it locked: turn off Fast Startup in Windows, then restart."])
+                .spawn();
         }
     });
 }

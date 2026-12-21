@@ -75,7 +75,9 @@ reloads in place.
 - **System:** what was detected, plus buttons for *Install / repair*, *Update login screen* and
   *Update binaries*. You type your password once, and the output streams into the window.
   *Auto-mount USB drives* (on by default): the bar mounts a USB stick or SD card as soon as it's
-  plugged in, and at login, so file managers see it.
+  plugged in, and at login, so file managers see it. *Mount internal drives at startup* (on):
+  the other internal disks and partitions appear at `/mnt/<label>`; Windows, recovery, EFI and
+  Linux system partitions never do (`dusk mounts --user you --dry-run` shows what it would do).
 
 Everything works from the keyboard too:
 
