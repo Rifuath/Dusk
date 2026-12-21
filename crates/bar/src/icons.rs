@@ -41,6 +41,8 @@ pub const PKG_JOB: &str = "\u{f03d6}";
 pub const UPDATES: &str = "\u{f03d7}";
 pub const TRAY: &str = "\u{f0328}";
 pub const USB: &str = "\u{f129e}"; // usb-flash-drive
+pub const PHONE: &str = "\u{f011c}"; // cellphone
+pub const CAMERA: &str = "\u{f0100}"; // camera
 
 /// What the context pill says while something runs.
 pub const TIMER: &str = "\u{f051b}";

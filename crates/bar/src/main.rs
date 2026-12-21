@@ -1390,7 +1390,7 @@ impl Bar {
                         (true, true) => p.subtext0,
                         (true, false) => p.teal,
                     };
-                    (Look::Pill { icon: icons::USB.into(), color: c, text: truncate(&d.label(), 14) }, Some(Action::Drive(d.dev.clone())))
+                    (Look::Pill { icon: drive_icon(d).into(), color: c, text: truncate(&d.label(), 14) }, Some(Action::Drive(d.dev.clone())))
                 })
                 .collect(),
             _ => self.look(name, st).into_iter().collect(),
@@ -2027,7 +2027,7 @@ impl Bar {
         if bottom {
             cmd.arg("--up");
         }
-        cmd.args(["--title", &format!("Eject {}?", d.label()), "--text", &text, "--ok", "Eject", "--icon", icons::USB, "--cmd", &script]);
+        cmd.args(["--title", &format!("Eject {}?", d.label()), "--text", &text, "--ok", "Eject", "--icon", drive_icon(d), "--cmd", &script]);
         let _ = cmd.spawn();
     }
 
@@ -2041,15 +2041,32 @@ impl Bar {
 }
 
 
-/// Open a drive in the file manager, mounting it first (udisksctl) if it isn't.
+fn drive_icon(d: &drives::Drive) -> &'static str {
+    match d.kind {
+        drives::Kind::Disk => icons::USB,
+        drives::Kind::Phone => icons::PHONE,
+        drives::Kind::Camera => icons::CAMERA,
+    }
+}
+
+/// Open a drive in the file manager, mounting it first (udisksctl, or gio for a phone) if it isn't.
 fn drive_open(st: &State, dev: &str) {
     let Some(d) = st.drives.iter().find(|d| d.dev == dev) else { return };
     if let Some(m) = d.mount() {
         let _ = std::process::Command::new("xdg-open").arg(m).spawn();
         return;
     }
-    let part = d.parts.iter().find(|p| p.mount.is_none()).map(|p| p.name.clone()).unwrap_or_default();
     let label = d.label().replace('\'', "");
+    if let Some(uri) = &d.uri {
+        // gvfs puts it at /run/user/$UID/gvfs/<scheme>:host=<serial>
+        let dir = format!("/run/user/$(id -u)/gvfs/{}", d.dev.replacen(':', ":host=", 1));
+        let script = format!(
+            "out=$(gio mount '{uri}' 2>&1) || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t open {label}' \"Unlock it and choose File transfer. $out\"; exit; }}; xdg-open \"{dir}\""
+        );
+        let _ = std::process::Command::new("sh").args(["-c", &script]).spawn();
+        return;
+    }
+    let part = d.parts.iter().find(|p| p.mount.is_none()).map(|p| p.name.clone()).unwrap_or_default();
     // "Mounted /dev/sdb1 at /run/media/you/STICK" (older udisks add a full stop)
     let script = format!(
         "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t mount {label}' 'Install udisks2 to mount drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
@@ -2064,6 +2081,14 @@ fn drive_open(st: &State, dev: &str) {
 fn eject_script(st: &State, dev: &str) -> Option<String> {
     let d = st.drives.iter().find(|d| d.dev == dev)?;
     let label = d.label().replace('\'', "");
+    if let Some(uri) = &d.uri {
+        if d.mount().is_none() {
+            return Some(format!("notify-send -a Drives -i drive-removable-media '{label}' 'Not open, safe to unplug.'"));
+        }
+        return Some(format!(
+            "out=$(gio mount -u '{uri}' 2>&1) || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t eject {label}' \"$out\"; exit; }}; notify-send -a Drives -i drive-removable-media '{label} ejected' 'Safe to unplug.'"
+        ));
+    }
     let unmounts: String = d.parts.iter().filter(|p| p.mount.is_some()).map(|p| format!("udisksctl unmount --no-user-interaction -b /dev/{} >/tmp/dusk-eject.$$ 2>&1 || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t eject {label}' \"$(cat /tmp/dusk-eject.$$)\"; rm -f /tmp/dusk-eject.$$; exit; }}; ", p.name)).collect();
     let script = format!(
         "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t eject {label}' 'Install udisks2 to eject drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
