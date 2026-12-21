@@ -284,6 +284,9 @@ fn run() -> Res<()> {
     }
     // the main bar says when a drive comes and goes; the others only show it
     spawn_drives(tx.clone(), child_of.is_none());
+    if child_of.is_none() {
+        spawn_kernel_watch();
+    }
     // the tray host lives on the main bar (one app per session can be it)
     spawn_pkg(tx.clone());
     // every bar shows the timers, the main one rings them
@@ -1069,6 +1072,18 @@ fn spawn_drives(tx: Sender<Msg>, notify: bool) {
                 break;
             }
         }
+    });
+}
+
+/// After a kernel upgrade, say once (this session) that a restart is needed. Checked every 10 min.
+fn spawn_kernel_watch() {
+    std::thread::spawn(|| {
+        while !dusk_core::updates::kernel_pending() {
+            std::thread::sleep(Duration::from_secs(600));
+        }
+        let _ = std::process::Command::new("sh")
+            .args(["-c", "a=$(notify-send -a Updates -i system-reboot -A restart=Restart --wait -- 'New kernel installed' 'Restart when you can, so new drivers (like USB drives) load.'); [ \"$a\" = restart ] && dusk-pick power"])
+            .spawn();
     });
 }
 

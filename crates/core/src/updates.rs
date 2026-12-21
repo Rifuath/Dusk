@@ -214,9 +214,30 @@ pub fn upgrade_script() -> String {
     )
 }
 
+/// A kernel upgrade replaced the running kernel's modules (pacman keeps only the new ones), so
+/// new drivers (a USB stick, say) won't load until a restart.
+pub fn kernel_pending() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    !release.trim().is_empty() && kernel_pending_in(std::path::Path::new("/usr/lib/modules"), release.trim())
+}
+
+fn kernel_pending_in(modules: &std::path::Path, release: &str) -> bool {
+    modules.is_dir() && !modules.join(release).is_dir()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernel_pending_when_the_running_kernels_modules_are_gone() {
+        let m = std::env::temp_dir().join(format!("dusk-modules-{}", std::process::id()));
+        std::fs::create_dir_all(m.join("6.18.1-arch1-1")).unwrap();
+        assert!(!kernel_pending_in(&m, "6.18.1-arch1-1"));
+        assert!(kernel_pending_in(&m, "6.17.9-arch1-1"));
+        assert!(!kernel_pending_in(&m.join("none"), "6.17.9-arch1-1")); // no modules dir at all: not Arch-like, say nothing
+        let _ = std::fs::remove_dir_all(&m);
+    }
 
     #[test]
     fn parses_lines_and_news() {
