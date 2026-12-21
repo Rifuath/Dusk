@@ -52,7 +52,7 @@ const INFO_KEYS: &[ui::Keys] = &[
 ];
 const JOB_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-4", "that view")]),
-    ("Activity", &[("i", "type in the terminal"), ("Esc", "stop typing"), ("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)")]),
+    ("Activity", &[("i", "type in the terminal"), ("Esc", "stop typing"), ("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)"), ("k", "update the keyring, then retry"), ("c", "clear a left-over lock")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -116,6 +116,8 @@ enum Msg {
     Results(u64, Vec<Hit>),
     Info(String, Info),
     Checked(dusk_core::updates::Report),
+    /// pacman's lock cleared (or why not).
+    Cleared(Result<(), String>),
     Tick,
 }
 
@@ -145,8 +147,14 @@ struct St {
     hist_sel: usize,
     /// Typing into the running job's terminal (keys go to pacman / yay).
     term: bool,
-    /// The running job's last lines.
+    /// The running job's last lines (or the failed one's).
     tail: Vec<String>,
+    /// It couldn't start (a lock, no network): why, and the job, to try again.
+    blocked: Option<(dusk_pkg::Block, Job)>,
+    /// The job that just failed: it stays on the card, with its terminal, until you move on.
+    failed: Option<Job>,
+    /// Clearing pacman's lock (the password prompt is up).
+    clearing: bool,
 }
 
 impl St {
@@ -175,10 +183,17 @@ impl St {
             hist_sel: 0,
             term: false,
             tail: vec![],
+            blocked: None,
+            failed: None,
+            clearing: false,
         }
     }
 
     fn view(&mut self, t: Tab) {
+        if t != Tab::Activity {
+            self.blocked = None;
+            self.failed = None;
+        }
         self.tab = t;
         self.sel = 0;
         self.top = 0;
@@ -373,10 +388,17 @@ fn follow(st: &mut St) {
 
 fn refresh_jobs(st: &mut St) {
     let was_waiting = st.job.as_ref().is_some_and(|j| j.question.is_some());
+    let ran = st.job.as_ref().map(|j| j.id);
     st.job = dusk_pkg::current();
     st.queue = dusk_pkg::queue();
     st.history = dusk_pkg::history();
-    st.tail = st.job.as_ref().map(|j| dusk_pkg::log_tail(j.id, TERM_LINES_MAX)).unwrap_or_default();
+    if st.job.is_some() {
+        st.failed = None;
+    } else if let Some(h) = st.history.first().filter(|h| Some(h.id) == ran && h.state == "failed") {
+        // the one we were following just failed: it stays in sight
+        st.failed = Some(h.clone());
+    }
+    st.tail = st.job.as_ref().or(st.failed.as_ref()).map(|j| dusk_pkg::log_tail(j.id, TERM_LINES_MAX)).unwrap_or_default();
     match &st.job {
         None => st.term = false,
         // it just started waiting for you: your keys go to it
@@ -396,6 +418,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let (installed, names) = installed_list();
     let mut st = St::new(installed, names, updates::View::load());
     refresh_jobs(&mut st);
+    // a job that failed in the last quarter of an hour is still news
+    if st.job.is_none() {
+        st.failed = st.history.first().filter(|h| h.state == "failed" && dusk_pkg::now_ms().saturating_sub(h.ended) < 15 * 60 * 1000).cloned();
+        if let Some(f) = &st.failed {
+            st.tail = dusk_pkg::log_tail(f.id, TERM_LINES_MAX);
+        }
+    }
     // asked for the updates (mod+u, the bar's icon); else, something's installing: start on
     // what it's doing
     if matches!(args.kind.as_str(), "updates" | "update") {
@@ -510,6 +539,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 }
             }
             Msg::Checked(r) => st.upd = updates::View::new(r),
+            Msg::Cleared(r) => {
+                st.clearing = false;
+                match r {
+                    // cleared: on with what it was in the way of
+                    Ok(()) => {
+                        if let Some((_, j)) = st.blocked.take() {
+                            submit(&mut st, Job::new(&j.kind, j.pkgs, j.aur));
+                        } else if let Some(f) = st.failed.take() {
+                            submit(&mut st, Job::new(&f.kind, f.pkgs, f.aur));
+                        }
+                    }
+                    Err(e) => st.note = Some((e, true)),
+                }
+            }
             Msg::Info(name, info) => {
                 if st.details.as_ref().is_some_and(|d| d.name == name) {
                     st.info = Some(info);
@@ -679,6 +722,17 @@ fn act(st: &mut St, what: &'static str) {
 
 fn submit(st: &mut St, j: Job) {
     let title = j.title();
+    st.details = None;
+    st.armed = None;
+    st.tab = Tab::Activity;
+    st.typing = false;
+    st.failed = None;
+    // what would only make it fail: say so instead of queueing it
+    if let Err(b) = dusk_pkg::precheck(j.kind == "install") {
+        st.blocked = Some((b, j));
+        return;
+    }
+    st.blocked = None;
     match dusk_pkg::submit(j) {
         Ok(()) => {
             st.details = None;
@@ -690,6 +744,38 @@ fn submit(st: &mut St, j: Job) {
         }
         Err(e) => st.note = Some((format!("Couldn't start: {e}"), true)),
     }
+}
+
+/// Clear pacman's left-over lock, away from the popup's loop (the password prompt comes up).
+fn clear_lock(st: &mut St, tx: &Sender<Msg>) {
+    if st.clearing {
+        return;
+    }
+    st.clearing = true;
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(Msg::Cleared(dusk_pkg::clear_lock()));
+    });
+}
+
+/// A failed job whose signatures couldn't be checked: the keyring first, then it again.
+fn keyring_then(st: &mut St, f: &Job) {
+    let first = Job::new("install", vec!["archlinux-keyring".into()], false);
+    let mut again = Job::new(&f.kind, f.pkgs.clone(), f.aur);
+    // both made in the same millisecond: ids must differ
+    again.id = first.id + 1;
+    submit(st, first);
+    if st.blocked.is_none() {
+        if let Err(e) = dusk_pkg::submit(again) {
+            st.note = Some((format!("Couldn't queue it again: {e}"), true));
+        }
+    }
+}
+
+/// The two buttons of the "can't start" card: Not now, and what fixes it.
+fn blocked_buttons() -> ((f64, f64, f64, f64), (f64, f64, f64, f64)) {
+    let y = FIELD_Y + BLOCK_H - 16.0 - BTN;
+    ((W - EDGE - 140.0 - 8.0 - 112.0, y, 112.0, BTN), (W - EDGE - 140.0, y, 140.0, BTN))
 }
 
 fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
@@ -798,6 +884,34 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
         }
         return Then::Stay;
     }
+    // ---- a job that couldn't start, or just failed (before Esc closes the popup)
+    if st.tab == Tab::Activity && st.job.is_none() {
+        if let Some((b, j)) = st.blocked.clone() {
+            match k {
+                Key::Char('c') | Key::Enter if b == dusk_pkg::Block::StaleLock => clear_lock(st, tx),
+                Key::Char('r') | Key::Enter => submit(st, Job::new(&j.kind, j.pkgs, j.aur)),
+                Key::Escape | Key::Char('n') => st.blocked = None,
+                _ => return key_rest(st, k, ctrl, tx),
+            }
+            return Then::Stay;
+        }
+        if let Some(f) = st.failed.clone() {
+            match k {
+                Key::Char('l') | Key::Enter => show_log(f.id),
+                Key::Char('r') => submit(st, Job::new(&f.kind, f.pkgs, f.aur)),
+                Key::Char('k') if f.trouble == "keyring" => keyring_then(st, &f),
+                Key::Char('c') if f.trouble == "lock" && dusk_pkg::lock_stale() => clear_lock(st, tx),
+                Key::Escape => st.failed = None,
+                _ => return key_rest(st, k, ctrl, tx),
+            }
+            return Then::Stay;
+        }
+    }
+    key_rest(st, k, ctrl, tx)
+}
+
+/// Keys everywhere, then those of the view.
+fn key_rest(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
     // ---- everywhere
     match k {
         Key::Escape | Key::Char('q') => return Then::Close,
@@ -918,6 +1032,23 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) -> Then {
         return updates_act(st, a, tx);
     }
     if st.tab == Tab::Activity {
+        // the "can't start" card's buttons
+        if let Some((b, j)) = st.blocked.clone().filter(|_| button == 1) {
+            let (no, go) = blocked_buttons();
+            let inside = |(bx, by, bw, bh): (f64, f64, f64, f64)| (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y);
+            if inside(no) {
+                st.blocked = None;
+            } else if inside(go) {
+                if b == dusk_pkg::Block::StaleLock {
+                    clear_lock(st, tx);
+                } else {
+                    submit(st, Job::new(&j.kind, j.pkgs, j.aur));
+                }
+            }
+            if y < FIELD_Y + BLOCK_H {
+                return Then::Stay;
+            }
+        }
         // a click on the terminal types into it
         if let Some(j) = &st.job {
             let (_, ty, _, th) = term_rect(j);
@@ -1162,6 +1293,8 @@ fn bar(cr: &cairo::Context, p: &Palette, (x0, y, w): (f64, f64, f64), frac: Opti
 }
 
 const JOB_H: f64 = 120.0;
+/// The "can't start" card.
+const BLOCK_H: f64 = 128.0;
 /// One package's row in the running card, and how many show before "and N more".
 const ITEM_H: f64 = 24.0;
 const ITEMS_MAX: usize = 2;
@@ -1188,6 +1321,9 @@ fn job_h(j: &Job) -> f64 {
 /// Where the rows of earlier jobs start: under the running one and what waits.
 fn earlier_y(st: &St) -> f64 {
     let mut y = FIELD_Y;
+    if st.blocked.is_some() {
+        y += BLOCK_H + 12.0;
+    }
     if let Some(j) = &st.job {
         y += job_h(j) + 12.0;
     }
@@ -1236,7 +1372,8 @@ fn paint_terminal(cr: &cairo::Context, k: &Kit, st: &St, j: &Job) {
     let rows = ((h - 40.0) / TERM_LINE).floor().max(1.0) as usize;
     // shortcut: long lines are cut at the right edge, not wrapped; wrap them if that hides errors
     let mut lines: Vec<(&str, bool)> = st.tail.iter().map(|l| (l.as_str(), false)).collect();
-    if !j.line.trim().is_empty() || st.term {
+    // (a finished job's last line is in its log already)
+    if st.job.is_some() && (!j.line.trim().is_empty() || st.term) {
         lines.push((j.line.as_str(), true));
     }
     let skip = lines.len().saturating_sub(rows);
@@ -1263,15 +1400,35 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let tick = dusk_pkg::now_ms() / 100;
     let lit = st.history.get(st.hist_sel);
     let mut y = FIELD_Y;
-    if let Some(j) = &st.job {
-        // the card for the job running now
+    // ---- it couldn't start: why, and what fixes it
+    if let Some((b, _)) = &st.blocked {
+        let (x0, w) = (INSET, W - INSET * 2.0);
+        fill_rounded(cr, x0, y, w, BLOCK_H, 8.0, p.peach.mix(p.base, 0.72));
+        k.edge(cr, x0, y, w, BLOCK_H, 8.0, p.peach, 2.0);
+        k.t.draw(cr, b.title(), EDGE, y + 22.0, p.text);
+        k.s.draw_wrapped(cr, b.why(), (EDGE, y + 36.0), (W - EDGE * 2.0, 32.0), p.subtext0);
+        let (no, go) = blocked_buttons();
+        k.btn(cr, no, "Not now", BtnKind::Plain, false, false);
+        match b {
+            dusk_pkg::Block::StaleLock => k.btn(cr, go, if st.clearing { "Clearing…" } else { "Clear the lock" }, BtnKind::Careful, false, false),
+            _ => k.btn(cr, go, "Try again", BtnKind::Main, false, false),
+        }
+        y += BLOCK_H + 12.0;
+    }
+    // the job running now, or the one that just failed (with its terminal, for what went wrong)
+    let failed = st.job.is_none();
+    if let Some(j) = st.job.as_ref().or(st.failed.as_ref()).filter(|_| st.blocked.is_none()) {
         k.card(cr, INSET, y, W - INSET * 2.0, job_h(j));
-        let c = if j.question.is_some() { p.peach } else { p.accent };
-        let pc = j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default();
+        let c = if failed { p.red } else if j.question.is_some() { p.peach } else { p.accent };
+        let pc = if failed { String::new() } else { j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default() };
         let nw = k.n.measure(cr, &pc).0;
         k.n.draw(cr, &pc, W - EDGE - nw, y + 25.0, p.text);
-        k.t.draw_clipped(cr, &j.title(), EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
-        let (msg, mc) = if j.question.is_some() {
+        let title = if failed { j.title().replacen("Installing", "Couldn't install", 1).replacen("Removing", "Couldn't remove", 1) } else { j.title() };
+        k.t.draw_clipped(cr, &title, EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
+        let (msg, mc) = if failed {
+            k.i.draw_centered(cr, ui::G_ALERT, EDGE + 6.0, y + 44.0, p.red);
+            (j.error.clone().unwrap_or_else(|| "It stopped with an error".into()), p.red)
+        } else if j.question.is_some() {
             ("Waiting for you · answer in the terminal".to_string(), p.peach)
         } else if !j.note.is_empty() {
             (j.note.clone(), p.peach)
@@ -1285,8 +1442,9 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             }
             (parts.join(" · "), p.subtext0)
         };
-        k.s.draw_clipped(cr, &msg, EDGE, y + 44.0, W - EDGE * 2.0 - nw - 12.0, mc);
-        bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), j.percent, c, tick);
+        let mx = if failed { EDGE + 18.0 } else { EDGE };
+        k.s.draw_clipped(cr, &msg, mx, y + 44.0, W - mx - EDGE - nw - 12.0, mc);
+        bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), if failed { j.percent.or(Some(100.0)) } else { j.percent }, c, tick);
         // each package in progress: name, its own bar, its percent
         let (name_w, pc_w) = (180.0, 44.0);
         for (i, (name, pc)) in j.items.iter().take(ITEMS_MAX).enumerate() {
@@ -1322,8 +1480,24 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             let lw = (if now { &k.sb } else { &k.s }).draw(cr, label, sx + 16.0, sy, if now { p.text } else if done { p.subtext0 } else { k.quiet });
             sx += 16.0 + lw + 22.0;
         }
-        k.right(cr, &format!("started {}", ago(j.started)), W - EDGE, sy, k.quiet);
+        k.right(cr, &if failed { format!("failed {}", ago(j.ended)) } else { format!("started {}", ago(j.started)) }, W - EDGE, sy, k.quiet);
         paint_terminal(cr, k, st, j);
+        if failed {
+            let mut keys = vec![("l", "full log"), ("r", "retry")];
+            match j.trouble.as_str() {
+                "keyring" => keys.push(("k", "keyring")),
+                "lock" if dusk_pkg::lock_stale() => keys.push(("c", "clear the lock")),
+                _ => {}
+            }
+            keys.push(("?", "all keys"));
+            let left = match j.trouble.as_str() {
+                "keyring" => "The keyring is out of date",
+                "lock" => "pacman's lock is left over",
+                _ => "It didn't work: the terminal shows why",
+            };
+            foot(cr, k, st, left, p.red, &keys);
+            return Ok(());
+        }
         // the terminal takes the rest: what waits and what ran show again when it's done
         let left = if st.term {
             match j.question {
@@ -1395,6 +1569,12 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         k.empty(cr, W, (FIELD_Y + H - FOOT) / 2.0, G_PKG, "Nothing has been installed yet", "What you install or remove shows up here");
     }
 
+    if let Some((b, _)) = &st.blocked {
+        let keys: &[(&str, &str)] = if *b == dusk_pkg::Block::StaleLock { &[("c", "clear the lock"), ("Esc", "not now")] } else { &[("r", "try again"), ("Esc", "not now")] };
+        let left = if st.clearing { "Clearing the lock…" } else { b.title() };
+        foot(cr, k, st, left, p.peach, keys);
+        return Ok(());
+    }
     let left = match (st.armed, lit.map(|h| h.state.as_str()), &st.job) {
         (Some("stop"), _, _) => ("Press again to stop it".to_string(), p.red),
         (_, Some("failed"), _) => ("It didn't work".to_string(), p.red),
@@ -1492,6 +1672,19 @@ mod tests {
             st.tail = log.lines().map(String::from).collect();
             st.job = Some(j);
             st.term = term;
+            let surf = x::new_surface(W as u16, H as u16);
+            paint(&cairo::Context::new(&surf).unwrap(), &k, &mono, &st).unwrap();
+            surf.write_to_png(&mut std::fs::File::create(format!("{dir}/activity-{name}.png")).unwrap()).unwrap();
+        }
+        // it couldn't start (a left-over lock), and it failed (signatures: the keyring)
+        let bad = Job { state: "failed".into(), stage: "install".into(), percent: Some(40.0), ended: dusk_pkg::now_ms(), trouble: "keyring".into(), error: Some("A signature couldn't be checked: the keyring is out of date".into()), ..job };
+        for (name, blocked, failed) in [("blocked", Some((dusk_pkg::Block::StaleLock, bad.clone())), None), ("failed", None, Some(bad))] {
+            let mut st = St::new(vec![], HashSet::new(), updates::View::new(Report::default()));
+            st.view(Tab::Activity);
+            st.tail = log.lines().map(String::from).collect();
+            st.blocked = blocked;
+            st.failed = failed;
+            st.history = vec![Job { state: "done".into(), ended: dusk_pkg::now_ms(), ..Job::new("install", vec!["handbrake".into()], false) }];
             let surf = x::new_surface(W as u16, H as u16);
             paint(&cairo::Context::new(&surf).unwrap(), &k, &mono, &st).unwrap();
             surf.write_to_png(&mut std::fs::File::create(format!("{dir}/activity-{name}.png")).unwrap()).unwrap();

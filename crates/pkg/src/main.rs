@@ -59,6 +59,9 @@ fn queue_job(kind: &str, pkgs: Vec<String>, aur: bool) -> std::io::Result<()> {
     if pkgs.is_empty() || pkgs.iter().any(|p| p.starts_with('-') || !p.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))) {
         return Err(std::io::Error::other("not a package name"));
     }
+    if let Err(b) = precheck(kind == "install") {
+        return Err(std::io::Error::other(format!("{}. {}", b.title(), b.why())));
+    }
     submit(Job::new(kind, pkgs, aur))
 }
 
@@ -345,7 +348,12 @@ fn run(job: &mut Job) {
         }
         Ok(Some(127)) if log_text.contains("authentication agent") => fail(job, "No password prompt is running (dusk-auth)"),
         _ => {
-            let e = parse::error_of(&log_text).unwrap_or_else(|| "It stopped with an error (see the log)".into());
+            let e = match parse::trouble(&log_text) {
+                "keyring" => "A signature couldn't be checked: the keyring is out of date".to_string(),
+                "lock" => "pacman's lock was in the way".to_string(),
+                _ => parse::error_of(&log_text).unwrap_or_else(|| "It stopped with an error (see the log)".into()),
+            };
+            job.trouble = parse::trouble(&log_text).into();
             fail(job, &e)
         }
     }

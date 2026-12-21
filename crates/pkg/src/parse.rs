@@ -197,6 +197,19 @@ pub fn error_of(log: &str) -> Option<String> {
     lines.iter().rev().find(|l| l.starts_with("error:") || l.starts_with("==> ERROR:") || l.starts_with(" -> ") && l.contains("rror")).map(|l| l.trim_start_matches("error:").trim_start_matches("==> ERROR:").trim().to_string())
 }
 
+/// What a failed job's log says can fix it: "keyring" when signatures couldn't be checked (an
+/// old archlinux-keyring), "lock" when pacman's lock was in the way, else "".
+pub fn trouble(log: &str) -> &'static str {
+    let low = log.to_lowercase();
+    if low.contains("invalid or corrupted package (pgp signature)") || low.contains("is unknown trust") || low.contains("is marginal trust") || low.contains("invalid or corrupted database (pgp signature)") {
+        "keyring"
+    } else if low.contains("unable to lock database") {
+        "lock"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +255,8 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(error_of("foo\nerror: target not found: nope\n"), Some("target not found: nope".into()));
+        assert_eq!(trouble("error: qt6-svg: signature from \"Someone <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))\n"), "keyring");
+        assert_eq!(trouble("error: failed to init transaction (unable to lock database)\n"), "lock");
+        assert_eq!(trouble("error: target not found: nope\n"), "");
     }
 }

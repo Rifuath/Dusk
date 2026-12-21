@@ -51,6 +51,10 @@ pub struct Job {
     pub note: String,
     /// Why it failed.
     pub error: Option<String>,
+    /// What can fix it: "keyring" (signatures couldn't be checked), "lock" (pacman's lock was
+    /// in the way), or "".
+    #[serde(default)]
+    pub trouble: String,
     pub started: u64,
     pub ended: u64,
 }
@@ -257,6 +261,74 @@ impl Drop for Watching {
 pub fn watched() -> bool {
     let Some(pid) = std::fs::read_to_string(run_dir().join("watching")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
     std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "dusk-pick")
+}
+
+/// Why a job can't start now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Block {
+    /// pacman (or yay) is running outside Dusk.
+    Busy,
+    /// pacman's lock is there, but nothing is running: left over from an install cut off.
+    StaleLock,
+    Offline,
+}
+
+impl Block {
+    pub fn title(self) -> &'static str {
+        match self {
+            Block::Busy => "Another package manager is running",
+            Block::StaleLock => "pacman's lock is left over",
+            Block::Offline => "No internet",
+        }
+    }
+
+    pub fn why(self) -> &'static str {
+        match self {
+            Block::Busy => "pacman or yay is running elsewhere (a terminal, an update). When it's done, try again.",
+            Block::StaleLock => "The lock is still there, but no pacman is running: an earlier install was cut off. Clearing it is safe.",
+            Block::Offline => "Nothing can be downloaded. Connect to a network, then try again.",
+        }
+    }
+}
+
+pub const LOCK: &str = "/var/lib/pacman/db.lck";
+
+/// pacman, yay or makepkg running anywhere (ours or not).
+pub fn pacman_running() -> bool {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+    rd.flatten().filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())).any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| matches!(c.trim(), "pacman" | "yay" | "makepkg" | "paru" | "pamac")))
+}
+
+/// pacman's lock is there with nothing holding it.
+pub fn lock_stale() -> bool {
+    std::path::Path::new(LOCK).exists() && !pacman_running()
+}
+
+/// Before queueing a job: anything that would only make it fail. While a job of ours runs, its
+/// own pacman holds the lock: the new one just waits its turn. `net`: it downloads (installs do,
+/// removals don't).
+pub fn precheck(net: bool) -> Result<(), Block> {
+    if !worker_alive() && std::path::Path::new(LOCK).exists() {
+        return Err(if pacman_running() { Block::Busy } else { Block::StaleLock });
+    }
+    // NetworkManager's word ("none": no network at all); without nmcli, don't guess
+    if net && std::process::Command::new("nmcli").args(["-t", "networking", "connectivity"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "none") {
+        return Err(Block::Offline);
+    }
+    Ok(())
+}
+
+/// Clear a left-over lock (asks for the password). Checked again first: never while pacman runs.
+pub fn clear_lock() -> Result<(), String> {
+    if !lock_stale() {
+        return Err("pacman is running, so the lock stays".into());
+    }
+    match std::process::Command::new("pkexec").args(["rm", "-f", "--", LOCK]).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) if s.code() == Some(126) => Err("The password prompt was cancelled".into()),
+        Ok(_) => Err("Couldn't clear the lock".into()),
+        Err(e) => Err(format!("Couldn't run pkexec: {e}")),
+    }
 }
 
 /// Is the worker running?
