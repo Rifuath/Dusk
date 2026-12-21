@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.78.0 | Packages: the running job's terminal is in Activity. You see what pacman and yay print and answer their questions there yourself (i to type, it starts typing by itself when one waits, Esc stops); the separate question popups are gone. With the popup closed, a notification says a job is waiting for you and opens it |
 | 0.77.1 | Icons: apps that put their icon in your home folder (like Arke, in ~/.local/share/icons) show it in the launcher, notifications and tray instead of a plain glyph |
 | 0.77.0 | Drives: phones and cameras show on the bar next to USB drives, with their own icons. A phone on File transfer (or in photo mode) mounts when plugged in, like a stick; click opens it, right-click ejects. If it is locked, the notification says to unlock it and choose File transfer. Install adds gvfs-mtp and gvfs-gphoto2, which open them. |
 | 0.76.0 | Drives: the other internal disks mount at startup at /mnt/&lt;label&gt;, in the background (dusk-mounts.service, set up by install). Never Windows (looked for once per partition, then remembered), recovery, EFI, swap or Linux system partitions, nor anything in /etc/fstab. One that won't mount (Windows Fast Startup) is named in a notification at login. Settings › System › Mount internal drives at startup turns it off |

@@ -8,11 +8,12 @@
 //!
 //! Installs are always `-Syu PKG` (packages and the system updated together: installing onto
 //! an out-of-date Arch is how things break). The password comes from the Dusk admin prompt
-//! (pkexec → dusk-auth); questions pacman or yay ask come up as Dusk popups (dusk-pick
-//! question), the "go ahead?" too: nothing is answered for you. Anything
-//! else it sits waiting on (quiet, and no CPU in its session for a few seconds) asks you too.
+//! (pkexec → dusk-auth). Everything else you answer yourself, as in a terminal: the Packages
+//! popup shows what pacman or yay print and passes on what you type (the `input` FIFO). When it
+//! stops at a prompt (or sits quiet, using no CPU) the job is marked waiting for you, and with
+//! the popup closed a notification says so. Nothing is answered for you.
 
-use dusk_pkg::parse::{self, Ask};
+use dusk_pkg::parse;
 use dusk_pkg::*;
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -120,9 +121,36 @@ fn pty() -> std::io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) })
 }
 
-fn write_pty(fd: &OwnedFd, s: &str) {
+fn write_pty(fd: &OwnedFd, s: &[u8]) {
     // SAFETY: writing bytes to an fd we own.
     unsafe { libc::write(fd.as_raw_fd(), s.as_ptr().cast(), s.len()) };
+}
+
+/// The FIFO the popup types into, open for reading (and writing, so it never reads as closed),
+/// with anything left from before thrown away.
+fn open_input() -> Option<OwnedFd> {
+    use std::os::unix::fs::FileTypeExt;
+    let p = input_path();
+    if !std::fs::metadata(&p).is_ok_and(|m| m.file_type().is_fifo()) {
+        let _ = std::fs::remove_file(&p);
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: a path we own, in our own runtime dir.
+        if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+            return None;
+        }
+    }
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: open returns an fd we then own (or -1).
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: just opened, owned by nobody else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut buf = [0u8; 1024];
+    // SAFETY: reading into our buffer, non-blocking.
+    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    Some(fd)
 }
 
 fn run(job: &mut Job) {
@@ -161,6 +189,7 @@ fn run(job: &mut Job) {
         Err(e) => return fail(job, &format!("couldn't start {}: {e}", args[0])),
     };
     drop(slave);
+    let input = open_input();
 
     let mut raw: Vec<u8> = vec![];
     let mut partial = String::new();
@@ -168,17 +197,29 @@ fn run(job: &mut Job) {
     let mut recent: Vec<String> = vec![];
     let mut last_data = Instant::now();
     let mut last_write = Instant::now();
-    let mut asked_for = String::new();
+    // the prompt we last told you about (a notification once per question)
+    let mut told = String::new();
     let mut buf = [0u8; 8192];
     // quiet and not working (no CPU in its whole session) since then: waiting on you
     let mut still: Option<(u64, Instant)> = None;
     let mut last_look = Instant::now();
     let sid = child.id() as i32;
     loop {
-        let mut pfd = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one pollfd we own.
-        let ready = unsafe { libc::poll(&mut pfd, 1, 250) };
-        if ready > 0 {
+        let mut pfd = [libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: input.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 }];
+        // SAFETY: two pollfds we own (a negative fd is skipped).
+        let ready = unsafe { libc::poll(pfd.as_mut_ptr(), 2, 250) };
+        // what you typed in the popup: on to pacman as it is (its terminal echoes it back)
+        if pfd[1].revents & libc::POLLIN != 0 {
+            if let Some(f) = &input {
+                let mut keys = [0u8; 1024];
+                // SAFETY: reading into our buffer, non-blocking.
+                let n = unsafe { libc::read(f.as_raw_fd(), keys.as_mut_ptr().cast(), keys.len()) };
+                if n > 0 {
+                    write_pty(&master, &keys[..n as usize]);
+                }
+            }
+        }
+        if pfd[0].revents != 0 {
             // SAFETY: reading into our buffer.
             let n = unsafe { libc::read(master.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
@@ -211,9 +252,8 @@ fn run(job: &mut Job) {
                             let _ = writeln!(l, "{line}");
                         }
                         // the answered question's line is finished: the same words again later
-                        // (yay's AUR install asks "Proceed with installation?" twice, once for
-                        // the dependencies and once for the package) are a new question
-                        asked_for.clear();
+                        // (yay's AUR install asks "Proceed with installation?" twice) are a new one
+                        told.clear();
                         apply(job, &line);
                         recent.push(line);
                         // (a big update's package list is long: keep all of it for the question)
@@ -221,6 +261,10 @@ fn run(job: &mut Job) {
                             recent.remove(0);
                         }
                         partial.clear();
+                    }
+                    // the terminal rubbing out what you typed ("\x08 \x08")
+                    '\x08' => {
+                        partial.pop();
                     }
                     c => {
                         last_cr = None;
@@ -230,19 +274,13 @@ fn run(job: &mut Job) {
             }
             last_data = Instant::now();
             still = None;
+            job.question = None;
         }
-        // stopped mid-line for a while: probably a question
         let prompt = parse::strip(&partial);
-        if !prompt.trim().is_empty() && last_data.elapsed() > Duration::from_millis(400) && prompt != asked_for {
-            if let Some(a) = parse::ask(&prompt, &recent) {
-                // (the terminal echoes the question and its answer into the log itself)
-                asked_for = prompt.clone();
-                let answer = answer(job, a, &prompt, &recent);
-                write_pty(&master, &answer);
-            }
-        }
-        // anything else it waits on (a question we don't know the words of): no output for a
-        // few seconds and no CPU used anywhere in its session, so it's not busy, it's waiting
+        // the popup's live line: the prompt, or the progress bar as last redrawn
+        job.line = if prompt.is_empty() { last_cr.clone().unwrap_or_default() } else { prompt.clone() };
+        // anything it waits on: no output for a few seconds and no CPU used anywhere in its
+        // session, so it's not busy, it's waiting
         if last_data.elapsed() > Duration::from_secs(2) && last_look.elapsed() >= Duration::from_secs(1) {
             last_look = Instant::now();
             let t = session_ticks(sid);
@@ -250,28 +288,14 @@ fn run(job: &mut Job) {
                 still = Some((t, Instant::now()));
             }
         }
-        if still.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(3)) {
-            let (q, ctx) = if prompt.trim().is_empty() {
-                // a whole line ending like a question, then nothing
-                let mut ls = recent.iter().rev().filter(|l| !l.trim().is_empty());
-                match ls.next() {
-                    Some(l) if l.trim_end().ends_with(['?', ':', '>', ']']) => (l.trim().to_string(), ls.next().cloned()),
-                    _ => (String::new(), None),
+        let idle = still.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(3));
+        if job.question.is_none() {
+            job.question = waiting_for(&prompt, &recent, last_data.elapsed(), idle);
+            if let Some(q) = job.question.clone().filter(|q| *q != told) {
+                told = q.clone();
+                if !watched() {
+                    tell_waiting(job, &q);
                 }
-            } else if parse::line(&prompt).percent.is_some() || prompt.contains("/s") {
-                // a progress line that stalled (a slow mirror), not a question
-                (String::new(), None)
-            } else {
-                (prompt.trim().to_string(), recent.iter().rev().find(|l| !l.trim().is_empty()).cloned())
-            };
-            if !q.is_empty() && q != asked_for {
-                asked_for = q.clone();
-                let question = match ctx {
-                    Some(c) if !q.starts_with(":: ") => format!("{} {q}", c.trim()),
-                    _ => q,
-                };
-                let answer = answer(job, Ask::Text { question }, &prompt, &recent);
-                write_pty(&master, &answer);
             }
         }
         // a stop request
@@ -282,14 +306,14 @@ fn run(job: &mut Job) {
                     job.note = "Stopping…".into();
                     job.state = "cancelled".into();
                     // Ctrl+C on its terminal: works for pacman running as root too
-                    write_pty(&master, "\x03");
+                    write_pty(&master, b"\x03");
                 } else {
                     job.note = "Can't stop now: pacman is changing the system. It finishes in a moment.".into();
                 }
                 set_current(Some(job));
             }
         }
-        if last_write.elapsed() > Duration::from_millis(250) {
+        if last_write.elapsed() > Duration::from_millis(100) {
             set_current(Some(job));
             last_write = Instant::now();
         }
@@ -314,6 +338,11 @@ fn run(job: &mut Job) {
             job.detail = "Done".into();
         }
         Ok(Some(126)) => fail(job, "The password prompt was cancelled"),
+        // you answered no to "go ahead?": a stop, not a failure
+        _ if said_no(&log_text) => {
+            job.state = "cancelled".into();
+            job.note = stopped(&log_text).into();
+        }
         Ok(Some(127)) if log_text.contains("authentication agent") => fail(job, "No password prompt is running (dusk-auth)"),
         _ => {
             let e = parse::error_of(&log_text).unwrap_or_else(|| "It stopped with an error (see the log)".into());
@@ -384,49 +413,38 @@ fn fail(job: &mut Job, why: &str) {
     job.ended = now_ms();
 }
 
-/// Ask you, in a popup: every question, pacman's "go ahead?" too. What gets typed back (with
-/// Enter).
-fn answer(job: &mut Job, a: Ask, prompt: &str, before: &[String]) -> String {
-    let title = job.title();
-    let (q, extra): (String, Vec<String>) = match &a {
-        Ask::Proceed => {
-            let (q, yes) = parse::proceed(prompt, before);
-            (q, vec!["--ok".into(), yes.into(), "--no".into(), "Stop".into()])
-        }
-        // the button its own default is on has the keyboard
-        Ask::YesNo { question, default_yes } => (question.clone(), vec!["--ok".into(), "Yes".into(), "--no".into(), "No".into(), "--default".into(), if *default_yes { "2" } else { "1" }.into()]),
-        Ask::Choice { question, options, default } => (question.clone(), vec!["--choices".into(), options.join("\u{1f}"), "--default".into(), default.to_string()]),
-        Ask::Text { question } => (question.clone(), vec!["--input".into()]),
-    };
-    job.question = Some(q.clone());
-    set_current(Some(job));
-    let out = Command::new("dusk-pick").args(["question", "--title", &title, "--text", &q]).args(&extra).stderr(Stdio::null()).output();
-    job.question = None;
-    // nothing printed: closed without an answer (an empty line is an answer: "the default")
-    let closed = out.as_ref().map_or(true, |o| o.stdout.is_empty());
-    let got = out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()).unwrap_or_default();
-    match a {
-        Ask::Proceed if got == "y" => "y\n".into(),
-        // no (or closed): that's a stop, not a failure
-        Ask::Proceed => {
-            job.state = "cancelled".into();
-            "n\n".into()
-        }
-        // closed without an answer: the careful one
-        Ask::YesNo { .. } if got.is_empty() => "n\n".into(),
-        Ask::YesNo { .. } => if got == "y" { "y\n" } else { "n\n" }.into(),
-        // no choice made: stop the job rather than guess
-        Ask::Choice { .. } if got.is_empty() => {
-            job.state = "cancelled".into();
-            "\x03".into()
-        }
-        // something to type, closed instead: stop rather than guess
-        Ask::Text { .. } if closed => {
-            job.state = "cancelled".into();
-            "\x03".into()
-        }
-        _ => format!("{got}\n"),
+/// Is it waiting for you? Stopped mid-line at something that asks (not a stalled progress
+/// bar) for a moment, or quiet and idle after a whole line that asks. What it asks, if so.
+fn waiting_for(prompt: &str, recent: &[String], quiet: Duration, idle: bool) -> Option<String> {
+    let p = prompt.trim();
+    let progress = parse::line(prompt).percent.is_some() || p.contains("/s");
+    let asks = |l: &str| l.trim_end().ends_with(['?', ':', '>', ']']);
+    if !p.is_empty() && !progress && ((asks(p) && quiet > Duration::from_millis(400)) || idle) {
+        return Some(p.to_string());
     }
+    if p.is_empty() && idle {
+        return recent.iter().rev().find(|l| !l.trim().is_empty()).filter(|l| asks(l)).map(|l| l.trim().to_string());
+    }
+    None
+}
+
+/// The last thing in the log is a "no" to a [Y/n] question.
+fn said_no(log: &str) -> bool {
+    log.lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| {
+        let l = l.trim_end();
+        (l.contains("[Y/n]") || l.contains("[y/N]")) && l.ends_with(['n', 'N'])
+    })
+}
+
+/// It waits for you and the popup is closed: a notification that opens it on the terminal.
+fn tell_waiting(job: &Job, q: &str) {
+    let title = format!("{} is waiting for you", job.title());
+    let _ = Command::new("sh")
+        .args(["-c", "a=$(notify-send -a Packages -i dialog-question -A open='Answer' --wait -- \"$1\" \"$2\"); [ \"$a\" = open ] && exec dusk-pick packages --mode activity", "sh", &title, q])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// CPU time (clock ticks) used so far by every process in a session: the job and all it started,
@@ -497,6 +515,19 @@ mod tests {
         apply(&mut j, "==> Making package: openclaude 0.37.0-1");
         apply(&mut j, "[ 30/300] Building CXX object x.o");
         assert_eq!(j.items, vec![("openclaude".into(), Some(10.0))]);
+    }
+
+    #[test]
+    fn waiting() {
+        let q = |p: &str, ms: u64, idle: bool| waiting_for(p, &[], Duration::from_millis(ms), idle);
+        assert_eq!(q("Enter a number (default=1): ", 500, false).as_deref(), Some("Enter a number (default=1):"));
+        assert_eq!(q(":: Proceed with installation? [Y/n] ", 100, false), None);
+        // a slow download isn't a question, however long it sits
+        assert_eq!(q(" foo-1.0-1   1.0 MiB  1.0 MiB/s 00:01 [###---]  40%", 9000, true), None);
+        let before = vec!["==> Packages to cleanBuild?".to_string()];
+        assert_eq!(waiting_for("", &before, Duration::from_secs(9), true).as_deref(), Some("==> Packages to cleanBuild?"));
+        assert!(said_no(":: Proceed with installation? [Y/n] n\n"));
+        assert!(!said_no(":: Proceed with installation? [Y/n] y\nerror: failed\n"));
     }
 
     #[test]

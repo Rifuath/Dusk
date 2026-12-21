@@ -1,5 +1,5 @@
 //! Reading pacman's and yay's output as it comes: which stage they're in, how far along, and
-//! whether they've stopped to ask something.
+//! what went wrong.
 
 /// Remove colour and cursor escape codes.
 pub fn strip(s: &str) -> String {
@@ -191,113 +191,6 @@ fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// A question the program is waiting on.
-#[derive(Debug, PartialEq)]
-pub enum Ask {
-    /// pacman's "go ahead?": asked with what it's about to do (see `proceed`).
-    Proceed,
-    YesNo { question: String, default_yes: bool },
-    /// Pick one ("Enter a number (default=1):"), with the choices printed above.
-    Choice { question: String, options: Vec<String>, default: usize },
-    /// Something else that wants typing.
-    Text { question: String },
-}
-
-/// The prompt line (no newline yet), with the lines before it for context.
-pub fn ask(prompt: &str, before: &[String]) -> Option<Ask> {
-    let p = prompt.trim();
-    let low = p.to_lowercase();
-    if p.is_empty() {
-        return None;
-    }
-    if p.ends_with("[Y/n]") || p.ends_with("[y/N]") || p.ends_with("[Y/n]:") || p.ends_with("[y/N]:") {
-        if low.contains("proceed with installation") || low.contains("do you want to remove these packages") || low.contains("proceed with download") || low.contains("proceed with install") {
-            return Some(Ask::Proceed);
-        }
-        let q = p.trim_start_matches(":: ").trim_end_matches(':').trim_end_matches("[Y/n]").trim_end_matches("[y/N]").trim();
-        return Some(Ask::YesNo { question: q.to_string(), default_yes: p.contains("[Y/n]") });
-    }
-    if low.starts_with("enter a number") {
-        let default = p.split("default=").nth(1).and_then(|s| s.trim_end_matches([')', ':']).trim().parse::<usize>().ok()).unwrap_or(1);
-        // "   1) jdk-openjdk  2) jre-openjdk  3) …" (maybe over several lines, with
-        // ":: Repository extra" headers between)
-        let mut options = vec![];
-        let mut question = "Choose one".to_string();
-        for l in before.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
-            if let Some(rest) = l.trim().strip_prefix(":: There are ") {
-                question = format!("Which one? {}", rest.trim_end_matches(':'));
-            }
-            let parts: Vec<&str> = l.split_whitespace().collect();
-            let mut i = 0;
-            while i < parts.len() {
-                if let Some(n) = parts[i].strip_suffix(')').and_then(|n| n.parse::<usize>().ok()) {
-                    if n == options.len() + 1 {
-                        if let Some(name) = parts.get(i + 1) {
-                            options.push(name.to_string());
-                            i += 2;
-                            continue;
-                        }
-                    }
-                }
-                i += 1;
-            }
-        }
-        if !options.is_empty() {
-            return Some(Ask::Choice { question, options, default });
-        }
-        return Some(Ask::Text { question: p.to_string() });
-    }
-    if p.ends_with(':') || p.ends_with('?') || p.ends_with('>') {
-        let ctx = before.iter().rev().find(|l| !l.trim().is_empty()).map(|l| format!("{} ", l.trim())).unwrap_or_default();
-        return Some(Ask::Text { question: format!("{ctx}{p}").trim().to_string() });
-    }
-    None
-}
-
-/// pacman's "go ahead?" in words, from the summary it printed above it: the question, and the
-/// word for yes. "Install 10 packages? enchant, woff2 and 8 more. 38.64 MiB to download."
-pub fn proceed(prompt: &str, before: &[String]) -> (String, &'static str) {
-    let low = prompt.to_lowercase();
-    let (verb, yes) = if low.contains("remove") {
-        ("Uninstall", "Uninstall")
-    } else if low.contains("download") && !low.contains("install") {
-        ("Download", "Download")
-    } else {
-        ("Install", "Install")
-    };
-    // "Packages (10) enchant-2.8.21-1  woff2-1.0.3-1", over as many lines as it takes
-    let mut names: Vec<&str> = vec![];
-    let mut total = 0;
-    if let Some(at) = before.iter().rposition(|l| l.starts_with("Packages (") || l.starts_with("Package (")) {
-        total = before[at].split(['(', ')']).nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
-        if before[at].starts_with("Packages (") {
-            let first = before[at].split_once(')').map_or("", |(_, r)| r);
-            for l in std::iter::once(first).chain(before[at + 1..].iter().map(String::as_str).take_while(|l| !l.trim().is_empty())) {
-                // name-version-release
-                names.extend(l.split_whitespace().filter_map(|w| w.rsplitn(3, '-').nth(2)));
-            }
-        }
-    }
-    let size = |label: &str| before.iter().rev().take(8).find_map(|l| l.strip_prefix(label)).map(|v| v.trim().to_string());
-    let mut q = match (names.as_slice(), total) {
-        ([one], _) => format!("{verb} {one}?"),
-        (_, 0) => return (prompt.trim().trim_start_matches(":: ").trim_end_matches("[Y/n]").trim().to_string(), yes),
-        ([], n) => format!("{verb} {n} packages?"),
-        (many, n) => {
-            let show = if many.len() <= 7 { many.len() } else { 6 };
-            let more = n.max(many.len()) - show;
-            format!("{verb} {n} packages? {}{}.", many[..show].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
-        }
-    };
-    if let Some(v) = size("Total Download Size:") {
-        q += &format!(" {v} to download.");
-    }
-    if let Some(v) = size("Total Removed Size:") {
-        q += &format!(" Frees {v}.");
-    }
-    (q, yes)
-}
-
 /// The most useful error line in a log.
 pub fn error_of(log: &str) -> Option<String> {
     let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -347,33 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn questions() {
-        assert_eq!(ask(":: Proceed with installation? [Y/n]", &[]), Some(Ask::Proceed));
-        assert_eq!(ask(":: Do you want to remove these packages? [Y/n]", &[]), Some(Ask::Proceed));
-        assert_eq!(ask(":: Import PGP key 1234, \"Someone\"? [Y/n]", &[]), Some(Ask::YesNo { question: "Import PGP key 1234, \"Someone\"?".into(), default_yes: true }));
-        let before = vec![":: There are 3 providers available for java-runtime:".to_string(), ":: Repository extra".to_string(), "   1) jdk-openjdk  2) jdk17-openjdk  3) jre-openjdk".to_string(), "".to_string()];
-        match ask("Enter a number (default=1): ", &before) {
-            Some(Ask::Choice { options, default, question }) => {
-                assert_eq!(options, vec!["jdk-openjdk", "jdk17-openjdk", "jre-openjdk"]);
-                assert_eq!(default, 1);
-                assert!(question.contains("java-runtime"));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(ask("downloading...", &[]).is_none());
+    fn errors() {
         assert_eq!(error_of("foo\nerror: target not found: nope\n"), Some("target not found: nope".into()));
-    }
-
-    #[test]
-    fn go_ahead_says_what_it_does() {
-        let v = |t: &str| t.lines().map(String::from).collect::<Vec<_>>();
-        let b = v("looking for conflicting packages...\n\nPackages (10) enchant-2.8.21-1  harfbuzz-icu-15.2.0-1  hyphen-2.8.10-1  libavif-1.4.2-1  libmanette-0.2.13-2  libyuv-r2921+644251f25-1  woff2-1.0.3-1\n              xdg-dbus-proxy-0.1.9-1  libayatana-appindicator-0.6.1-1  webkit2gtk-4.1-2.54.4-1\n\nTotal Download Size:    38.64 MiB\nTotal Installed Size:  140.88 MiB\n");
-        assert_eq!(proceed(":: Proceed with installation? [Y/n]", &b), ("Install 10 packages? enchant, harfbuzz-icu, hyphen, libavif, libmanette, libyuv and 4 more. 38.64 MiB to download.".into(), "Install"));
-        let b = v("Packages (1) prism-download-manager-bin-1.3.2-1\n\nTotal Installed Size:  46.72 MiB\n");
-        assert_eq!(proceed(":: Proceed with installation? [Y/n]", &b).0, "Install prism-download-manager-bin?");
-        let b = v("Packages (2) foo-1:2.0-1  bar-1-3\n\nTotal Removed Size:  42.17 MiB\n");
-        assert_eq!(proceed(":: Do you want to remove these packages? [Y/n]", &b), ("Uninstall 2 packages? foo, bar. Frees 42.17 MiB.".into(), "Uninstall"));
-        // nothing to go by: pacman's own words
-        assert_eq!(proceed(":: Proceed with installation? [Y/n]", &[]).0, "Proceed with installation?");
     }
 }

@@ -30,7 +30,6 @@ mod panels;
 mod power;
 mod hotspot;
 mod qr;
-mod question;
 mod quick;
 mod shelf;
 mod shot;
@@ -62,18 +61,12 @@ pub struct Args {
     pub cmd: Option<String>,
     /// send: files to offer (anything that isn't a flag).
     pub files: Vec<String>,
-    /// question: the "no" button, choices (separated by \u{1f}) and which is the default
-    /// (1-based), or a text field.
-    pub no: Option<String>,
-    pub choices: Option<String>,
-    pub default: Option<usize>,
-    pub input: bool,
 }
 
 fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
     let kind = it.next()?;
-    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None, files: vec![], no: None, choices: None, default: None, input: false };
+    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None, files: vec![] };
     while let Some(s) = it.next() {
         match s.as_str() {
             "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
@@ -85,10 +78,6 @@ fn parse_args() -> Option<Args> {
             "--ok" => a.ok = it.next(),
             "--icon" => a.icon = it.next(),
             "--cmd" => a.cmd = it.next(),
-            "--no" => a.no = it.next(),
-            "--choices" => a.choices = it.next(),
-            "--default" => a.default = it.next().and_then(|v| v.parse().ok()),
-            "--input" => a.input = true,
             f if !f.starts_with("--") => a.files.push(f.to_string()),
             _ => {}
         }
@@ -150,9 +139,6 @@ fn run(args: Args) -> Res<()> {
     // the buttons of a timer's notification
     if args.kind == "now" && args.mode.is_some() {
         return now::headless(&args);
-    }
-    if args.kind == "question" {
-        return question::run(Xc::connect()?, &Config::load(), &args);
     }
     // Only one picker at a time: a second invocation closes the first (toggle behaviour).
     if single_instance_toggle(&args.kind) {

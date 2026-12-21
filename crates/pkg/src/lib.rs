@@ -7,6 +7,8 @@
 //!   $XDG_RUNTIME_DIR/dusk-pkg/current.json   the job running now, and its progress
 //!   ~/.cache/dusk/pkg/history.json           the last jobs, and how they ended
 //!   ~/.cache/dusk/pkg/<id>.log               each job's full output
+//!   $XDG_RUNTIME_DIR/dusk-pkg/input          what you type in the popup's terminal (a FIFO)
+//!   $XDG_RUNTIME_DIR/dusk-pkg/watching       the pid of the popup while it shows Activity
 
 pub mod parse;
 
@@ -40,8 +42,11 @@ pub struct Job {
     /// pacman printed its "Total" line this stage: the overall percent comes from it.
     #[serde(skip)]
     pub total_seen: bool,
-    /// It's waiting for an answer to this.
+    /// It's waiting for you: the prompt it stopped at (you answer in the popup's terminal).
     pub question: Option<String>,
+    /// The line it's printing now (a prompt, or a progress bar being redrawn): not in the log yet.
+    #[serde(default)]
+    pub line: String,
     /// Something to say ("Can't stop now: pacman is changing the system").
     pub note: String,
     /// Why it failed.
@@ -75,6 +80,16 @@ impl Job {
     /// Stopping now can't break anything (nothing on the system has changed yet).
     pub fn can_stop(&self) -> bool {
         matches!(self.stage.as_str(), "" | "sync" | "download" | "source" | "build")
+    }
+
+    /// What runs, as you'd type it: "pacman -Syu obs-studio".
+    pub fn command(&self) -> String {
+        let c = match (self.kind.as_str(), self.aur) {
+            ("remove", _) => "pacman -Rns",
+            (_, true) => "yay -Syu",
+            _ => "pacman -Syu",
+        };
+        format!("{c} {}", self.pkgs.join(" "))
     }
 
     /// The stage in words.
@@ -189,6 +204,61 @@ pub fn add_history(j: &Job) {
     }
 }
 
+/// The last `n` lines of a job's log (without the "$ command" it starts with). Reads only the end
+/// of the file: an AUR build's log can be large.
+pub fn log_tail(id: u64, n: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(log_path(id)) else { return vec![] };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = len.saturating_sub(32 * 1024);
+    let _ = f.seek(SeekFrom::Start(from));
+    let mut buf = vec![];
+    let _ = f.read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    // started mid-line: that first piece isn't a whole line
+    if from > 0 && !lines.is_empty() {
+        lines.remove(0);
+    }
+    lines.retain(|l| !l.starts_with("$ "));
+    let skip = lines.len().saturating_sub(n);
+    lines[skip..].iter().map(|l| l.to_string()).collect()
+}
+
+pub fn input_path() -> PathBuf {
+    run_dir().join("input")
+}
+
+/// Type into the running job's terminal (the worker passes it on to pacman / yay as-is).
+pub fn type_keys(s: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // non-blocking: with no worker reading, this fails instead of hanging the popup
+    let mut f = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(input_path())?;
+    f.write_all(s.as_bytes())
+}
+
+/// The popup shows Activity: while this lives, a job waiting for you doesn't send a notification.
+pub struct Watching;
+
+pub fn watching() -> Watching {
+    let _ = std::fs::create_dir_all(run_dir());
+    let _ = std::fs::write(run_dir().join("watching"), std::process::id().to_string());
+    Watching
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(run_dir().join("watching"));
+    }
+}
+
+/// Is someone looking at the terminal (the popup, on Activity)?
+pub fn watched() -> bool {
+    let Some(pid) = std::fs::read_to_string(run_dir().join("watching")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "dusk-pick")
+}
+
 /// Is the worker running?
 pub fn worker_alive() -> bool {
     let Some(pid) = std::fs::read_to_string(run_dir().join("worker.pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
@@ -255,5 +325,7 @@ mod tests {
         assert!(!j.can_stop());
         let r = Job { state: "done".into(), ..Job::new("remove", vec!["a".into(), "b".into()], false) };
         assert_eq!(r.title(), "Removed 2 packages");
+        assert_eq!(r.command(), "pacman -Rns a b");
+        assert_eq!(Job::new("install", vec!["yay-bin".into()], true).command(), "yay -Syu yay-bin");
     }
 }

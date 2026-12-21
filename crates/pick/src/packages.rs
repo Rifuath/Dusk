@@ -6,8 +6,10 @@
 //!   Search:     type to search (/ or i to type again, Esc to stop typing), j k move, ⏎ details
 //!   Installed:  / filter, j k move, ⏎ details, x x uninstall
 //!   Details:    ⏎ install (AUR: read the PKGBUILD, ⏎ again), x x uninstall, j k scroll, h back
-//!   Activity:   x x stop the job (while downloading or building), l its log, ⏎ an old job's log
-//!               r tries a failed one again
+//!   Activity:   the running job's terminal: i types into it (pacman's and yay's questions:
+//!               you answer them there; it starts typing by itself when one waits), Esc stops
+//!               typing, Ctrl+C there stops the job. x x stop the job (while downloading or
+//!               building), l its log, ⏎ an old job's log, r tries a failed one again
 //!   q / Esc     close (jobs keep going); ? lists every key
 //!
 //! `--text WORDS` opens it searching for them (the launcher does, for an app you don't have).
@@ -50,7 +52,7 @@ const INFO_KEYS: &[ui::Keys] = &[
 ];
 const JOB_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-4", "that view")]),
-    ("Activity", &[("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)")]),
+    ("Activity", &[("i", "type in the terminal"), ("Esc", "stop typing"), ("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -141,6 +143,10 @@ struct St {
     history: Vec<Job>,
     upd: updates::View,
     hist_sel: usize,
+    /// Typing into the running job's terminal (keys go to pacman / yay).
+    term: bool,
+    /// The running job's last lines.
+    tail: Vec<String>,
 }
 
 impl St {
@@ -167,6 +173,8 @@ impl St {
             history: vec![],
             upd,
             hist_sel: 0,
+            term: false,
+            tail: vec![],
         }
     }
 
@@ -364,9 +372,17 @@ fn follow(st: &mut St) {
 }
 
 fn refresh_jobs(st: &mut St) {
+    let was_waiting = st.job.as_ref().is_some_and(|j| j.question.is_some());
     st.job = dusk_pkg::current();
     st.queue = dusk_pkg::queue();
     st.history = dusk_pkg::history();
+    st.tail = st.job.as_ref().map(|j| dusk_pkg::log_tail(j.id, TERM_LINES_MAX)).unwrap_or_default();
+    match &st.job {
+        None => st.term = false,
+        // it just started waiting for you: your keys go to it
+        Some(j) if j.question.is_some() && !was_waiting && st.tab == Tab::Activity => st.term = true,
+        _ => {}
+    }
 }
 
 fn show_log(id: u64) {
@@ -426,9 +442,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut looked = false;
     let mut go_update = false;
     draw(&st)?;
-    // a job's question popup needs the keyboard and pointer: let go while it's up
+    // the password prompt needs the keyboard and pointer: let go while it's up
     let mut yielded = false;
+    // while Activity shows, a job waiting for you needs no notification
+    let mut watch = None;
     loop {
+        if st.tab == Tab::Activity {
+            watch.get_or_insert_with(dusk_pkg::watching);
+        } else {
+            watch = None;
+        }
         if st.tab == Tab::Updates && !looked {
             looked = true;
             if st.upd.stale() {
@@ -436,15 +459,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 draw(&st)?;
             }
         }
-        // a job's question, or the password prompt: they need the keyboard and pointer
-        let asking = st.job.as_ref().is_some_and(|j| j.question.is_some()) || dusk_core::sys::prompt_waiting();
+        let asking = dusk_core::sys::prompt_waiting();
         if asking && !yielded {
             let _ = xc.ungrab();
             yielded = true;
         } else if !asking && yielded && xc.try_grab(win).unwrap_or(false) {
             yielded = false;
         }
-        let msg = match rx.recv_timeout(Duration::from_millis(if asking { 150 } else { 400 })) {
+        // a running job's terminal follows closely
+        let wait = if asking || st.job.is_some() { 150 } else { 400 };
+        let msg = match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => Msg::Tick,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -458,7 +482,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         match msg {
             Msg::Tick => {
-                let before = (st.job.clone(), st.queue.len(), st.history.len());
+                let before = (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone());
                 refresh_jobs(&mut st);
                 // something finished: the installed list changed
                 if st.history.len() != before.2 {
@@ -473,7 +497,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         st.upd = updates::View::load();
                     }
                 }
-                if (st.job.clone(), st.queue.len(), st.history.len()) == before && !st.searching {
+                if (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone()) == before && !st.searching {
                     continue;
                 }
             }
@@ -494,7 +518,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
                 let (c, ctrl) = keymap.lookup(e.detail, e.state);
-                if c == Key::Char('?') && (st.details.is_some() || !st.tab.field() || !st.typing) {
+                let in_term = st.term && st.tab == Tab::Activity;
+                if c == Key::Char('?') && !in_term && (st.details.is_some() || !st.tab.field() || !st.typing) {
                     let (name, keys) = match (&st.details, st.tab) {
                         (Some(_), _) => ("Package", INFO_KEYS),
                         (_, Tab::Activity) => ("Activity", JOB_KEYS),
@@ -695,6 +720,43 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
         }
         return Then::Stay;
     }
+    // ---- typing into the running job's terminal
+    if st.term && st.tab == Tab::Activity {
+        let Some(j) = st.job.clone() else {
+            st.term = false;
+            return Then::Stay;
+        };
+        let keys: &str = match k {
+            Key::Escape => {
+                st.term = false;
+                return Then::Stay;
+            }
+            Key::Char('c') if ctrl => {
+                if j.can_stop() {
+                    dusk_pkg::cancel(j.id);
+                } else {
+                    st.note = Some(("Can't stop now: pacman is changing the system".into(), true));
+                }
+                return Then::Stay;
+            }
+            // kill the line (as a terminal does)
+            Key::Char('u') if ctrl => "\x15",
+            Key::Enter => "\n",
+            Key::Backspace => "\x7f",
+            Key::Char(c) if !ctrl => {
+                let mut b = [0u8; 4];
+                if dusk_pkg::type_keys(c.encode_utf8(&mut b)).is_err() {
+                    st.note = Some(("Couldn't reach the job's terminal".into(), true));
+                }
+                return Then::Stay;
+            }
+            _ => return Then::Stay,
+        };
+        if dusk_pkg::type_keys(keys).is_err() {
+            st.note = Some(("Couldn't reach the job's terminal".into(), true));
+        }
+        return Then::Stay;
+    }
     // ---- typing in the search / filter field
     if st.typing && st.tab.field() {
         match k {
@@ -777,6 +839,7 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
                     show_log(j.id);
                 }
             }
+            Key::Char('i' | 'a') if st.job.is_some() => st.term = true,
             Key::Down | Key::Char('j') => st.hist_sel = (st.hist_sel + 1).min(st.history.len().saturating_sub(1)),
             Key::Up | Key::Char('k') => st.hist_sel = st.hist_sel.saturating_sub(1),
             Key::Enter => {
@@ -855,6 +918,14 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) -> Then {
         return updates_act(st, a, tx);
     }
     if st.tab == Tab::Activity {
+        // a click on the terminal types into it
+        if let Some(j) = &st.job {
+            let (_, ty, _, th) = term_rect(j);
+            if button == 1 && (ty..ty + th).contains(&y) {
+                st.term = true;
+            }
+            return Then::Stay;
+        }
         // a click on an earlier job lights it, another shows its log
         let y0 = earlier_y(st);
         if button == 1 && y >= y0 {
@@ -1093,7 +1164,10 @@ fn bar(cr: &cairo::Context, p: &Palette, (x0, y, w): (f64, f64, f64), frac: Opti
 const JOB_H: f64 = 120.0;
 /// One package's row in the running card, and how many show before "and N more".
 const ITEM_H: f64 = 24.0;
-const ITEMS_MAX: usize = 5;
+const ITEMS_MAX: usize = 2;
+/// The terminal: its lines, and the most it ever shows (the log is read that far back).
+const TERM_LINE: f64 = 16.0;
+const TERM_LINES_MAX: usize = 40;
 
 /// Rows under the bar: the packages in progress, then "and N more" if they don't all fit.
 fn item_rows(j: &Job) -> usize {
@@ -1123,6 +1197,67 @@ fn earlier_y(st: &St) -> f64 {
     y + 28.0
 }
 
+/// Where the running job's terminal goes: under its card, down to the key line.
+fn term_rect(j: &Job) -> (f64, f64, f64, f64) {
+    let y = FIELD_Y + job_h(j) + 12.0;
+    (INSET, y, W - INSET * 2.0, H - FOOT - 12.0 - y)
+}
+
+/// A terminal line's colour: pacman's and makepkg's own headings in the accent, errors red,
+/// warnings peach.
+fn term_colour(k: &Kit, l: &str) -> Rgb {
+    let t = l.trim_start();
+    let low = t.to_lowercase();
+    if low.starts_with("error") || low.starts_with("==> error") || low.contains(" error:") || low.starts_with("-> error") || low.starts_with("ninja: build stopped") {
+        k.p.red
+    } else if low.starts_with("warning") || low.starts_with("==> warning") {
+        k.p.peach
+    } else if t.starts_with("::") || t.starts_with("==>") {
+        k.p.accent
+    } else {
+        k.p.subtext1
+    }
+}
+
+/// The running job's terminal: its last lines, the line it's printing now, and a cursor while
+/// you type. A peach edge while it waits for you.
+fn paint_terminal(cr: &cairo::Context, k: &Kit, st: &St, j: &Job) {
+    let p = &k.p;
+    let (x, y, w, h) = term_rect(j);
+    fill_rounded(cr, x, y, w, h, 8.0, p.crust);
+    let waiting = j.question.is_some();
+    if waiting {
+        k.edge(cr, x, y, w, h, 8.0, p.peach, 2.0);
+    } else {
+        k.edge(cr, x, y, w, h, 8.0, p.surface1, 1.0);
+    }
+    k.caption(cr, x + 12.0, y + 16.0, "Terminal");
+    k.right(cr, &j.command(), x + w - 12.0, y + 16.0, k.quiet);
+    let rows = ((h - 40.0) / TERM_LINE).floor().max(1.0) as usize;
+    // shortcut: long lines are cut at the right edge, not wrapped; wrap them if that hides errors
+    let mut lines: Vec<(&str, bool)> = st.tail.iter().map(|l| (l.as_str(), false)).collect();
+    if !j.line.trim().is_empty() || st.term {
+        lines.push((j.line.as_str(), true));
+    }
+    let skip = lines.len().saturating_sub(rows);
+    if lines.is_empty() {
+        k.f.draw(cr, "Starting…", x + 12.0, y + 32.0 + TERM_LINE / 2.0, k.quiet);
+    }
+    for (i, (l, live)) in lines[skip..].iter().enumerate() {
+        let cy = y + 32.0 + i as f64 * TERM_LINE + TERM_LINE / 2.0;
+        let (f, c) = match (live, waiting) {
+            (true, true) => (&k.b, p.text),
+            (true, false) => (&k.f, p.text),
+            _ => (&k.f, term_colour(k, l)),
+        };
+        let lw = f.draw_clipped(cr, l, x + 12.0, cy, w - 24.0, c);
+        if *live && st.term {
+            let cx = (x + 12.0 + lw + if l.ends_with(' ') { 0.0 } else { 1.0 }).min(x + w - 19.0);
+            fill_rounded(cr, cx, cy - 7.0, 7.0, 14.0, 1.0, if waiting { p.peach } else { p.accent });
+        }
+    }
+}
+
 fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let p = &k.p;
     let tick = dusk_pkg::now_ms() / 100;
@@ -1136,8 +1271,8 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         let nw = k.n.measure(cr, &pc).0;
         k.n.draw(cr, &pc, W - EDGE - nw, y + 25.0, p.text);
         k.t.draw_clipped(cr, &j.title(), EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
-        let (msg, mc) = if let Some(q) = &j.question {
-            (format!("Waiting for your answer: {q}"), p.peach)
+        let (msg, mc) = if j.question.is_some() {
+            ("Waiting for you · answer in the terminal".to_string(), p.peach)
         } else if !j.note.is_empty() {
             (j.note.clone(), p.peach)
         } else {
@@ -1188,7 +1323,33 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             sx += 16.0 + lw + 22.0;
         }
         k.right(cr, &format!("started {}", ago(j.started)), W - EDGE, sy, k.quiet);
-        y += job_h(j) + 12.0;
+        paint_terminal(cr, k, st, j);
+        // the terminal takes the rest: what waits and what ran show again when it's done
+        let left = if st.term {
+            match j.question {
+                Some(_) => ("Type your answer, then ⏎".to_string(), p.peach),
+                None => ("Typing into the terminal".to_string(), p.accent),
+            }
+        } else if j.question.is_some() {
+            ("Waiting for you: i to answer".to_string(), p.peach)
+        } else {
+            (j.stage_label(), p.accent)
+        };
+        let keys: Vec<(&str, &str)> = if st.term {
+            vec![("⏎", "send"), ("Esc", "stop typing")]
+        } else if st.armed == Some("stop") {
+            vec![("x", "stop it"), ("Esc", "let it run")]
+        } else {
+            let mut v = vec![("i", "type")];
+            if j.can_stop() {
+                v.push(("x", "stop"));
+            }
+            v.extend([("l", "log"), ("?", "all keys")]);
+            v
+        };
+        let left = if st.armed == Some("stop") { ("Press again to stop it".to_string(), p.red) } else { left };
+        foot(cr, k, st, &left.0, left.1, &keys);
+        return Ok(());
     }
     // ---- waiting
     if !st.queue.is_empty() {
@@ -1320,6 +1481,20 @@ mod tests {
             let surf = x::new_surface(W as u16, H as u16);
             paint(&cairo::Context::new(&surf).unwrap(), &k, &mono, &st).unwrap();
             surf.write_to_png(&mut std::fs::File::create(format!("{dir}/{name}.png")).unwrap()).unwrap();
+        }
+        // Activity: installing, waiting for you, typing the answer
+        let log = ":: Synchronizing package databases...\n core is up to date\n extra is up to date\n:: Starting full system upgrade...\nresolving dependencies...\nlooking for conflicting packages...\n\nPackages (2) qt6-svg-6.8.1-1  obs-studio-31.0.0-2\n\nTotal Download Size:    28.41 MiB\n:: Proceed with installation? [Y/n] y\n:: Retrieving packages...\nwarning: a mirror was slow\nerror: one thing failed";
+        let job = Job { state: "running".into(), stage: "download".into(), percent: Some(62.0), speed: "14.2 MiB/s".into(), started: dusk_pkg::now_ms(), line: " obs-studio-31.0.0-2   17.6 MiB 14.2 MiB/s 00:01 [######----]  62%".into(), ..Job::new("install", vec!["obs-studio".into()], false) };
+        let ask = Job { question: Some("Enter a number (default=1):".into()), stage: "sync".into(), percent: None, line: "Enter a number (default=1): ".into(), ..job.clone() };
+        for (name, j, term) in [("running", job.clone(), false), ("waiting", ask.clone(), false), ("typing", Job { line: "Enter a number (default=1): 3".into(), ..ask }, true)] {
+            let mut st = St::new(vec![], HashSet::new(), updates::View::new(Report::default()));
+            st.view(Tab::Activity);
+            st.tail = log.lines().map(String::from).collect();
+            st.job = Some(j);
+            st.term = term;
+            let surf = x::new_surface(W as u16, H as u16);
+            paint(&cairo::Context::new(&surf).unwrap(), &k, &mono, &st).unwrap();
+            surf.write_to_png(&mut std::fs::File::create(format!("{dir}/activity-{name}.png")).unwrap()).unwrap();
         }
     }
 }
