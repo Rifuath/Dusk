@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.72.2 | Sessions: files saved in a subfolder of Downloads, Desktop, Documents, Pictures, Videos or Music move too, into the same subfolder of the day's folder; a folder made during the session goes once emptied. Hidden folders and projects (a folder holding .git) are never touched |
 | 0.72.1 | Settings › Displays: the Refresh rate row shows with the Best resolution too (it lists that resolution's rates) |
 | 0.72.0 | Settings › Displays: monitors on or off, resolution, refresh rate, place and the main one, and a scale for the session. A changed setup asks to be kept and goes back by itself after 15 s; after Apply the bar and wallpaper follow the new layout |
 | 0.71.0 | Displays: a [displays] config section and `dusk display`, run at login and on i3 restart: monitors on or off, resolution, refresh rate, place, the main one (one xrandr call) and a session scale (Xft.dpi). Monitors it doesn't name are left alone, and it never turns every monitor off (needs i3.conf rendered again by setup) |

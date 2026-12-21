@@ -12,8 +12,10 @@
 //! “Save image as”, wherever its dialog was) moves into today's folder; screenshots other
 //! tools put in ~/Pictures/Screenshots go to its `Screenshots/` (`watch`, run by the bar).
 //! Only files made during the session move: a name that was already there when it started
-//! stays, even when an editor saves it as a new file. Only loose files at the top of those
-//! folders move, never folders; nothing in ~/Context or ~/Dev ever does.
+//! stays, even when an editor saves it as a new file. Files saved in a subfolder of those
+//! folders (home: only its top) move too, into the same subfolder of today's folder; a
+//! folder made during the session is removed once its files have moved. Hidden folders,
+//! projects (a folder holding `.git`), ~/Context and ~/Dev are never touched.
 //! Dusk's own screenshots go straight to `Screenshots/`. Nothing moves back at the end. A
 //! session left running (a crash, a reboot) is ended at login.
 
@@ -575,14 +577,16 @@ fn move_into(file: &Path, dir: &Path) -> Result<PathBuf, String> {
 /// The folders watched during a session, and what they're for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Src {
-    /// Downloads, Pictures: into the day's folder (the context's “Move downloads”).
+    /// Downloads, Pictures, at any depth: into the day's folder (the context's “Move downloads”).
     Sorted,
+    /// Home: like Sorted, but only its top (its subfolders are app data and the others).
+    Home,
     /// Other tools' screenshots: into Screenshots (“Screenshots here”).
     Shots,
 }
 
 fn sources() -> Vec<(PathBuf, Src)> {
-    let mut v: Vec<(PathBuf, Src)> = vec![(home(), Src::Sorted)];
+    let mut v: Vec<(PathBuf, Src)> = vec![(home(), Src::Home)];
     for (key, fallback) in [("XDG_DOWNLOAD_DIR", "Downloads"), ("XDG_DESKTOP_DIR", "Desktop"), ("XDG_DOCUMENTS_DIR", "Documents"), ("XDG_PICTURES_DIR", "Pictures"), ("XDG_VIDEOS_DIR", "Videos"), ("XDG_MUSIC_DIR", "Music")] {
         let d = xdg_dir(key, fallback);
         if !v.iter().any(|(x, _)| *x == d) {
@@ -602,19 +606,61 @@ fn off_limits(p: &Path) -> bool {
     p.starts_with(root()) || p.starts_with(h.join("Dev"))
 }
 
-/// The files in the folders sorted from (not screenshots): what's there before a session.
-fn existing(srcs: &[(PathBuf, Src)]) -> Vec<PathBuf> {
-    srcs.iter().filter(|(_, k)| *k == Src::Sorted).flat_map(|(d, _)| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !p.is_dir())).collect()
+/// The watched folder `from` is in (the deepest, so Screenshots wins over Pictures), and its
+/// kind. None below a hidden folder or a project (a folder holding `.git`), or below home.
+fn source_of<'a>(from: &Path, srcs: &'a [(PathBuf, Src)]) -> Option<(&'a Path, Src)> {
+    let (d, k) = srcs.iter().filter(|(d, k)| from == d || (*k != Src::Home && from.starts_with(d))).max_by_key(|(d, _)| d.components().count())?;
+    let rel = from.strip_prefix(d).ok()?;
+    if rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+        return None;
+    }
+    if from.ancestors().take(rel.components().count() + 1).any(|p| p.join(".git").exists()) {
+        return None;
+    }
+    Some((d, *k))
 }
 
-/// Where a finished file found in `from` goes now, if anywhere.
+/// `dir` and the folders below it that are watched, not those of another source (they're
+/// walked on their own). No symlinks followed.
+fn tree(dir: &Path, srcs: &[(PathBuf, Src)]) -> Vec<PathBuf> {
+    let (mut out, mut todo) = (vec![], vec![dir.to_path_buf()]);
+    while let Some(d) = todo.pop() {
+        let Some((_, k)) = source_of(&d, srcs) else { continue };
+        if off_limits(&d) {
+            continue;
+        }
+        if k != Src::Home {
+            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) && !srcs.iter().any(|(s, _)| *s == e.path()) {
+                    todo.push(e.path());
+                }
+            }
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// The files in the folders sorted from (not screenshots): what's there before a session.
+fn existing(srcs: &[(PathBuf, Src)]) -> Vec<PathBuf> {
+    srcs.iter()
+        .filter(|(_, k)| *k != Src::Shots)
+        .flat_map(|(d, _)| tree(d, srcs))
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().filter(|e| !e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()))
+        .collect()
+}
+
+/// Where a finished file found in `from` goes now, if anywhere: the day's folder, under the
+/// same subfolders it was saved in.
 fn destination(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Option<PathBuf> {
     if unfinished(name) {
         return None;
     }
-    match srcs.iter().find(|(d, _)| d == from)?.1 {
-        Src::Shots if a.screenshots => Some(a.day.join("Screenshots")),
-        Src::Sorted if a.downloads => Some(a.day.clone()),
+    let (src, k) = source_of(from, srcs)?;
+    let rel = from.strip_prefix(src).ok()?;
+    match k {
+        Src::Shots if a.screenshots => Some(a.day.join("Screenshots").join(rel)),
+        Src::Sorted | Src::Home if a.downloads => Some(a.day.join(rel)),
         _ => None,
     }
 }
@@ -644,16 +690,26 @@ fn sort_file(a: &Active, from: &Path, name: &str, srcs: &[(PathBuf, Src)]) -> Op
     if made(&meta)? < a.started || a.before.contains(&file) {
         return None;
     }
-    move_into(&file, &dir).ok()
+    let to = move_into(&file, &dir).ok()?;
+    // a folder made during the session goes once its files have all moved
+    if let Some((src, _)) = source_of(from, srcs) {
+        let mut d = from.to_path_buf();
+        while d != src && d.starts_with(src) && fs::metadata(&d).ok().and_then(|m| made(&m)).is_some_and(|t| t >= a.started) && fs::remove_dir(&d).is_ok() {
+            d.pop();
+        }
+    }
+    Some(to)
 }
 
 /// Everything new in the watched folders that hasn't moved yet: at the end of a session, in
 /// case the bar wasn't running to move it as it came.
 fn sweep(a: &Active) {
     let srcs = sources();
-    for (dir, _) in &srcs {
-        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            sort_file(a, dir, &file_name(&e.path()), &srcs);
+    for (src, _) in &srcs {
+        for dir in tree(src, &srcs) {
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                sort_file(a, &dir, &file_name(&e.path()), &srcs);
+            }
         }
     }
 }
@@ -670,7 +726,7 @@ pub fn watch() {
         return;
     }
     let mut wds: HashMap<i32, PathBuf> = HashMap::new();
-    let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO;
+    let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE;
     let add = |wds: &mut HashMap<i32, PathBuf>, d: &Path| {
         if wds.values().any(|w| w == d) {
             return;
@@ -681,22 +737,29 @@ pub fn watch() {
             wds.insert(wd, d.to_path_buf());
         }
     };
-    for (d, _) in &srcs {
-        add(&mut wds, d);
+    for (s, _) in &srcs {
+        for d in tree(s, &srcs) {
+            add(&mut wds, &d);
+        }
     }
+    let missing = |wds: &HashMap<i32, PathBuf>| srcs.iter().any(|(d, _)| !wds.values().any(|w| w == d));
     // files seen, moved a moment later (a browser renames its part file into place; give it time)
     let mut pending: HashMap<(PathBuf, String), Instant> = HashMap::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         // a folder made later (Screenshots, the first time) is watched from the next look
-        if wds.len() < srcs.len() {
-            for (d, _) in &srcs {
-                add(&mut wds, d);
+        if missing(&wds) {
+            for (s, _) in &srcs {
+                if !wds.values().any(|w| w == s) {
+                    for d in tree(s, &srcs) {
+                        add(&mut wds, &d);
+                    }
+                }
             }
         }
         let wait = match pending.values().min() {
             Some(t) => t.saturating_duration_since(Instant::now()).as_millis() as i32,
-            None if wds.len() < srcs.len() => 60_000,
+            None if missing(&wds) => 60_000,
             None => -1,
         };
         let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -713,11 +776,30 @@ pub fn watch() {
                 let name_bytes = &buf[off + head..off + head + ev.len as usize];
                 let name = String::from_utf8_lossy(name_bytes.split(|b| *b == 0).next().unwrap_or(&[])).into_owned();
                 off += head + ev.len as usize;
+                // a folder gone (emptied and removed): its name may come back as a new folder
+                if ev.mask & libc::IN_IGNORED != 0 {
+                    wds.remove(&ev.wd);
+                    continue;
+                }
                 if name.is_empty() || unfinished(&name) {
                     continue;
                 }
-                if let Some(dir) = wds.get(&ev.wd) {
-                    pending.insert((dir.clone(), name), Instant::now() + Duration::from_millis(1500));
+                let Some(dir) = wds.get(&ev.wd).cloned() else { continue };
+                let soon = Instant::now() + Duration::from_millis(1500);
+                if ev.mask & libc::IN_ISDIR != 0 {
+                    // a new folder (made, moved in, an archive unpacked): watch it, and take
+                    // the files already in it before its watch began
+                    for d in tree(&dir.join(&name), &srcs) {
+                        add(&mut wds, &d);
+                        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                                pending.insert((d.clone(), file_name(&e.path())), soon);
+                            }
+                        }
+                    }
+                } else if ev.mask & (libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO) != 0 {
+                    // a file only once written (IN_CREATE is for folders)
+                    pending.insert((dir, name), soon);
                 }
             }
         }
@@ -789,9 +871,13 @@ pub struct Summary {
 /// What the session saved: (downloads, screenshots) in its day folder since it started.
 pub fn counts(a: &Active) -> (usize, usize) {
     let since = |p: &Path| fs::metadata(p).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_secs() as i64 >= a.started);
-    let files = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && !file_name(p).starts_with('.') && since(p)).count();
-    let shots = files(&a.day.join("Screenshots"));
-    (files(&a.day), shots)
+    // new files in `d` and its subfolders, but not those in `skip`
+    fn files(d: &Path, skip: &Path, since: &dyn Fn(&Path) -> bool) -> usize {
+        let shown = fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != skip && !file_name(p).starts_with('.'));
+        shown.map(|p| if p.is_dir() { files(&p, skip, since) } else { (p.is_file() && since(&p)) as usize }).sum()
+    }
+    let shots_dir = a.day.join("Screenshots");
+    (files(&a.day, &shots_dir, &since), files(&shots_dir, Path::new(""), &since))
 }
 
 /// Pictures in `dir`, oldest first.
@@ -941,7 +1027,7 @@ mod tests {
         let _ = fs::remove_dir_all(&t);
         let (dl, sh) = (t.join("Downloads"), t.join("Pictures/Screenshots"));
         let pics = t.join("Pictures");
-        let srcs = vec![(t.clone(), Src::Sorted), (dl.clone(), Src::Sorted), (pics.clone(), Src::Sorted), (sh.clone(), Src::Shots)];
+        let srcs = vec![(t.clone(), Src::Home), (dl.clone(), Src::Sorted), (pics.clone(), Src::Sorted), (sh.clone(), Src::Shots)];
         let day = t.join("Context/College/Maths/09_Dec_2026");
         fs::create_dir_all(&dl).unwrap();
         fs::create_dir_all(&sh).unwrap();
@@ -985,6 +1071,41 @@ mod tests {
         let off = Active { downloads: false, ..a.clone() };
         fs::write(dl.join("keep.pdf"), "k").unwrap();
         assert_eq!(sort_file(&off, &dl, "keep.pdf", &srcs), None);
+        // a subfolder of Downloads: into the same subfolder, and the new folder goes once empty
+        let papers = dl.join("Papers");
+        fs::create_dir_all(papers.join("Week 3")).unwrap();
+        fs::write(papers.join("Week 3/a.pdf"), "a").unwrap();
+        fs::write(papers.join("b.pdf"), "b").unwrap();
+        assert_eq!(sort_file(&a, &papers.join("Week 3"), "a.pdf", &srcs), Some(day.join("Papers/Week 3/a.pdf")));
+        assert!(!papers.join("Week 3").exists() && papers.exists());
+        assert_eq!(sort_file(&a, &papers, "b.pdf", &srcs), Some(day.join("Papers/b.pdf")));
+        assert!(!papers.exists());
+        // a folder that was there before the session stays, emptied
+        let old_dir = dl.join("Old");
+        fs::create_dir_all(&old_dir).unwrap();
+        let later = Active { started: Local::now().timestamp() + 1, ..a.clone() };
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        fs::write(old_dir.join("c.pdf"), "c").unwrap();
+        assert_eq!(sort_file(&later, &old_dir, "c.pdf", &srcs), Some(day.join("Old/c.pdf")));
+        assert!(old_dir.exists(), "a folder from before the session stays");
+        assert_eq!(counts(&a).0, 9);
+        // home is only watched at its top; hidden folders and projects never
+        fs::create_dir_all(t.join("stuff")).unwrap();
+        fs::write(t.join("stuff/x.pdf"), "x").unwrap();
+        assert_eq!(sort_file(&a, &t.join("stuff"), "x.pdf", &srcs), None);
+        fs::create_dir_all(pics.join(".thumbs")).unwrap();
+        fs::write(pics.join(".thumbs/t.png"), "t").unwrap();
+        assert_eq!(sort_file(&a, &pics.join(".thumbs"), "t.png", &srcs), None);
+        let repo = t.join("Downloads/code/repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/out.o"), "o").unwrap();
+        assert_eq!(sort_file(&a, &repo.join("src"), "out.o", &srcs), None);
+        // the walk: subfolders, not Screenshots (its own source), not hidden or project folders
+        let walked = tree(&pics, &srcs);
+        assert!(walked.contains(&pics) && !walked.contains(&sh) && !walked.contains(&pics.join(".thumbs")));
+        assert!(!tree(&dl, &srcs).iter().any(|d| d.starts_with(&repo)));
+        assert_eq!(tree(&t, &srcs), vec![t.clone()]);
         let _ = fs::remove_dir_all(&t);
     }
 
@@ -1025,6 +1146,14 @@ mod tests {
         assert!(day.join("pic.png").exists());
         assert!(day.join("Screenshots/other tool.png").exists());
         assert!(fs::read_dir(&dl).unwrap().next().is_none(), "Downloads should be empty now");
+        // a folder made after the watcher started, with a subfolder made at once (an unzip)
+        fs::create_dir_all(dl.join("Lab 3/data")).unwrap();
+        fs::write(dl.join("Lab 3/data/r.csv"), "1,2").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        fs::write(dl.join("Lab 3/sheet.pdf"), "p").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert!(day.join("Lab 3/data/r.csv").exists() && day.join("Lab 3/sheet.pdf").exists());
+        assert!(!dl.join("Lab 3").exists(), "the emptied new folder goes");
         // ended: nothing moves
         fs::remove_file(state_file()).unwrap();
         fs::write(dl.join("after.pdf"), "x").unwrap();
