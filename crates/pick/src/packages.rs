@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const W: f64 = 540.0;
 pub const H: f64 = 600.0;
@@ -475,6 +475,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut yielded = false;
     // while Activity shows, a job waiting for you needs no notification
     let mut watch = None;
+    let mut ticked = Instant::now();
     loop {
         if st.tab == Tab::Activity {
             watch.get_or_insert_with(dusk_pkg::watching);
@@ -495,8 +496,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         } else if !asking && yielded && xc.try_grab(win).unwrap_or(false) {
             yielded = false;
         }
-        // a running job's terminal follows closely
-        let wait = if asking || st.job.is_some() { 150 } else { 400 };
+        // a password prompt can come up: notice it (and its going) at once
+        let wait = if yielded || st.clearing || st.job.is_some() || !st.queue.is_empty() { 25 } else { 400 };
         let msg = match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => Msg::Tick,
@@ -511,6 +512,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         match msg {
             Msg::Tick => {
+                // a running job's terminal follows closely; its files aren't read more often
+                if ticked.elapsed() < Duration::from_millis(150) {
+                    continue;
+                }
+                ticked = Instant::now();
                 let before = (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone());
                 refresh_jobs(&mut st);
                 // something finished: the installed list changed

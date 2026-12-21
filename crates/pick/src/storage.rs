@@ -362,7 +362,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         } else if !asking && yielded && xc.try_grab(win).unwrap_or(false) {
             yielded = false;
         }
-        let msg = match rx.recv_timeout(Duration::from_millis(if asking || st.busy.is_some() { 200 } else { 2000 })) {
+        let msg = match rx.recv_timeout(Duration::from_millis(if asking || yielded || st.busy.is_some() { 25 } else { 2000 })) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
                 if st.note.as_ref().is_some_and(|n| n.2.elapsed() > Duration::from_secs(6)) {

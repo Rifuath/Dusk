@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.79.1 | Packages and Storage: the keyboard goes to the password prompt, and comes back after Allow, without a visible lag |
 | 0.79.0 | Packages: an install that can only fail doesn't start. Another package manager running, or no internet, says so instead; a lock left over from a cut-off install can be cleared (c). A failed job stays on the Activity card with its terminal, l full log and r retry; when signatures couldn't be checked, k updates the keyring and tries again |
 | 0.78.0 | Packages: the running job's terminal is in Activity. You see what pacman and yay print and answer their questions there yourself (i to type, it starts typing by itself when one waits, Esc stops); the separate question popups are gone. With the popup closed, a notification says a job is waiting for you and opens it |
 | 0.77.1 | Icons: apps that put their icon in your home folder (like Arke, in ~/.local/share/icons) show it in the launcher, notifications and tray instead of a plain glyph |

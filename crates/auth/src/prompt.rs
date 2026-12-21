@@ -222,15 +222,13 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
-        let ev = match rx.recv_timeout(Duration::from_millis(150)) {
+        // another popup held the keyboard when this opened: keep asking for it, moving mouse or not
+        if !grabbed {
+            grabbed = xc.try_grab(win).unwrap_or(false);
+        }
+        let ev = match rx.recv_timeout(Duration::from_millis(if grabbed { 150 } else { 10 })) {
             Ok(e) => e,
-            Err(RecvTimeoutError::Timeout) => {
-                // another popup held the keyboard when this opened: keep asking for it
-                if !grabbed {
-                    grabbed = xc.try_grab(win).unwrap_or(false);
-                }
-                continue;
-            }
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let mut submit = false;
