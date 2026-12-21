@@ -140,11 +140,16 @@ pub fn lookup(name: &str, size: u32, theme: &str) -> Option<PathBuf> {
             // best directory: scalable first, then closest size
             let mut dirs = info.dirs.clone();
             dirs.sort_by_key(|(_, s, sc)| if *sc { 0 } else { 1 + (*s as i64 - size as i64).unsigned_abs() as u32 });
+            // a theme spreads over every base dir (only one holds index.theme), e.g. apps put
+            // icons in ~/.local/share/icons/hicolor without an index
+            let roots: Vec<PathBuf> = theme_dirs().into_iter().map(|b| b.join(&t)).filter(|r| r.is_dir()).collect();
             for (d, _, _) in &dirs {
-                for ext in ["svg", "png"] {
-                    let p = info.path.join(d).join(format!("{name}.{ext}"));
-                    if p.exists() {
-                        return Some(p);
+                for root in &roots {
+                    for ext in ["svg", "png"] {
+                        let p = root.join(d).join(format!("{name}.{ext}"));
+                        if p.exists() {
+                            return Some(p);
+                        }
                     }
                 }
             }
@@ -269,4 +274,22 @@ pub fn desktop_icon(desktop_id: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_in_a_base_dir_without_index() {
+        let t = std::env::temp_dir().join(format!("dusk-icons-{}", std::process::id()));
+        let (user, sys) = (t.join("user"), t.join("sys"));
+        std::fs::create_dir_all(sys.join("icons/hicolor")).unwrap();
+        std::fs::write(sys.join("icons/hicolor/index.theme"), "[Icon Theme]\nName=Hicolor\nDirectories=48x48/apps\n\n[48x48/apps]\nSize=48\n").unwrap();
+        std::fs::create_dir_all(user.join("icons/hicolor/48x48/apps")).unwrap();
+        std::fs::write(user.join("icons/hicolor/48x48/apps/my.app.png"), b"").unwrap();
+        std::env::set_var("XDG_DATA_HOME", &user);
+        std::env::set_var("XDG_DATA_DIRS", &sys);
+        let got = super::lookup("my.app", 48, "hicolor");
+        std::fs::remove_dir_all(&t).ok();
+        assert_eq!(got, Some(user.join("icons/hicolor/48x48/apps/my.app.png")));
+    }
 }
