@@ -147,8 +147,8 @@ impl<'a> Ctx<'a> {
             "zsh", "zsh-autosuggestions", "zsh-syntax-highlighting", "fzf", "fd",
             // runtime for bar/pickers
             "networkmanager", "dnsmasq", "hostapd", "iw", "pipewire", "pipewire-pulse", "wireplumber", "libpulse", "brightnessctl", "xclip", "udisks2", "rbw", "pacman-contrib",
-            // vsync compositor, files, weather, notifications test tool
-            "picom", "thunar", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop", "unicode-emoji",
+            // vsync compositor, folders opened with your default file manager, weather, notifications test tool
+            "picom", "gnome-themes-extra", "papirus-icon-theme", "dconf", "xdg-utils", "curl", "libnotify", "playerctl", "xsettingsd", "git", "btop", "unicode-emoji",
             // Music: the player, its media keys, and the sound of pages like YouTube
             "mpv", "mpv-mpris", "yt-dlp",
             // libraries the binaries link against

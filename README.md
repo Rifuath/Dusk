@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 0.73.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 0.74.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.jpg)
 
@@ -24,7 +24,7 @@ A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour them
 | ![lock](docs/lock.jpg) |
 
 Everything is native Rust on X11: no JavaScript, no Electron, no GTK/Qt. Regular GTK and Qt
-apps (Thunar, Firefox dialogs…) are themed to match: dark, in your dusk colours and accent.
+apps (file pickers, Firefox dialogs…) are themed to match: dark, in your dusk colours and accent.
 
 **What you get:** a top bar, an app launcher, quick settings, notifications with a now-playing
 card, a lock and login screen, a clipboard history, a screenshot tool, a password vault, file

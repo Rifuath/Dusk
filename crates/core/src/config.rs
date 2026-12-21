@@ -522,7 +522,7 @@ impl Default for BarConfig {
             launchers: vec![
                 l("\u{f018d}", "kitty"),
                 l("\u{f0239}", "firefox"),
-                l("\u{f024b}", "thunar"),
+                l("\u{f024b}", "xdg-open ~"),
                 l("\u{f09ee}", "kitty -e nvim"),
             ],
             context_added: true,
@@ -674,6 +674,11 @@ impl Config {
                     if !s.contains("context_added") {
                         c.bar.add_context();
                     }
+                    // Thunar left the install (0.74.0): its launcher opens your file manager.
+                    // shortcut: a launcher that is exactly "thunar" is always swapped; write "thunar ~" to keep Thunar.
+                    for l in c.bar.launchers.iter_mut().filter(|l| l[1] == "thunar") {
+                        l[1] = "xdg-open ~".into();
+                    }
                     c
                 }
                 Err(e) => {
@@ -730,6 +735,15 @@ pub fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod greeter_sync_tests {
     use super::*;
+
+    #[test]
+    fn thunar_launcher_becomes_the_file_manager() {
+        let p = std::env::temp_dir().join(format!("dusk-thunar-{}.toml", std::process::id()));
+        std::fs::write(&p, "theme = \"dusk\"\ncontext_added = true\n[bar]\nlaunchers = [[\"a\", \"thunar\"], [\"b\", \"thunar ~\"], [\"c\", \"kitty\"]]\n").unwrap();
+        let l: Vec<String> = Config::load_from(&p).bar.launchers.into_iter().map(|[_, c]| c).collect();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(l, ["xdg-open ~", "thunar ~", "kitty"]);
+    }
 
     #[test]
     fn copies_settings_picture_and_face_and_notices_a_new_picture() {

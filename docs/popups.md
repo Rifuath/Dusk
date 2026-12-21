@@ -156,7 +156,7 @@ last 7 days, where `⏎` opens one.
 Files you're carrying from one place to another. Put them on it in any of these ways:
 
 - drag them onto the bar and let go (the context at its left says “Drop to keep”);
-- right-click in Thunar → **Keep on the shelf** (or `dusk-pick shelf FILE…`);
+- `dusk-pick shelf FILE…` from a terminal;
 - `y` in Dusk's file picker, or `i` on the shelf itself.
 
 The shelf only remembers where they are: **nothing moves until you say so**. `mod+Shift+f` opens
@@ -286,7 +286,7 @@ When an app asks for "Choose a folder…", "Open…" or "Save as…" through `ze
 and Tauri apps do when there's no desktop portal, like Craft Anything), Dusk opens its own
 picker. Nothing extra to install: the installer puts a small `zenity` command in
 `/usr/local/bin` that runs `dusk-pick zenity`. If you ever install the real zenity, it takes
-over. Apps with their own picker (Firefox, Thunar, most GTK and Electron apps) keep theirs.
+over. Apps with their own picker (Firefox, most GTK and Electron apps) keep theirs.
 
 Places on the left (Home, Desktop, Documents, Downloads, Pictures, Videos, Music, Context,
 Computer, then plugged-in drives), the folder you're in on the right, folders first. It opens
@@ -325,7 +325,7 @@ internet: it all stays on your Wi-Fi, encrypted (HTTPS with a certificate made o
   nearby. Send **files** (`f`: a small file chooser, `j k` move, `l` open, Space picks, Tab
   done), the text on your **clipboard** (`c`), or **type a message** (`i`, then ⏎ sends it to
   the selected device, Esc stops typing). Pick a device with `j k` / `g G` and ⏎ (or click
-  it). In Thunar, right-click files → **Send with LocalSend**. The other side accepts, and a
+  it), or `dusk-send FILE…` from a terminal. The other side accepts, and a
   notification follows the transfer.
 - **Favourites**: `s` (or the ☆ on a row) stars a device. Favourites stay at the top and show
   even before they're seen on the network (dimmed, "not seen yet"); kept in

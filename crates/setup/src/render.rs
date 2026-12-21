@@ -171,50 +171,9 @@ pub fn write_user(cfg: &Config, hw: &Hw, dry_run: bool) -> std::io::Result<Vec<S
         if set_flat(&config_dir().join("btop/btop.conf"), "color_theme", "\"dusk\"")? {
             log.push("btop: color_theme = dusk".into());
         }
-        if add_thunar_action(&config_dir().join("Thunar/uca.xml"))? {
-            log.push("Thunar: right-click → Send with LocalSend, Keep on the shelf".into());
-        }
     }
     log.push(format!("write {}", Config::path().display()));
     Ok(log)
-}
-
-/// Thunar's right-click actions: id, icon, name, command, what it does.
-const THUNAR: [[&str; 5]; 2] = [
-    ["dusk-send-localsend", "document-send", "Send with LocalSend", "dusk-send %F", "Send to a phone or computer nearby"],
-    ["dusk-shelf-keep", "document-save", "Keep on the shelf", "dusk-pick shelf %F", "Carry it somewhere with the Shelf (mod+Shift+f)"],
-];
-
-fn thunar_action([id, icon, name, command, about]: [&str; 5]) -> String {
-    // (LocalSend sends files, not folders; the shelf takes both)
-    let dirs = if id == "dusk-shelf-keep" { "\t<directories/>\n" } else { "" };
-    format!(
-        "<action>\n\t<icon>{icon}</icon>\n\t<name>{name}</name>\n\t<submenu></submenu>\n\t<unique-id>{id}</unique-id>\n\t<command>{command}</command>\n\t<description>{about}</description>\n\t<range>*</range>\n\t<patterns>*</patterns>\n{dirs}\t<audio-files/>\n\t<image-files/>\n\t<other-files/>\n\t<text-files/>\n\t<video-files/>\n</action>\n"
-    )
-}
-
-/// `uca.xml` with our actions added (the user's own kept). None when they're all there.
-fn with_thunar_actions(old: &str) -> Option<String> {
-    let new: String = THUNAR.into_iter().filter(|a| !old.contains(a[0])).map(thunar_action).collect();
-    if new.is_empty() {
-        return None;
-    }
-    let base = if old.contains("</actions>") { old.to_string() } else { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n</actions>\n".to_string() };
-    let at = base.rfind("</actions>")?;
-    Some(format!("{}{new}{}", &base[..at], &base[at..]))
-}
-
-/// Add them to Thunar's right-click menu. Thunar reads the system default
-/// (Open Terminal Here) only while you have no uca.xml, so a new one starts from that.
-/// Returns whether the file changed.
-pub fn add_thunar_action(path: &std::path::Path) -> std::io::Result<bool> {
-    let old = std::fs::read_to_string(path).or_else(|_| std::fs::read_to_string("/etc/xdg/Thunar/uca.xml")).unwrap_or_default();
-    let Some(new) = with_thunar_actions(&old) else { return Ok(false) };
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(path, new)?;
-    Ok(true)
 }
 
 /// Put `block` between the dusk markers in a gtk.css (replacing the old one), or remove the
@@ -398,7 +357,7 @@ pub fn write_gtk(cfg: &Config) -> std::io::Result<Vec<String>> {
 }
 
 /// `export GTK_THEME=…` line for ~/.xinitrc. GTK_THEME beats every other setting, so GTK3
-/// apps (Thunar…) are dark even if settings.ini / XSETTINGS name a theme that isn't there.
+/// apps (file pickers…) are dark even if settings.ini / XSETTINGS name a theme that isn't there.
 fn gtk_env(cfg: &Config) -> String {
     let g = &cfg.gtk;
     let theme = match g.gtk_theme.as_str() {
@@ -547,16 +506,6 @@ mod tests {
         assert!(!t.contains("{{"), "unrendered token in btop theme");
         assert!(t.contains(MARK));
     }
-    #[test]
-    fn thunar_action_is_added_once() {
-        let stock = "<?xml version=\"1.0\"?>\n<actions>\n<action><name>Open Terminal Here</name></action>\n</actions>\n";
-        let new = with_thunar_actions(stock).unwrap();
-        assert!(new.contains("Open Terminal Here") && new.contains("dusk-send %F"));
-        assert!(new.trim_end().ends_with("</actions>"));
-        assert!(with_thunar_actions(&new).is_none());
-        assert!(with_thunar_actions("").unwrap().contains("<actions>"));
-    }
-
     #[test]
     fn rounded_corners_use_glx() {
         let hw = Hw::empty();

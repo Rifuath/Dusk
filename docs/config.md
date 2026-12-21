@@ -81,7 +81,7 @@ all_monitors = true  # a bar on every monitor
 left = ["logo", "context", "caffeine", "media"]   # "launchers" for app buttons
 center = ["workspaces", "mode", "cpu", "mem", "disk"]
 right = ["theme", "volume", "brightness", "battery", "bluetooth", "wifi", "clock", "quick", "power"]
-launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "thunar"]]   # [glyph, command]
+launchers = [["\U000F018D", "kitty"], ["\U000F0239", "firefox"], ["\U000F024B", "xdg-open ~"]]   # [glyph, command]
 
 [wallpaper]
 path = "~/Pictures/night.gif"

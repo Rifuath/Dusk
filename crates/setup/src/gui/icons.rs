@@ -206,9 +206,9 @@ pub fn page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
     ui.cr.rectangle(area.x - 16.0, area.y, area.w + 32.0, area.h);
     ui.cr.clip();
     let top = area.y - app.icons.scroll;
-    let mut y = title(ui, R { y: top, ..area }, "Apps & icons", "Colours, icon themes and cursors for apps like Thunar and Firefox");
+    let mut y = title(ui, R { y: top, ..area }, "Apps & icons", "Colours, icon themes and cursors for GTK apps like Firefox");
 
-    let cy = row(ui, area, &mut y, "Dusk colours in other apps", "Thunar, file pickers and more follow your theme. Reopen them to see it");
+    let cy = row(ui, area, &mut y, "Dusk colours in other apps", "File pickers and other GTK apps follow your theme. Reopen them to see it");
     ui.toggle("gtkcolors", right(area), cy, &mut app.cfg.gtk.dusk_colors);
     y += 12.0;
 

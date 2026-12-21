@@ -30,7 +30,7 @@
 | `dusk-pkg` | Installs and removes packages in the background for the Packages popup, and asks you when pacman or yay have a question |
 | `dusk-pinentry` | The master-password prompt for the password vault (and anything else that asks through pinentry) |
 | `dusk-auth` | The password prompt when an app needs admin rights (a polkit agent): what's asking, the command, your password |
-| `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or Thunar's right-click menu |
+| `dusk-send` | **LocalSend**: phones and PCs nearby can send you files (you Accept in a notification; they land in Downloads sorted by kind), and you send to them from a popup or `dusk-send FILE…` |
 | `dusk-wall` | Animated GIF wallpaper (or a static png/jpg), light enough to leave on |
 | `dusk-greet` | Login screen for greetd: the lock screen's look on a display of its own (your wallpaper, picture and name, accent password field, Sleep / Restart / Shut Down), or the text console; falls back to the text one if the display can't start |
 | `dusk-lock` | Lock screen laid out like a Mac's: your wallpaper, round profile picture and name in the middle, a status line top-right, a password field that shakes when wrong, now playing; checks your password through PAM |

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.74.0 | Install: Thunar is no longer installed, and Dusk no longer adds its right-click actions. The folder launcher on the bar opens your default file manager (`xdg-open ~`); a launcher that was exactly `thunar` becomes that. Thunar already installed stays (`sudo pacman -Rns thunar` removes it) |
 | 0.73.0 | Drives: the bar mounts a USB stick or SD card as soon as it's plugged in, and ones already in at login, so file managers like Arke see it (one "connected · mounted at" notification). Settings › System › Auto-mount USB drives turns it off |
 | 0.72.2 | Sessions: files saved in a subfolder of Downloads, Desktop, Documents, Pictures, Videos or Music move too, into the same subfolder of the day's folder; a folder made during the session goes once emptied. Hidden folders and projects (a folder holding .git) are never touched |
 | 0.72.1 | Settings › Displays: the Refresh rate row shows with the Best resolution too (it lists that resolution's rates) |

@@ -62,9 +62,9 @@ reloads in place.
   they can open it; *Other apps…* shows the rest, and *Automatic* leaves it to the system again.
   A choice is saved at once, in `~/.config/mimeapps.list`, which `xdg-open` and every app read
   (so no Apply, and Undo doesn't cover it). When an app can't open all of a kind's types, the
-  others stay where they were, and the row says so. Terminal apps like Vim open from Thunar,
-  but usually not from links in other apps.
-- **Apps & icons:** GTK apps (Thunar, file pickers…) follow your dusk theme and accent through
+  others stay where they were, and the row says so. Terminal apps like Vim open from a file
+  manager, but usually not from links in other apps.
+- **Apps & icons:** GTK apps (file pickers, Firefox dialogs…) follow your dusk theme and accent through
   a generated layer in `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css` (your own rules there
   are kept); your installed icon themes as cards with sample icons; click one to use it.
   "Get more" downloads Papirus, Tela (incl. pink), Colloid, Qogir, Fluent, WhiteSur, Kora,
