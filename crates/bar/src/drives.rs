@@ -3,7 +3,8 @@
 //! the main bar also notifies when one is plugged in, mounted and unmounted.
 //!
 //! Mounting and ejecting go through `udisksctl` (udisks2), which lets you do it without a
-//! password; without it the icon still shows drives you mount yourself.
+//! password; without it the icon still shows drives you mount yourself. With
+//! `panels.auto_mount` the main bar mounts a drive as soon as it's plugged in (and at login).
 
 use std::path::Path;
 
@@ -128,6 +129,18 @@ pub fn scan() -> Vec<Drive> {
         out.push(Drive { dev, name, parts });
     }
     out
+}
+
+/// Mount every unmounted partition of a drive (udisksctl, no password for removable media),
+/// waiting for each. Partitions it can't mount (no filesystem, no udisks) are left as they are.
+pub fn mount_all(d: &Drive) {
+    for p in d.parts.iter().filter(|p| p.mount.is_none()) {
+        let _ = std::process::Command::new("udisksctl")
+            .args(["mount", "--no-user-interaction", "-b", &format!("/dev/{}", p.name)])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 /// Notifications for what changed between two scans (plugged in, mounted, unmounted).

@@ -1033,19 +1033,31 @@ fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64, ctx: bool) {
     });
 }
 
-/// Watch removable drives (a few small sysfs reads every 2 s). `notify`: send a notification
-/// when one is plugged in, mounted or unmounted.
+/// Watch removable drives (a few small sysfs reads every 2 s). `notify` (the main bar): send a
+/// notification when one is plugged in, mounted or unmounted, and mount new drives if
+/// `panels.auto_mount` is on (read when a drive appears, so the switch works without a restart).
 fn spawn_drives(tx: Sender<Msg>, notify: bool) {
+    let auto = move || notify && Config::load().panels.auto_mount;
     std::thread::spawn(move || {
         let mut last = drives::scan();
+        if auto() && last.iter().any(|d| d.parts.iter().any(|p| p.mount.is_none())) {
+            last.iter().for_each(drives::mount_all);
+            last = drives::scan();
+        }
         if tx.send(Msg::Drives(last.clone())).is_err() {
             return;
         }
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let now = drives::scan();
+            let mut now = drives::scan();
             if now == last {
                 continue;
+            }
+            // mount what was just plugged in, so it's one "connected · mounted at" notification
+            let new: Vec<&drives::Drive> = now.iter().filter(|d| !last.iter().any(|b| b.dev == d.dev)).collect();
+            if !new.is_empty() && auto() {
+                new.into_iter().for_each(drives::mount_all);
+                now = drives::scan();
             }
             if notify {
                 for (title, body) in drives::changes(&last, &now) {

@@ -349,11 +349,13 @@ pub struct PanelsConfig {
     pub notify_history: bool,
     /// Count the time in each app for Your day (mod+Shift+t).
     pub screen_time: bool,
+    /// The bar mounts USB drives and SD cards as soon as they're plugged in (and at login).
+    pub auto_mount: bool,
 }
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true }
     }
 }
 

@@ -2405,6 +2405,9 @@ fn page_system(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         ui.f.body.draw_clipped(ui.cr, v, area.x + 120.0, cy, area.w - 120.0, ui.p.text);
     }
     y += card.h + 14.0;
+    let cy = row(ui, area, &mut y, "Auto-mount USB drives", "Mount USB sticks and SD cards as soon as they're plugged in");
+    ui.toggle("automount", right(area), cy, &mut app.cfg.panels.auto_mount);
+    y += 12.0;
     section(ui, area, &mut y, "Password");
     y -= 18.0;
     ui.text_input("sudo", R::new(area.x - 12.0, y + 18.0, 220.0, 32.0), &mut app.password, "your login password", true);

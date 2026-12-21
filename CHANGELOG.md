@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.73.0 | Drives: the bar mounts a USB stick or SD card as soon as it's plugged in, and ones already in at login, so file managers like Arke see it (one "connected · mounted at" notification). Settings › System › Auto-mount USB drives turns it off |
 | 0.72.2 | Sessions: files saved in a subfolder of Downloads, Desktop, Documents, Pictures, Videos or Music move too, into the same subfolder of the day's folder; a folder made during the session goes once emptied. Hidden folders and projects (a folder holding .git) are never touched |
 | 0.72.1 | Settings › Displays: the Refresh rate row shows with the Best resolution too (it lists that resolution's rates) |
 | 0.72.0 | Settings › Displays: monitors on or off, resolution, refresh rate, place and the main one, and a scale for the session. A changed setup asks to be kept and goes back by itself after 15 s; after Apply the bar and wallpaper follow the new layout |
