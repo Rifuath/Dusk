@@ -343,6 +343,8 @@ pub struct PanelsConfig {
     pub click_sound: String,
     /// A short chime when a notification pops up.
     pub notify_sound: bool,
+    /// How loud it is, 0 to 100, whatever the main volume (but never louder than that).
+    pub notify_volume: u8,
     /// That chime: a sound file (wav, ogg, flac); empty = Dusk's own.
     pub notify_sound_file: String,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
@@ -359,7 +361,7 @@ pub struct PanelsConfig {
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_tone: "ratchet".into(), click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_tone: "ratchet".into(), click_sound: String::new(), notify_sound: true, notify_volume: 100, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
     }
 }
 
@@ -710,6 +712,17 @@ impl Config {
         }
         let body = format!("# dusk settings — edit with the Dusk Settings app (run `dusk`), or by hand.\n\n{}", self.to_toml());
         std::fs::write(p, body)
+    }
+
+    /// Change a setting in the file. One with a mistake in it is left alone: it loads as the
+    /// defaults, and saving those would lose everything else.
+    pub fn change(f: impl FnOnce(&mut Config)) -> std::io::Result<()> {
+        if let Some(e) = std::fs::read_to_string(Self::path()).ok().and_then(|s| toml::from_str::<Config>(&s).err()) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("config.toml has a mistake in it: {}", e.message())));
+        }
+        let mut c = Self::load();
+        f(&mut c);
+        c.save()
     }
 
     /// "JetBrainsMono Nerd Font 9" → ("JetBrainsMono Nerd Font", 9.0)

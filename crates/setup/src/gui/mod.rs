@@ -2317,6 +2317,12 @@ fn page_sound(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Sound", "Chimes, clicks and the volume popup");
     let cy = row(ui, area, &mut y, "Notification sound", "A short chime when a notification pops up");
     ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
+    let cy = row(ui, area, &mut y, "Notification volume", "The same at any main volume, never above it");
+    let mut v = app.cfg.panels.notify_volume as f64;
+    if ui.slider("nvol", R::new(right(area) - 260.0, cy - 6.0, 200.0, 12.0), &mut v, 0.0, 100.0, 5.0) {
+        app.cfg.panels.notify_volume = v as u8;
+    }
+    ui.text_right(&ui.f.bold, &format!("{v:.0} %"), right(area), cy, ui.p.text);
     let cy = row(ui, area, &mut y, "Notification sound file", "A wav, ogg or flac file");
     ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
     let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys, and Caps Lock");

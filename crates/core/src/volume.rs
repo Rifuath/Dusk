@@ -173,7 +173,7 @@ pub fn note_sound() {
     play(Sound::Note);
 }
 
-/// Play a chime in the background, at the volume you have.
+/// Play a chime in the background: a ring at the volume you have, a notification at its own.
 fn play(s: Sound) {
     let cfg = Config::load().panels;
     let own = match s {
@@ -183,10 +183,17 @@ fn play(s: Sound) {
     };
     let Some(file) = own.or_else(|| sound_file(s)) else { return };
     // muted / 0 %: nothing can be heard
-    if matches!(get(), Some((_, true)) | Some((0, _))) {
+    let now = get();
+    if matches!(now, Some((_, true)) | Some((0, _))) {
         return;
     }
-    play_file(&file, 1.0);
+    let gain = match s {
+        Sound::Ring => 1.0,
+        Sound::Note => gear::gain_to(cfg.notify_volume as f64, now.map_or(0.0, |(v, _)| v as f64)),
+    };
+    if gain > 0.0 {
+        play_file(&file, gain);
+    }
 }
 
 /// Play a sound file in the background, turned down to `gain` (0–1).

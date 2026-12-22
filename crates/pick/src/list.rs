@@ -42,7 +42,7 @@ fn height(l: &Lay, spec: &sources::Spec) -> u16 {
 
 /// The audio picker's level: from here, this long.
 const SLIDER: (f64, f64) = (EDGE, TOP + 7.0);
-/// The level in an app's row: from here, this long.
+/// The level in a row (an app's, the notifications'): from here, this long.
 const APP_SLIDER: (f64, f64) = (170.0, 110.0);
 /// The launcher's tabs.
 const TABS_W: f64 = 300.0;
@@ -656,7 +656,7 @@ fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str, nvidia: bool) -> bool {
     if ui.busy {
         return true;
     }
-    // an app that's playing has nothing to choose, only its level
+    // an app that's playing (or the notifications) has nothing to choose, only its level
     if ui.shown.get(ui.sel).is_some_and(|&i| ui.items[i].level.is_some()) {
         return true;
     }
@@ -819,12 +819,12 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
     true
 }
 
-/// The row of an app that's playing, under the mouse.
+/// The row with its own level (an app's, the notifications'), under the mouse.
 fn app_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
     row_at(ui, x, y).filter(|&r| ui.items[ui.shown[r]].level.is_some())
 }
 
-/// One step quieter or louder: the lit app, or everything.
+/// One step quieter or louder: the lit row's level, or everything.
 fn volume_step(ui: &mut Ui, up: bool) {
     let app = ui.shown.get(ui.sel).map(|&i| &ui.items[i]).and_then(|it| Some((it.id.clone(), it.level?.to())));
     let Some((id, v)) = app else { return sources::volume_step(up) };
@@ -844,7 +844,11 @@ fn set_level(ui: &mut Ui, id: &str, v: f64, held: bool) {
         &mut ui.vol_at
     } else {
         let Some(at) = ui.items.iter_mut().find(|i| i.id == id).and_then(|i| i.level.as_mut()) else { return };
-        sources::set_app(id, v);
+        if id == sources::NOTES {
+            sources::set_notes(v);
+        } else {
+            sources::set_app(id, v);
+        }
         at
     };
     if held {
@@ -950,7 +954,8 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         if let Some(at) = &it.level {
             k.one(&cr, 48.0, cy, APP_SLIDER.0 - 48.0 - 16.0, &it.label, s);
             k.level(&cr, APP_SLIDER.0, cy, APP_SLIDER.1, at.now() / 100.0, p.accent, true);
-            k.right(&cr, &format!("{:.0} %", at.to()), w - EDGE, cy, k.quiet_on(s));
+            let said = if it.detail.is_empty() { format!("{:.0} %", at.to()) } else { it.detail.clone() };
+            k.right(&cr, &said, w - EDGE, cy, k.quiet_on(s));
             continue;
         }
         let (t, c) = if it.active { ("in use".to_string(), p.peach) } else { (it.detail.clone(), k.quiet_on(s)) };
@@ -1226,10 +1231,12 @@ mod launcher_tests {
         assert_eq!(u.tab, Tab::All, "no hidden apps left: back to All");
     }
 
-    /// The audio popup with two apps playing, in both themes: on a device, and on an app.
+    /// The audio popup with two apps playing, in both themes: on a device, an app and the
+    /// notifications (also with their sound switched off).
     /// DUSK_AUDIO_PNG=dir cargo test -p dusk-pick launcher_tests::sound_picture
     #[test]
     fn sound_picture() {
+        use dusk_core::config::PanelsConfig;
         let Ok(out) = std::env::var("DUSK_AUDIO_PNG") else { return };
         for theme in ["manhattan", "mocha"] {
             let cfg = Config { theme: theme.into(), ..Config::load() };
@@ -1238,6 +1245,7 @@ mod launcher_tests {
             let row = |icon, label: &str, image: &str, level: Option<f64>| Item { image: image.into(), level: level.map(Glide::at), ..Item::new(icon, u.pal.overlay2, label) };
             let head = |label: &str| Item { header: true, ..row("", label, "", None) };
             u.items = vec![
+                sources::notes_row(&PanelsConfig { notify_volume: 60, ..Default::default() }, &u.pal),
                 head("PLAYING"),
                 row("\u{f075a}", "Firefox", "firefox", Some(40.0)),
                 row("\u{f075a}", "A player with a long name", "", Some(100.0)),
@@ -1250,8 +1258,11 @@ mod launcher_tests {
             u.lay = lay(Kind::Audio, &u.spec);
             (u.w, u.h) = (u.spec.width, height(&u.lay, &u.spec));
             refilter(&mut u);
-            for (name, sel) in [("device", 4), ("app", 1)] {
+            for (name, sel) in [("device", 5), ("app", 2), ("notifications", 0), ("off", 0)] {
                 u.sel = sel;
+                if name == "off" {
+                    u.items[0] = sources::notes_row(&PanelsConfig { notify_volume: 60, notify_sound: false, ..Default::default() }, &u.pal);
+                }
                 paint_list(&mut u).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/sound-{theme}-{name}.png")).unwrap()).unwrap();
             }
         }

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.93.0 | Notifications have their own volume: a slider first in the audio popup and in Settings → Sound (`notify_volume`). The chime is as loud as that at any main volume, never louder than it, and plays once when you let go |
 | 0.92.0 | The bar makes room: the workspaces stay in the exact middle of the screen, and the song title uses what's left beside them (up to 48 characters). When the left side fills up, the title gets shorter and then goes, then a timer's words (its countdown stays), then long names end in “…” |
 | 0.91.0 | Volume per app: the audio popup lists what's playing, each app with its own slider from 0 to 100 % of the main volume, remembered for the next time it plays |
 | 0.90.0 | The volume and brightness icons move with the level: the speaker's waves open and close and mute draws a line across it; the sun's rays grow and it turns like a gear |

@@ -30,6 +30,7 @@ units = "c"
 notifications = true
 notify_timeout = 6
 media_card = true
+notify_volume = 100     # how loud the chime is, 0–100, at any main volume (never louder than it)
 osd = true              # volume / brightness popup
 volume_sound = true     # a tone for each volume / brightness step
 click_tone = "ratchet"  # which one: ratchet, dial, watch

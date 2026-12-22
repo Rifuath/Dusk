@@ -43,7 +43,13 @@ pub fn tick(name: &str, at: f64) -> Vec<f32> {
 /// How much to turn a tone down (0–1) so it's equally loud at any volume `pct`. (Volumes are
 /// cubic: 50 % is an eighth of the signal.)
 pub fn gain(pct: f64) -> f64 {
-    (LEVEL / pct.max(1.0)).powi(3).min(1.0)
+    gain_to(LEVEL, pct)
+}
+
+/// The same for a sound that should be as loud as the volume `level` makes it. (It's never
+/// turned up: under `level` it follows the volume down.)
+pub fn gain_to(level: f64, pct: f64) -> f64 {
+    (level / pct.max(1.0)).powi(3).min(1.0)
 }
 
 /// `ms` of decaying `modes` (Hz, strength, decay in ms) with a burst of noise (strength, decay).
@@ -90,6 +96,18 @@ mod tests {
         assert_eq!(gain(20.0), 1.0);
         assert_eq!(gain(0.0), 1.0);
         assert!(out(20.0) < out(LEVEL));
+    }
+
+    #[test]
+    fn notifications_have_their_own_level() {
+        let out = |level: f64, pct: f64| gain_to(level, pct) * (pct / 100.0).powi(3);
+        for pct in [200.0, 100.0, 60.0] {
+            assert!((out(60.0, pct) / 0.6f64.powi(3) - 1.0).abs() < 1e-9, "60 % with the volume at {pct} %");
+        }
+        // never louder than the volume you have, and 0 is silent
+        assert_eq!(gain_to(60.0, 30.0), 1.0);
+        assert_eq!(gain_to(100.0, 100.0), 1.0);
+        assert_eq!(gain_to(0.0, 200.0), 0.0);
     }
 
     #[test]

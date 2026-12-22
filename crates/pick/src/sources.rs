@@ -3,10 +3,11 @@
 
 use dusk_core::sys::{self, nmcli_fields, output, run_ok};
 use dusk_core::ui::Glide;
-use dusk_core::{Palette, Rgb};
+use dusk_core::{Config, Palette, Rgb};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -30,7 +31,8 @@ pub struct Item {
     pub extra: String,
     /// Freedesktop icon name or path (apps); drawn instead of `icon` when it resolves.
     pub image: String,
-    /// An app that's playing: its share of the main volume, 0 to 100 (`id`: its streams).
+    /// A row with its own slider, 0 to 100: an app that's playing (its share of the main
+    /// volume; `id`: its streams), or the notifications (`NOTES`).
     pub level: Option<Glide>,
 }
 
@@ -386,10 +388,58 @@ pub fn set_app(streams: &str, pct: f64) {
     });
 }
 
+/// The id of the notifications' row.
+pub const NOTES: &str = "notifications";
+/// Their new level and when it last moved, until it's kept.
+static NOTE_LEVEL: Mutex<Option<(Instant, f64)>> = Mutex::new(None);
+/// Not moved for this long (more than a held key's first wait): that's the level you want.
+const STILL: Duration = Duration::from_millis(500);
+
+/// Set how loud notifications are (0 to 100): kept, and heard once, when you've stopped.
+pub fn set_notes(pct: f64) {
+    let mut level = NOTE_LEVEL.lock().unwrap_or_else(|e| e.into_inner());
+    if level.replace((Instant::now(), pct)).is_some() {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        let mut level = NOTE_LEVEL.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((at, pct)) = *level else { return };
+        let left = STILL.saturating_sub(at.elapsed());
+        if left.is_zero() {
+            *level = None;
+            return keep_notes(pct);
+        }
+        drop(level);
+        std::thread::sleep(left);
+    });
+}
+
+fn keep_notes(pct: f64) {
+    match Config::change(|c| c.panels.notify_volume = pct.round() as u8) {
+        Ok(()) => dusk_core::volume::note_sound(),
+        Err(e) => {
+            run_ok("notify-send", &["-a", "Sound", "-i", "dialog-error", "Couldn’t save the notification volume", &e.to_string()]);
+        }
+    }
+}
+
 /// Before the program ends: let the last level arrive.
 pub fn finish() {
+    if let Some((_, pct)) = NOTE_LEVEL.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        keep_notes(pct);
+    }
     while APPS.lock().unwrap_or_else(|e| e.into_inner()).0 {
         std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+pub fn notes_row(cfg: &dusk_core::config::PanelsConfig, p: &Palette) -> Item {
+    Item {
+        id: NOTES.into(),
+        level: Some(Glide::at(cfg.notify_volume.min(100) as f64)),
+        // (switched off in Settings → Sound)
+        detail: if cfg.notify_sound { String::new() } else { "off".into() },
+        ..Item::new("\u{f009a}", p.overlay2, "Notifications")
     }
 }
 
@@ -446,6 +496,7 @@ fn audio(p: &Palette) -> Vec<Item> {
     if !apps.is_empty() {
         out.splice(0..0, std::iter::once(Item::header("PLAYING", p)).chain(apps));
     }
+    out.insert(0, notes_row(&Config::load().panels, p));
     out
 }
 

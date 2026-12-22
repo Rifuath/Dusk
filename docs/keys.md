@@ -17,7 +17,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches, Tab the All / Starred tabs, `s` star, `x` hide) |
 | `mod+Shift+n` | quick settings, on the Wi-Fi page |
 | `mod+Shift+b` | quick settings, on the Bluetooth page |
-| `mod+Shift+a` | audio: a slider for each app that's playing, and the output/input picker (`h` / `l` or ←/→ change the volume: the lit app's, or everything's on a device) |
+| `mod+Shift+a` | audio: a slider for notifications and for each app that's playing, and the output/input picker (`h` / `l` or ←/→ change the volume: the lit row's, or everything's on a device) |
 | `mod+c` | clock / calendar / weather panel, top right (see [Popups](popups.md#clock-calendar-and-weather)) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
@@ -70,6 +70,12 @@ An app that's playing has its own slider at the top of the audio popup (`mod+Shi
 of the main volume, so 100 % is as loud as the main volume and never louder. Light it with `k` and
 press `h` / `l`, scroll on it, or drag it. It's remembered for the next time the app plays, and
 the app's own volume slider (YouTube's, for example) works within it.
+
+Notifications have their own slider there too, first in the list (also in Settings → Sound, or
+`notify_volume`). It's how loud the chime is whatever the main volume: at 60 % it sounds like
+60 %, also with the main volume at 200 %. It can't be louder than the main volume, and muted is
+silent. You hear it once when you stop moving it. Timers and reminders ring at the main volume,
+and a sound an app or a website plays itself follows that app's slider.
 
 Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), copied to the
 clipboard as PNG, and announced with a notification. No extra programs are needed.
