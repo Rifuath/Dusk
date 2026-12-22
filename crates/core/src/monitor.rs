@@ -1,6 +1,6 @@
 //! System monitor numbers (`dusk-pick monitor`): CPU, memory, GPU and network, each with the
 //! apps using most of it. Everything comes from /proc and sysfs as you (no root):
-//! - CPU and memory per app: /proc/<pid>/stat and statm, grouped by program;
+//! - CPU and memory per app: /proc/<pid>/stat and smaps_rollup, grouped by program;
 //! - GPU (Intel, AMD…): each app's engine time in /proc/<pid>/fdinfo (DRM client stats);
 //!   the NVIDIA card is only asked (nvidia-smi) while it's awake, never woken for it;
 //! - network: /proc/net/dev for the total, `ss` for each app's TCP connections (QUIC / UDP
@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// An app (all its processes together) and how much it uses.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +41,9 @@ struct Proc {
     ticks: u64,
 }
 
+/// Adding up what a process shares takes the kernel a while (some 50 ms for all of them).
+const MEM_EVERY: Duration = Duration::from_millis(2500);
+
 pub struct Sampler {
     at: Instant,
     cpu: (u64, u64),
@@ -52,6 +55,9 @@ pub struct Sampler {
     net: (u64, u64),
     socks: HashMap<String, u64>,
     names: HashMap<u32, String>,
+    /// pid -> its memory, looked up again every `MEM_EVERY`
+    mem: HashMap<u32, u64>,
+    mem_at: Instant,
     nv_at: Option<Instant>,
     nv_last: Option<f64>,
     tck: f64,
@@ -94,6 +100,22 @@ fn proc_ticks(pid: u32) -> Option<u64> {
     let rest = &s[s.rfind(')')? + 2..];
     let f: Vec<&str> = rest.split_whitespace().collect();
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+}
+
+/// A process's memory, with what it shares (libraries, a browser's processes among themselves)
+/// divided by how many share it. The kernel only says that of your own processes; of the
+/// others, what's theirs alone.
+fn proc_mem(pid: u32, page: u64) -> Option<u64> {
+    std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok().and_then(|s| parse_pss(&s)).or_else(|| {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
+        let mut f = s.split_whitespace().skip(1).map_while(|x| x.parse::<u64>().ok());
+        let (resident, shared) = (f.next()?, f.next()?);
+        Some(resident.saturating_sub(shared) * page)
+    })
+}
+
+fn parse_pss(rollup: &str) -> Option<u64> {
+    Some(rollup.lines().find_map(|l| l.strip_prefix("Pss:"))?.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
 }
 
 fn meminfo() -> (u64, u64) {
@@ -203,6 +225,8 @@ impl Sampler {
             net: net_bytes(),
             socks: HashMap::new(),
             names: HashMap::new(),
+            mem: HashMap::new(),
+            mem_at: Instant::now(),
             nv_at: None,
             nv_last: None,
             tck: tck.max(1.0),
@@ -232,6 +256,10 @@ impl Sampler {
         let mut cpu_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
         let mut mem_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
         let mut procs = HashMap::new();
+        if self.mem_at.elapsed() >= MEM_EVERY {
+            self.mem.clear();
+            self.mem_at = Instant::now();
+        }
         for &pid in &all {
             let Some(t) = proc_ticks(pid) else { continue };
             let name = self.name(pid);
@@ -241,17 +269,16 @@ impl Sampler {
                 e.0 += pct;
                 e.1.push(pid);
             }
-            // memory: resident pages
-            if let Some(rss) = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok()) {
-                if rss > 0 {
-                    let e = mem_by.entry(name).or_default();
-                    e.0 += (rss * self.page) as f64;
-                    e.1.push(pid);
-                }
+            let mem = *self.mem.entry(pid).or_insert_with(|| proc_mem(pid, self.page).unwrap_or(0));
+            if mem > 0 {
+                let e = mem_by.entry(name).or_default();
+                e.0 += mem as f64;
+                e.1.push(pid);
             }
             procs.insert(pid, Proc { ticks: t });
         }
         self.names.retain(|p, _| procs.contains_key(p));
+        self.mem.retain(|p, _| procs.contains_key(p));
         self.drm_fds.retain(|p, _| procs.contains_key(p));
         self.procs = procs;
         out.cpu_top = top(cpu_by, 3, 0.05);
@@ -379,6 +406,8 @@ mod tests {
         let (dev, id, eng) = parse_fdinfo(fi).unwrap();
         assert_eq!((dev.as_str(), id.as_str(), eng["render"]), ("0000:00:02.0", "65", 1997515184));
         assert!(parse_fdinfo("pos:\t0\n").is_none());
+        assert_eq!(parse_pss("55e-7ff ---p 00000000 00:00 0 [rollup]\nRss:  5120 kB\nPss:  2048 kB\nPss_Anon:  12 kB\n"), Some(2048 * 1024));
+        assert_eq!(parse_pss(""), None); // a kernel thread
         assert_eq!(pick_name(Some("firefox"), || "Isolated Web Co".into()), "firefox");
         assert_eq!(pick_name(Some("2.1.339"), || "claude".into()), "claude");
         assert_eq!(pick_name(None, || "kworker/0:1".into()), "kworker/0:1");
