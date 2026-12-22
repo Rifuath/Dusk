@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.96.1 | The song title stays on the bar beside a long reminder: the reminder gets shorter first, then the title (down to 12 letters, scrolling), then previous and next go. The pause button always stays. A timer that rang drops “: time is up” when it's tight, and a long name can't push “in 5 min” out any more |
 | 0.96.0 | The networks in the Wi-Fi popup have the bar's icon too: three arcs for the signal, and a small lock on the ones that ask for a password |
 | 0.95.0 | The lock and login screens have the bar's Wi-Fi icon: three arcs that show the signal, crossed out when not connected |
 | 0.94.0 | The bar's Wi-Fi icon has three arcs that show the signal, like bars: one is weak, two is medium, three is strong. It's crossed out when Wi-Fi is off or not connected |

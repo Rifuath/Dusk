@@ -59,6 +59,8 @@ impl What {
 pub struct Thing {
     pub what: What,
     pub text: String,
+    /// What follows the text and isn't cut with it: ": time is up", " in 5 min".
+    pub tail: String,
     /// The short figure ("4:12", "62%"): bold in front of the text, alone on a chip.
     pub value: String,
     pub percent: Option<u8>,
@@ -68,14 +70,14 @@ pub struct Thing {
 
 impl Thing {
     pub fn new(what: What, text: impl Into<String>) -> Thing {
-        Thing { what, text: text.into(), value: String::new(), percent: None, snooze: None }
+        Thing { what, text: text.into(), tail: String::new(), value: String::new(), percent: None, snooze: None }
     }
 }
 
 pub fn most_urgent_first(st: &State) -> Vec<Thing> {
     let mut v: Vec<Thing> = st.shelf.iter().chain(&st.plans).chain(&st.jobs).cloned().collect();
-    if let crate::CtxShow::Soon(text) = &st.ctx {
-        v.push(Thing::new(What::Class, text.clone()));
+    if let crate::CtxShow::Soon(name, tail) = &st.ctx {
+        v.push(Thing { tail: tail.clone(), ..Thing::new(What::Class, name.clone()) });
     }
     v.sort_by_key(|t| t.what);
     v
@@ -94,11 +96,11 @@ pub fn keep(paths: &[std::path::PathBuf]) -> Thing {
     Thing::new(What::Kept, text)
 }
 
-/// "Mathematics in 5 min", for a class with reminders on.
-pub fn class_soon(at: NaiveDateTime) -> Option<String> {
+/// "Mathematics" and " in 5 min", for a class with reminders on.
+pub fn class_soon(at: NaiveDateTime) -> Option<(String, String)> {
     let u = ctx::upcoming(at, 1).into_iter().find(|u| u.reminders && u.start > at)?;
     let left = (u.start - at).num_seconds();
-    (left <= SOON).then(|| format!("{} in {}", u.session, now::span(left)))
+    (left <= SOON).then(|| (u.session, format!(" in {}", now::span(left))))
 }
 
 pub fn transfers() -> Vec<Thing> {
@@ -116,8 +118,8 @@ fn look(plans: &[Plan], at: i64) -> (Vec<Thing>, Option<i64>) {
         let left = p.left(at);
         let percent = Some((p.gone(at) * 100.0) as u8);
         let (thing, next) = if p.rang {
-            let text = if p.timer() { format!("{}: time is up", p.text) } else { p.text.clone() };
-            (Some(Thing { snooze: Some(p.id), ..Thing::new(What::Rang, text) }), None)
+            let tail = if p.timer() { ": time is up" } else { "" }.into();
+            (Some(Thing { snooze: Some(p.id), tail, ..Thing::new(What::Rang, p.text.clone()) }), None)
         } else if p.paused.is_some() {
             (Some(Thing { value: now::countdown(left), percent, ..Thing::new(What::Paused, p.text.clone()) }), None)
         } else if p.timer() && left < 3600 {
@@ -126,7 +128,7 @@ fn look(plans: &[Plan], at: i64) -> (Vec<Thing>, Option<i64>) {
             // minutes are enough for a long one
             (Some(Thing { value: now::span(left), percent, ..Thing::new(What::Timer, p.text.clone()) }), Some((left - 1) % 60 + 1))
         } else if left <= SOON {
-            (Some(Thing::new(What::Soon, format!("{} in {}", p.text, now::span(left)))), Some(if left <= 60 { 1 } else { (left - 1) % 60 + 1 }))
+            (Some(Thing { tail: format!(" in {}", now::span(left)), ..Thing::new(What::Soon, p.text.clone()) }), Some(if left <= 60 { 1 } else { (left - 1) % 60 + 1 }))
         } else {
             // a look each minute: the clock doesn't run while the laptop sleeps
             (None, Some((left - SOON).min(60)))
@@ -203,7 +205,7 @@ mod tests {
         let plan = |text: &str, kind: Kind, at: i64| Plan { text: text.into(), kind, at, set: 0, ..Plan::default() };
         let texts = |v: &[Plan], at: i64| {
             let (t, w) = look(v, at);
-            (t.into_iter().map(|t| format!("{} {}", t.text, t.value).trim_end().to_string()).collect::<Vec<_>>(), w)
+            (t.into_iter().map(|t| format!("{}{} {}", t.text, t.tail, t.value).trim_end().to_string()).collect::<Vec<_>>(), w)
         };
         assert_eq!(texts(&[], 0), (vec![], None));
         assert_eq!(texts(&[plan("Tea", Kind::Timer, 300)], 48), (vec!["Tea 4:12".into()], Some(1)));

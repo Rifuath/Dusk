@@ -80,8 +80,8 @@ enum CtxShow {
     #[default]
     Idle,
     Next(String, bool),
-    /// A class about to start: "Mathematics in 5 min".
-    Soon(String),
+    /// A class about to start: "Mathematics", " in 5 min".
+    Soon(String, String),
     Running(String, String),
 }
 
@@ -90,7 +90,7 @@ fn ctx_show() -> CtxShow {
     match ctx::active() {
         Some(a) => CtxShow::Running(a.icon.clone(), a.label()),
         None => match (now::class_soon(ctx::now()), ctx::next_today(ctx::now())) {
-            (Some(t), _) => CtxShow::Soon(t),
+            (Some((name, tail)), _) => CtxShow::Soon(name, tail),
             (_, Some((t, on))) => CtxShow::Next(t, on),
             _ => CtxShow::Idle,
         },
@@ -1259,8 +1259,8 @@ enum Look {
     Now(now::Thing, Vec<now::Thing>),
     Workspaces,
     Windows,
-    /// The music's buttons, then its title in at most this much room (0: only the buttons).
-    Media(f64),
+    /// The music's buttons (pause alone without `skip`), then its title in at most `room` (0: none).
+    Media { room: f64, skip: bool },
 }
 
 const GAP: f64 = 8.0;
@@ -1413,7 +1413,7 @@ impl Bar {
                     }
                     // Normal (no session), with the next class today when there is one
                     CtxShow::Next(text, on) => at_rest(icons::NORMAL, if *on { p.peach } else { quiet }, "Normal", text),
-                    CtxShow::Idle | CtxShow::Soon(_) => at_rest(icons::NORMAL, quiet, "Normal", ""),
+                    CtxShow::Idle | CtxShow::Soon(..) => at_rest(icons::NORMAL, quiet, "Normal", ""),
                 };
                 vec![(l, Some(Action::Picker("ctx")))]
             }
@@ -1457,7 +1457,7 @@ impl Bar {
             }
             "media" => {
                 st.media.as_ref()?;
-                (Look::Media(f64::MAX), None)
+                (Look::Media { room: f64::MAX, skip: true }, None)
             }
             // a package installing in the background: what it's doing; peach when it's
             // waiting for an answer
@@ -1664,9 +1664,9 @@ impl Bar {
                 cells + 4.0 * (st.ws.len() as f64 - 1.0) + 8.0
             }
             Look::Windows => st.wins.len().min(16) as f64 * (ph + 2.0) + 6.0,
-            Look::Media(room) => {
+            Look::Media { room, skip } => {
                 let title = self.title_width(cr, st).min(*room);
-                3.0 * (ph - 2.0) + 16.0 + if title > 0.0 { 10.0 + title } else { 0.0 }
+                (if *skip { 3.0 } else { 1.0 }) * (ph - 2.0) + 16.0 + if title > 0.0 { 10.0 + title } else { 0.0 }
             }
         }
     }
@@ -1676,7 +1676,7 @@ impl Bar {
     fn now_widths(&self, cr: &cairo::Context, t: &now::Thing, rest: &[now::Thing]) -> (f64, f64, Vec<f64>, f64) {
         let loud = matches!(t.what, now::What::Rang | now::What::Drop);
         let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + if t.text.is_empty() { 0.0 } else { 7.0 } };
-        let text = (if loud { &self.bold } else { &self.font }).measure(cr, &truncate(&t.text, 48)).0;
+        let text = (if loud { &self.bold } else { &self.font }).measure(cr, &words(t)).0;
         let button = if t.snooze.is_some() { self.bold.measure(cr, SNOOZE).0 + 14.0 } else { 0.0 };
         let first = PILL_TEXT + value + text + if button > 0.0 { 10.0 + button + 3.0 } else { 11.0 };
         let chips = rest.iter().take(2).map(|o| CHIP_TEXT + self.font.measure(cr, &chip_text(o)).0 + 8.0).collect();
@@ -1741,7 +1741,7 @@ impl Bar {
                     tx += self.bold.draw(cr, &t.value, tx, cy, p.text) + 7.0;
                 }
                 let f = if loud { &self.bold } else { &self.font };
-                f.draw(cr, &truncate(&t.text, 48), tx, cy, if t.value.is_empty() { p.text } else { p.subtext0 });
+                f.draw(cr, &words(t), tx, cy, if t.value.is_empty() { p.text } else { p.subtext0 });
                 if let Some(id) = t.snooze {
                     let (bx, bw) = (x + first - button - 3.0, button);
                     let over = self.hover_hit.is_some_and(|(a, _)| (a - bx).abs() < 0.5);
@@ -1884,12 +1884,13 @@ impl Bar {
                 }
                 return;
             }
-            Look::Media(room) => {
+            Look::Media { room, skip } => {
                 let m = st.media.as_ref().unwrap();
                 let bw = ph - 2.0;
-                let box_w = 3.0 * bw + 16.0;
-                fill_rounded(cr, x, pad, box_w, ph, r, p.surface0);
                 let btns = [(icons::PREV, "previous"), (if m.playing { icons::PAUSE } else { icons::PLAY }, "play-pause"), (icons::NEXT, "next")];
+                let btns = if *skip { &btns[..] } else { &btns[1..2] };
+                let box_w = btns.len() as f64 * bw + 16.0;
+                fill_rounded(cr, x, pad, box_w, ph, r, p.surface0);
                 for (i, (g, cmd)) in btns.iter().enumerate() {
                     let bx = x + 8.0 + i as f64 * bw;
                     // the button under the pointer lights up
@@ -2155,6 +2156,11 @@ impl Bar {
 }
 
 
+/// What the pill says after its figure.
+fn words(t: &now::Thing) -> String {
+    truncate(&t.text, 48) + &t.tail
+}
+
 /// What a chip says: the figure, else the start of the name.
 fn chip_text(t: &now::Thing) -> String {
     if t.value.is_empty() {
@@ -2228,9 +2234,11 @@ fn i3_cmd(c: &str) {
 }
 
 /// A song's title takes up to this much room, and scrolls round (while playing) in less than
-/// it needs. With no room for TITLE_LEAST it isn't shown.
+/// it needs. It's the last thing to go, with TITLE_LEAST letters left.
 const TITLE_CHARS: usize = 48;
 const TITLE_LEAST: usize = 12;
+/// What runs gives up its words down to this many letters before the title gets shorter.
+const WORDS_LEAST: usize = 24;
 /// A name is never cut shorter than this.
 const NAME_LEAST: usize = 12;
 const TITLE_GAP: &str = "     ";
@@ -2265,38 +2273,69 @@ fn scroll_on() {
 }
 
 /// The left side is `over` pixels too long: what gives way, each only if the one before wasn't
-/// enough. The song's title (its width, the least worth showing) gets shorter, then goes; then
-/// the words of what's running, where a figure says enough (never of what rang: it has none);
-/// then the longest names end in "…".
-fn squeeze(mods: &mut [(Look, Option<Action>)], over: f64, (title, least): (f64, f64), width: impl Fn(&Look) -> f64) {
+/// enough. What rang drops ": time is up" (its colour and button say so) and a long reminder gets
+/// shorter; the song's title (its width, the least worth showing) does; previous and next go;
+/// names end in "…"; the words beside a figure go; and last the title, never the pause button.
+fn squeeze(mods: &mut Vec<(Look, Option<Action>)>, over: f64, (title, least): (f64, f64), width: impl Fn(&Look) -> f64) {
     let total = |mods: &[(Look, Option<Action>)]| mods.iter().map(|(l, _)| width(l)).sum::<f64>();
     let goal = total(mods) - over + 0.01;
+    let set = |mods: &mut Vec<(Look, Option<Action>)>, to: f64, with_skip: bool| {
+        for (l, _) in mods.iter_mut() {
+            if let Look::Media { room, skip } = l {
+                (*room, *skip) = (to, with_skip);
+            }
+        }
+    };
+    // the title in the room that's left for it
+    let music = |mods: &mut Vec<(Look, Option<Action>)>, skip: bool| {
+        set(mods, title, skip);
+        let extra = (total(mods) - goal).max(0.0);
+        set(mods, (title - extra).max(least), skip);
+        total(mods) <= goal
+    };
+    // the longest first, a letter at a time
+    let cut = |mods: &mut Vec<(Look, Option<Action>)>, to: usize, all: bool| {
+        for n in (to..48).rev() {
+            if total(mods) <= goal {
+                break;
+            }
+            for (l, _) in mods.iter_mut() {
+                match l {
+                    Look::Now(t, _) => t.text = truncate(&t.text, n),
+                    Look::Context { name, quiet, .. } if all => (*name, *quiet) = (truncate(name, n), truncate(quiet, n)),
+                    _ => {}
+                }
+            }
+        }
+        total(mods) <= goal
+    };
     for (l, _) in mods.iter_mut() {
-        if let Look::Media(room) = l {
-            *room = if title - over >= least { title - over } else { 0.0 };
+        match l {
+            Look::Now(t, _) if t.what == now::What::Rang => t.tail.clear(),
+            _ => {}
         }
     }
-    if total(mods) <= goal {
+    if cut(mods, WORDS_LEAST, false) || music(mods, true) || music(mods, false) {
         return;
     }
-    for (l, _) in mods.iter_mut() {
+    // names give way again after each of these, so none is shorter than it has to be
+    let mut whole = mods.clone();
+    if cut(mods, NAME_LEAST, true) {
+        return;
+    }
+    for (l, _) in whole.iter_mut() {
         match l {
             Look::Now(t, _) if !t.value.is_empty() => t.text.clear(),
             _ => {}
         }
     }
-    for n in (NAME_LEAST..48).rev() {
-        if total(mods) <= goal {
-            return;
-        }
-        for (l, _) in mods.iter_mut() {
-            match l {
-                Look::Context { name, quiet, .. } => (*name, *quiet) = (truncate(name, n), truncate(quiet, n)),
-                Look::Now(t, _) => t.text = truncate(&t.text, n),
-                _ => {}
-            }
-        }
+    mods.clone_from(&whole);
+    if music(mods, false) || cut(mods, NAME_LEAST, true) {
+        return;
     }
+    set(&mut whole, 0.0, false);
+    *mods = whole;
+    cut(mods, NAME_LEAST, true);
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -2382,34 +2421,49 @@ mod tests {
     fn the_left_side_gives_way_in_order() {
         use now::{Thing, What};
         // 7 px a letter, as on the bar: buttons and their title, a name, a figure and its words
+        let letters = |t: &str| 7.0 * t.chars().count() as f64;
         let width = |l: &Look| match l {
-            Look::Media(room) => 85.0 + room.min(280.0),
-            Look::Context { name, .. } => 7.0 * name.chars().count() as f64,
-            Look::Now(t, _) => 7.0 * (t.value.chars().count() + t.text.chars().count()) as f64,
+            Look::Media { room, skip } => (if *skip { 85.0 } else { 39.0 }) + if *room > 0.0 { 10.0 + room.min(280.0) } else { 0.0 },
+            Look::Context { name, .. } => letters(name),
+            Look::Now(t, _) => letters(&t.value) + letters(&words(t)),
             _ => 0.0,
         };
-        let after = |over: f64, what: What, value: &str, words: &str| {
+        // the class, the words, the title's room, all three buttons, and whether it's enough
+        let after = |over: f64, thing: Thing| {
             let name = Look::Context { icon: String::new(), color: Config::default().palette().text, name: "Foundational Mathematics 1".into(), quiet: String::new() };
-            let mut mods = vec![(name, None), (Look::Now(Thing { value: value.into(), ..Thing::new(what, words) }, vec![]), None), (Look::Media(f64::MAX), None)];
+            let mut mods = vec![(name, None), (Look::Now(thing, vec![]), None), (Look::Media { room: f64::MAX, skip: true }, None)];
             let was: f64 = mods.iter().map(|m| width(&m.0)).sum();
             squeeze(&mut mods, over, (280.0, 84.0), width);
-            let saved = was - mods.iter().map(|m| width(&m.0)).sum::<f64>();
+            let enough = was - mods.iter().map(|m| width(&m.0)).sum::<f64>() >= over - 0.1;
             match &mods[..] {
-                [(Look::Context { name, .. }, _), (Look::Now(t, _), _), (Look::Media(title), _)] => (name.clone(), t.text.clone(), *title, saved >= over - 0.1),
+                [(Look::Context { name, .. }, _), (Look::Now(t, _), _), (Look::Media { room, skip }, _)] => (name.clone(), words(t), room.min(280.0).round(), *skip, enough),
                 _ => unreachable!(),
             }
         };
-        let timer = |over| after(over, What::Timer, "6:13", "Wake her up");
-        let all = "Foundational Mathematics 1".to_string();
-        assert_eq!(timer(100.0), (all.clone(), "Wake her up".into(), 180.0, true));
-        assert_eq!(timer(196.0), (all.clone(), "Wake her up".into(), 84.0, true));
-        assert_eq!(timer(197.0), (all.clone(), "Wake her up".into(), 0.0, true));
-        assert_eq!(timer(281.0), (all.clone(), String::new(), 0.0, true));
-        assert_eq!(timer(280.0 + 77.0 + 7.0), ("Foundational Mathematics…"[..].into(), String::new(), 0.0, true));
+        let is = |name: &str, words: &str, title: f64, skip: bool, enough: bool| (name.to_string(), words.to_string(), title, skip, enough);
+        let timer = |over| after(over, Thing { value: "6:13".into(), ..Thing::new(What::Timer, "Wake her up") });
+        let class = "Foundational Mathematics 1";
+        // the title gets shorter, then previous and next go (and it gets that room)
+        assert_eq!(timer(100.0), is(class, "Wake her up", 180.0, true, true));
+        assert_eq!(timer(196.0), is(class, "Wake her up", 84.0, true, true));
+        assert_eq!(timer(197.0), is(class, "Wake her up", 129.0, false, true));
+        assert_eq!(timer(242.0), is(class, "Wake her up", 84.0, false, true));
+        // names, a letter at a time, then the timer's words, and at last the title
+        assert_eq!(timer(249.0), is("Foundational Mathematics…", "Wake her up", 84.0, false, true));
+        assert_eq!(timer(340.0), is("Foundationa…", "Wake her up", 84.0, false, true));
+        assert_eq!(timer(341.0), is("Foundational Mathemat…", "", 84.0, false, true));
+        assert_eq!(timer(418.0), is("Foundational Mathematics…", "", 0.0, false, true));
         // as short as it gets, and it says when that wasn't enough by staying too long
-        assert_eq!(timer(900.0), ("Foundationa…".into(), String::new(), 0.0, false));
-        // what rang keeps its words until names are cut
-        assert_eq!(after(280.0, What::Rang, "", "Tea: time is up"), (all, "Tea: time is up".into(), 0.0, true));
+        assert_eq!(timer(900.0), is("Foundationa…", "", 0.0, false, false));
+
+        // a long reminder gives way before the title: first its ending, once it rang
+        let long = "Remind me to so do that and that and that";
+        let rang = |over| after(over, Thing { tail: ": time is up".into(), ..Thing::new(What::Rang, long) });
+        assert_eq!(rang(5.0), is(class, long, 280.0, true, true));
+        assert_eq!(rang(84.0 + 17.0 * 7.0), is(class, "Remind me to so do that…", 280.0, true, true));
+        assert_eq!(rang(84.0 + 17.0 * 7.0 + 50.0), is(class, "Remind me to so do that…", 230.0, true, true));
+        // when it's due is never cut
+        assert_eq!(after(900.0, Thing { tail: " in 5 min".into(), ..Thing::new(What::Soon, long) }), is("Foundationa…", "Remind me t… in 5 min", 0.0, false, false));
     }
 
     /// DUSK_BAR_PNG=dir cargo test -p dusk-bar bar_picture: the whole bar on two screens
@@ -2421,7 +2475,7 @@ mod tests {
         let session = |name: &str| CtxShow::Running(icons::SCHOOL.into(), format!("College › {name} · 42 min"));
         let timer = thing(What::Timer, "Wake her up", "6:13", Some(45));
         let more = [thing(What::Transfer, "3 photos", "62%", Some(62)), thing(What::Pkg, "obs-studio", "42%", Some(42)), thing(What::Paused, "Focus", "9:00", Some(30))];
-        let rang = |text: &str| Thing { snooze: Some(1), ..thing(What::Rang, text, "", None) };
+        let rang = |text: &str| Thing { snooze: Some(1), tail: ": time is up".into(), ..thing(What::Rang, text, "", None) };
         let song = |label: &str| Some(Media { playing: true, label: label.into() });
         let long = "Ghibli Music Ensemble - Tranquil Melodies";
         // weak, fair, strong, not connected, off
@@ -2431,7 +2485,11 @@ mod tests {
             (CtxShow::Idle, vec![], song("Nujabes - Feather")),
             (session("Foundational Mathematics 1"), vec![timer.clone()], song(long)),
             (session("Foundational Mathematics 1"), [&[timer.clone()], &more[..2]].concat(), song(long)),
-            (session("Foundational Mathematics 1"), [&[rang("Wake her up: time is up")], &more[..2]].concat(), song(long)),
+            (session("Foundational Mathematics 1"), [&[rang("Wake her up")], &more[..2]].concat(), song(long)),
+            // the title used to go in these
+            (session("Foundational Mathematics 1"), vec![rang("Remind me to so do that and that and that"), thing(What::Timer, "Tea", "19:34", Some(25))], song(long)),
+            (session("Foundational Mathematics 1"), vec![thing(What::Timer, "Remind me to so do that and that and that", "0:52", Some(10)), thing(What::Timer, "Tea", "20:31", Some(20))], song(long)),
+            (session("Foundational Mathematics 1"), vec![rang("Remind ma asap"), thing(What::Timer, "Eggs", "0:29", Some(80)), thing(What::Timer, "Tea", "22:09", Some(15))], song(long)),
             (session("Introduction to Academic Writing"), [&[rang("Submit the statistics assignment")], &more[..]].concat(), song(long)),
         ];
         for (theme, w) in [("manhattan", 1920u16), ("manhattan", 1366), ("mocha", 1920), ("mocha", 1366)] {
@@ -2470,6 +2528,9 @@ mod tests {
                 assert!(w < 1920 && i == all.len() - 1 || spans.windows(2).all(|p| p[0].1 <= p[1].0), "{w}: {spans:?}");
                 let ws: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Workspace(_))).collect();
                 if w == 1920 {
+                    // pause and part of the title are always there
+                    let pause = bar.hits.iter().find(|h| matches!(h.action, Action::Media("play-pause")));
+                    assert!(pause.is_none_or(|h| bar.spans.iter().any(|s| s.0 < h.x0 && s.1 >= h.x1 + 90.0)), "{i}: no title");
                     assert!(((ws[0].x0 + ws[ws.len() - 1].x1) / 2.0 - w as f64 / 2.0).abs() <= 1.0);
                 }
             }
@@ -2487,7 +2548,7 @@ mod tests {
         use now::What;
         let thing = |what, text: &str, value: &str, percent| now::Thing { value: value.into(), percent, ..now::Thing::new(what, text) };
         let tea = thing(What::Timer, "Tea", "4:12", Some(62));
-        let rang = now::Thing { snooze: Some(1), ..thing(What::Rang, "Tea: time is up", "", None) };
+        let rang = now::Thing { snooze: Some(1), tail: ": time is up".into(), ..thing(What::Rang, "Tea", "", None) };
         let all = [
             (CtxShow::Idle, vec![]),
             (CtxShow::Next("Writing 7:30 PM".into(), false), vec![]),
@@ -2495,7 +2556,7 @@ mod tests {
             (CtxShow::Idle, vec![tea.clone()]),
             (CtxShow::Idle, vec![thing(What::Transfer, "3 photos to Pixel 8", "62%", Some(62))]),
             (CtxShow::Idle, vec![tea.clone(), thing(What::Transfer, "3 photos", "62%", Some(62)), thing(What::Pkg, "obs-studio · downloading", "42%", Some(42)), thing(What::Paused, "Focus", "9:00", Some(30))]),
-            (CtxShow::Idle, vec![thing(What::Class, "Academic Writing in 5 min", "", None)]),
+            (CtxShow::Idle, vec![now::Thing { tail: " in 5 min".into(), ..thing(What::Class, "Academic Writing", "", None) }]),
             (CtxShow::Idle, vec![thing(What::Drop, "Drop to keep", "", None)]),
             (CtxShow::Idle, vec![rang.clone()]),
             (CtxShow::Idle, vec![rang.clone(), tea.clone(), thing(What::Asking, "gimp · answer needed", "", None)]),
