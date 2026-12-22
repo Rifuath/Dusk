@@ -6,16 +6,16 @@
 //!   1-4 h l Tab   choose what to look at (and sort by)      j k g G   move between the apps
 //!   x x           end the lit app (asks it to quit; the desktop's own programs can't be)
 //!   x             once more when it's still there after 3 seconds: force it
-//!   ⏎             go to the lit app's window
+//!   ⏎             go to the lit app's window                 /         find an app by name
 //!   b             open btop in the terminal                 q Esc     close
 //!
 //! `dusk-pick monitor memory` opens it on memory.
 
-use crate::sources;
+use crate::{list::draw_marked, sources};
 use crate::{place, Args};
 use dusk_core::monitor::{self, rate, App, Sample, Sampler, CPU, GPU, MEM, NET};
 use dusk_core::storage::human;
-use dusk_core::ui::{self, Kit, RowState, EDGE, G_ALERT, INSET};
+use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, G_ALERT, G_SEARCH, INSET};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
@@ -43,10 +43,12 @@ const ROW: f64 = 36.0;
 const SHOWN: usize = 7;
 const COLS: [f64; 4] = [352.0, 428.0, 504.0, W - EDGE];
 const COL_W: f64 = 76.0;
+/// The search field, over the caption.
+const FIELD_W: f64 = 252.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("⏎", "go to its window"), ("h/l", "what to look at"), ("Tab", "the next of the four"), ("g/G", "first, last")]),
-    ("System", &[("1", "CPU"), ("2", "memory"), ("3", "graphics"), ("4", "network"), ("x", "quit it (twice), force"), ("b", "open btop")]),
+    ("System", &[("1", "CPU"), ("2", "memory"), ("3", "graphics"), ("4", "network"), ("/", "find an app"), ("x", "quit it (twice), force"), ("b", "open btop")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -84,6 +86,9 @@ struct St {
     m: usize,
     /// The lit app's name. None: whichever is first.
     sel: Option<String>,
+    /// Only apps with this in their name, and whether it's being typed.
+    q: String,
+    typing: bool,
     top: usize,
     hover: Option<usize>,
     moved: Option<Instant>,
@@ -117,12 +122,34 @@ fn push<T>(q: &mut VecDeque<T>, v: T) {
 }
 
 impl St {
+    /// The apps shown: all, or those found.
+    fn list(&self) -> Vec<&App> {
+        let q = self.q.trim().to_lowercase();
+        self.apps.iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || self.called(&a.name).to_lowercase().contains(&q)).collect()
+    }
+
+    /// The lit row of them.
     fn at(&self) -> usize {
-        self.sel.as_ref().and_then(|n| self.apps.iter().position(|a| a.name == *n)).unwrap_or(0)
+        self.sel.as_ref().and_then(|n| self.list().iter().position(|a| a.name == *n)).unwrap_or(0)
     }
 
     fn lit(&self) -> Option<&App> {
-        self.apps.get(self.at())
+        self.list().get(self.at()).copied()
+    }
+
+    /// Another search: the first one found is lit.
+    fn find(&mut self, q: String) {
+        (self.q, self.sel, self.top) = (q, None, 0);
+    }
+
+    /// Done typing: keep what was found (`all`: show every app again), with the lit one lit.
+    fn found(&mut self, all: bool) {
+        self.typing = false;
+        self.sel = self.lit().map(|a| a.name.clone());
+        if all || self.sel.is_none() {
+            self.q.clear();
+        }
+        self.show();
     }
 
     fn called<'a>(&'a self, app: &'a str) -> &'a str {
@@ -152,10 +179,16 @@ impl St {
         }
     }
 
+    /// The app in row `i`, or in the last one.
+    fn row_name(&self, i: usize) -> Option<String> {
+        let list = self.list();
+        list.get(i.min(list.len().saturating_sub(1))).map(|a| a.name.clone())
+    }
+
     /// Light row `i`.
     fn go(&mut self, i: usize) {
         self.moved = Some(Instant::now());
-        self.sel = self.apps.get(i.min(self.apps.len().saturating_sub(1))).map(|a| a.name.clone());
+        self.sel = self.row_name(i);
         self.show();
     }
 
@@ -217,9 +250,9 @@ impl St {
         }
         // the lit one is gone: the one that took its place
         if self.sel.as_ref().is_some_and(|n| self.apps.iter().all(|a| a.name != *n)) {
-            self.sel = self.apps.get(row.min(self.apps.len().saturating_sub(1))).map(|a| a.name.clone());
+            self.sel = self.row_name(row);
         }
-        self.top = self.top.min(self.apps.len().saturating_sub(SHOWN));
+        self.top = self.top.min(self.list().len().saturating_sub(SHOWN));
         if in_view {
             self.show();
         }
@@ -280,6 +313,7 @@ impl St {
 enum Spot {
     /// A tile, or the caption of its column.
     What(usize),
+    Search,
     Row(usize),
 }
 
@@ -292,7 +326,10 @@ fn spot(x: f64, y: f64, n: usize) -> Option<Spot> {
     if (ui::TOP..ui::TOP + TILE_H).contains(&y) {
         return (0..4).find(|&i| (tile_x(i)..tile_x(i) + TILE_W).contains(&x)).map(Spot::What);
     }
-    if (HEAD - 14.0..HEAD + 14.0).contains(&y) {
+    if (HEAD - FIELD / 2.0..HEAD + FIELD / 2.0).contains(&y) {
+        if (EDGE..EDGE + FIELD_W).contains(&x) {
+            return Some(Spot::Search);
+        }
         return COLS.iter().position(|c| (c - COL_W..*c).contains(&x)).map(Spot::What);
     }
     if y >= LIST && (INSET..W - INSET).contains(&x) {
@@ -410,9 +447,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 let armed = st.armed.take();
                 let at = st.at();
                 match keymap.lookup(e.detail, e.state) {
+                    (key, ctrl) if st.typing => type_key(&mut st, key, ctrl),
+                    (Key::Char('/'), _) => st.typing = true,
                     // Esc keeps the app that was about to quit, or didn't
                     (Key::Escape, _) if armed.is_some() => {}
                     (Key::Escape, _) if st.stuck().is_some() => st.quitting = None,
+                    // back to every app first
+                    (Key::Escape, _) if !st.q.is_empty() => st.found(true),
                     (Key::Escape | Key::Char('q'), _) | (Key::Char('c' | '['), true) => break,
                     (Key::Char('?'), _) => k.open_help(&xc, win, "System", KEYS)?,
                     (Key::Char('b'), false) => {
@@ -446,13 +487,14 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 if x < 0.0 || y < 0.0 || x > W || y > H {
                     break; // click outside closes
                 }
-                match (e.detail, spot(x, y, st.apps.len().min(SHOWN))) {
+                match (e.detail, spot(x, y, st.list().len().min(SHOWN))) {
                     (4, _) => st.top = st.top.saturating_sub(2),
-                    (5, _) => st.top = (st.top + 2).min(st.apps.len().saturating_sub(SHOWN)),
+                    (5, _) => st.top = (st.top + 2).min(st.list().len().saturating_sub(SHOWN)),
                     (1, Some(Spot::What(m))) => {
                         st.armed = None;
                         st.look(m);
                     }
+                    (1, Some(Spot::Search)) => (st.armed, st.typing) = (None, true),
                     (b @ (1 | 3), Some(Spot::Row(r))) => {
                         let armed = st.armed.take();
                         // a click lights it, a second one is Enter
@@ -462,6 +504,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                                 break;
                             }
                         }
+                        st.typing = false;
                         st.go(st.top + r);
                         // right-click: end it (asks first, like x)
                         if b == 3 {
@@ -472,7 +515,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 }
             }
             Msg::X(Event::MotionNotify(e)) => {
-                let row = match spot(e.event_x as f64, e.event_y as f64, st.apps.len().min(SHOWN)) {
+                let row = match spot(e.event_x as f64, e.event_y as f64, st.list().len().min(SHOWN)) {
                     Some(Spot::Row(r)) => Some(r),
                     _ => None,
                 };
@@ -498,6 +541,27 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         i3::I3::connect()?.command(&format!("[con_id={id}] focus"))?;
     }
     Ok(())
+}
+
+/// A key while the search is typed.
+fn type_key(st: &mut St, key: Key, ctrl: bool) {
+    let mut q = st.q.clone();
+    match key {
+        Key::Escape => return st.found(true),
+        Key::Char('c' | '[') if ctrl => return st.found(true),
+        Key::Backspace if q.is_empty() => return st.found(true),
+        Key::Enter => return st.found(false),
+        Key::Down => return st.go(st.at() + 1),
+        Key::Char('n') if ctrl => return st.go(st.at() + 1),
+        Key::Up => return st.go(st.at().saturating_sub(1)),
+        Key::Char('p') if ctrl => return st.go(st.at().saturating_sub(1)),
+        Key::Tab => return st.look((st.m + 1) % 4),
+        Key::Backspace => drop(q.pop()),
+        Key::Char('u') if ctrl => q.clear(),
+        Key::Char(c) if !ctrl => q.push(c),
+        _ => return,
+    }
+    st.find(q);
 }
 
 /// x on an app: the first press asks, the second asks the app to quit, and once it had its
@@ -636,7 +700,9 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     list(cr, k, st);
 
     // ---- the key line
-    if let Some((t, err, _)) = &st.note {
+    if st.typing {
+        k.foot_mode(cr, W, H, ("SEARCH", p.green), &format!("{} of {}", st.list().len(), st.apps.len()), &[("⏎", "done"), ("Esc", "all apps")]);
+    } else if let Some((t, err, _)) = &st.note {
         k.foot(cr, W, H, t, if *err { p.peach } else { p.green }, &[("?", "all keys")]);
     } else if let Some(name) = &st.armed {
         let frees = st.lit().map(|a| amount(MEM, a.uses[MEM])).filter(|t| !t.is_empty()).map(|t| format!(", frees about {t}")).unwrap_or_default();
@@ -651,7 +717,7 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             Some(a) => (format!("{} runs in the background", st.called(&a.name)), k.quiet),
             None => (String::new(), k.quiet),
         };
-        k.foot(cr, W, H, &left, c, &[("x", "quit it"), ("b", "btop"), ("?", "all keys")]);
+        k.foot(cr, W, H, &left, c, &[("x", "quit it"), ("/", "search"), ("b", "btop"), ("?", "all keys")]);
     }
     Ok(())
 }
@@ -771,8 +837,13 @@ fn facts(cr: &cairo::Context, k: &Kit, st: &St, known: Option<&Sample>) {
 
 fn list(cr: &cairo::Context, k: &Kit, st: &St) {
     let (p, m) = (&k.p, st.m);
-    k.caption(cr, EDGE, HEAD, "Apps");
-    if !st.apps.is_empty() {
+    let (apps, at) = (st.list(), st.at());
+    if st.typing || !st.q.is_empty() {
+        k.field(cr, EDGE, HEAD - FIELD / 2.0, FIELD_W, G_SEARCH, &st.q, "an app's name", if st.typing { FieldState::Typing } else { FieldState::Rest });
+    } else if st.apps.is_empty() {
+        k.caption(cr, EDGE, HEAD, "Apps");
+    } else {
+        k.caption(cr, EDGE, HEAD, "Apps");
         k.s.draw(cr, &format!("{} running", st.apps.len()), EDGE + 32.0, HEAD, k.quiet);
     }
     for (i, (name, _)) in WHAT.iter().enumerate() {
@@ -788,17 +859,26 @@ fn list(cr: &cairo::Context, k: &Kit, st: &St) {
         _ => st.full(m),
     };
     let c = colour(p, m);
-    for (r, a) in st.apps.iter().skip(st.top).take(SHOWN).enumerate() {
+    if apps.is_empty() && !st.q.is_empty() {
+        k.f.draw_clipped(cr, &format!("No app called “{}” is running", st.q.trim()), EDGE, LIST + ROW / 2.0, W - EDGE * 2.0, k.quiet);
+    }
+    for (r, a) in apps.iter().skip(st.top).take(SHOWN).enumerate() {
         let y = LIST + r as f64 * ROW;
         let cy = y + ROW / 2.0;
-        let rs = RowState::of(st.at() == st.top + r, st.hover == Some(r));
+        let rs = RowState::of(at == st.top + r, st.hover == Some(r));
         k.row(cr, INSET, y, W - INSET * 2.0, ROW, rs);
         // its ring: how much of all there is; too little for an arc is too little to see
         let share = a.uses[m] / total;
         k.gauge(cr, EDGE + 14.0, cy, 13.0, 2.0, Some(if share < 0.03 { 0.0 } else { share }), c);
         k.f.draw_centered(cr, glyphs::app(&a.name, p).0, EDGE + 14.0, cy, if share < 0.01 { k.quiet_on(rs) } else { c });
         let x = EDGE + 40.0;
-        k.one(cr, x, cy, COLS[0] - COL_W + 16.0 - x, st.called(&a.name), rs);
+        let (room, name) = (COLS[0] - COL_W + 16.0 - x, st.called(&a.name));
+        let marks = sources::match_positions(name, &st.q);
+        if marks.is_empty() {
+            k.one(cr, x, cy, room, name, rs);
+        } else {
+            draw_marked(cr, if rs.lit() { &k.b } else { &k.f }, name, &marks, (x, cy, room), if rs.lit() { p.text } else { p.subtext1 }, p.accent);
+        }
         let asks = match (&st.armed, &st.quitting) {
             (Some(n), _) if *n == a.name && a.pids.len() > 1 => Some((format!("quit {} processes?", a.pids.len()), p.red)),
             (Some(n), _) if *n == a.name => Some(("quit?".to_string(), p.red)),
@@ -818,7 +898,7 @@ fn list(cr: &cairo::Context, k: &Kit, st: &St) {
             f.draw(cr, &t, COLS[i] - w, cy, c);
         }
     }
-    k.scroll(cr, W, LIST, SHOWN as f64 * ROW, st.top, SHOWN, st.apps.len());
+    k.scroll(cr, W, LIST, SHOWN as f64 * ROW, st.top, SHOWN, apps.len());
 }
 
 #[cfg(test)]
@@ -844,6 +924,7 @@ mod tests {
         assert_eq!(spot(tile_x(2) + 5.0, 100.0, 7), Some(Spot::What(2)));
         assert_eq!(spot(tile_x(2) - 4.0, 100.0, 7), None);
         assert_eq!(spot(COLS[1] - 10.0, HEAD, 7), Some(Spot::What(1)));
+        assert_eq!(spot(EDGE + 10.0, HEAD, 7), Some(Spot::Search));
         assert_eq!(spot(100.0, LIST + ROW * 1.5, 7), Some(Spot::Row(1)));
         assert_eq!(spot(100.0, LIST + ROW * 1.5, 1), None);
         assert_eq!(spot(100.0, H - 5.0, 7), None);
@@ -1027,10 +1108,56 @@ mod tests {
         let mut st = minute("firefox", [3.0, 0.0, 24.0, 280e3], 58);
         st.look(GPU);
         save("6-graphics", &st);
+        let mut st = minute("", [0.0; 4], 52);
+        st.typing = true;
+        save("7-search-empty", &st);
+        st.find("i".into());
+        save("7-search", &st);
+        st.typing = false;
+        save("7-search-done", &st);
+        st.find("blender".into());
+        st.typing = true;
+        save("7-search-none", &st);
         let mut st = St::default();
         save("8-opening", &st);
         st.add(Sample { temp: Some(52), load: 0.89, threads: vec![0.0; 12], mem_used: 3_000_000_000, mem_total: 8_100_000_000, apps: apps.iter().map(|(n, u)| app(n, [0.0, u[MEM], 0.0, 0.0])).collect(), ..Default::default() }, Instant::now());
         save("8-first", &st);
+    }
+
+    #[test]
+    fn finds_an_app_by_name() {
+        let mut st = St { names: HashMap::from([("code-oss".to_string(), "Code".to_string())]), ..Default::default() };
+        let t = Instant::now();
+        let all = || ["rustc", "firefox", "rust-analyzer", "code-oss"].iter().enumerate().map(|(i, n)| app(n, [9.0 - i as f64, 5.0, 0.0, 0.0])).collect::<Vec<_>>();
+        let shown = |st: &St| st.list().iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        st.add(sample(1.0, 50, all()), t);
+        st.go(1);
+        st.typing = true;
+        for c in "Rust".chars() {
+            type_key(&mut st, Key::Char(c), false);
+        }
+        // the first one found is lit, letters are text, and the arrows still move
+        assert_eq!((shown(&st), st.at()), (vec!["rustc".to_string(), "rust-analyzer".into()], 0));
+        type_key(&mut st, Key::Down, false);
+        assert_eq!(st.lit().unwrap().name, "rust-analyzer");
+        // done: what was found stays, also when the numbers change; then every app, still lit
+        type_key(&mut st, Key::Enter, false);
+        st.add(sample(1.0, 50, all()), t);
+        assert_eq!((st.typing, shown(&st).len(), st.lit().unwrap().name.as_str()), (false, 2, "rust-analyzer"));
+        st.found(true);
+        assert_eq!((shown(&st).len(), st.lit().unwrap().name.as_str()), (4, "rust-analyzer"));
+        // by its launcher name, by its program's; and nothing at all
+        st.find("code".into());
+        assert_eq!(shown(&st), ["code-oss"]);
+        st.find("oss".into());
+        assert_eq!(shown(&st), ["code-oss"]);
+        st.find("zzz".into());
+        assert!(st.lit().is_none() && st.window().is_none());
+        press_end(&mut st, None);
+        assert!(st.armed.is_none());
+        st.go(3);
+        type_key(&mut st, Key::Enter, false);
+        assert_eq!(shown(&st).len(), 4, "nothing found: back to every app");
     }
 
     #[test]

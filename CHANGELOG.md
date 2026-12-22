@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.5.0 | / in the system monitor finds an app by name, among all that are running: Enter keeps what was found, Esc shows every app again |
 | 1.4.0 | Enter in the system monitor goes to the app’s window, on whichever workspace it is; a second click does too. The key line says so, or that the app runs in the background. b still opens btop |
 | 1.3.0 | The system monitor finishes the job when you quit an app: it says how many processes that is and how much memory it frees, and when the app is still there after 3 seconds, x once more forces it (Esc leaves it). Only the processes that were asked are forced, never one started since |
 | 1.2.0 | A new system monitor (mod+m): CPU, memory, graphics and network are four tiles, the chosen one gets a big graph, and one list has every app with what it uses of all four; before, each had its own three apps. The lit app’s part of the graph is filled in. New: the temperature, each CPU thread, what the battery gives, cache, swap, and a line that says what’s wrong and which app uses the most. Clicking memory on the bar opens it on memory. The list no longer jumps while you move in it |

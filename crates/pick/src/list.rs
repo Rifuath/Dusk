@@ -981,7 +981,7 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
 
 /// Draw `text` with the characters in `marks` (char indices) in `hc`; plain and clipped if
 /// it doesn't fit. Returns the width.
-fn draw_marked(cr: &cairo::Context, font: &Font, text: &str, marks: &[usize], (x, cy, max_w): (f64, f64, f64), c: Rgb, hc: Rgb) -> f64 {
+pub(crate) fn draw_marked(cr: &cairo::Context, font: &Font, text: &str, marks: &[usize], (x, cy, max_w): (f64, f64, f64), c: Rgb, hc: Rgb) -> f64 {
     if marks.is_empty() || font.measure(cr, text).0 > max_w {
         return font.draw_clipped(cr, text, x, cy, max_w, c);
     }
