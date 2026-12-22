@@ -1703,9 +1703,12 @@ fn copy(text: &str) {
 }
 
 /// A notification that can be updated: pass back the id it returns.
-fn notify_id(title: &str, body: &str, id: Option<u32>) -> Option<u32> {
+fn notify_id(title: &str, body: &str, id: Option<u32>, failed: bool) -> Option<u32> {
     let mut c = std::process::Command::new("notify-send");
     c.args(["-a", "Notes", "-i", "accessories-text-editor", "-p"]);
+    if failed {
+        c.args(["-h", dusk_core::volume::ERROR_HINT]);
+    }
     if let Some(i) = id {
         c.args(["-r", &i.to_string()]);
     }
@@ -2883,7 +2886,7 @@ fn headless(args: &[String]) -> i32 {
         notify("Claude is already working", "Super+X shows how far it is");
         return 1;
     }
-    let id = notify_id(&title, "Starting…", None);
+    let id = notify_id(&title, "Starting…", None, false);
     let mut prog = notebook::Progress::new(&scope.label(), &scope.note(), None);
     let r = claude::start(&scope, None, &Config::load().notes).and_then(|child| {
         prog.pid = child.id();
@@ -2891,17 +2894,17 @@ fn headless(args: &[String]) -> i32 {
         claude::follow(child, |s| {
             prog.step(&s);
             let body = format!("{s}…\n{} file{} read · {}", prog.files, if prog.files == 1 { "" } else { "s" }, prog.clock());
-            notify_id(&title, &body, id);
+            notify_id(&title, &body, id, false);
         })
     });
     prog.finish(r.as_ref().err().cloned());
     match r {
         Ok(_) => {
-            notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+N) to read it", short_path(&scope.note())), id);
+            notify_id(&format!("Claude wrote its notes on {}", scope.label()), &format!("{} · open Notes (Super+N) to read it", short_path(&scope.note())), id, false);
             0
         }
         Err(e) => {
-            notify_id("Claude couldn't finish", &e, id);
+            notify_id("Claude couldn't finish", &e, id, true);
             1
         }
     }
