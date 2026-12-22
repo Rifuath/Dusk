@@ -2543,8 +2543,12 @@ fn render_detail(k: &Kit, st: &State, d: &Detail, h: u16) -> Res<cairo::ImageSur
                 Style::Item => {}
             }
             let s = RowState::of(r == d.sel && d.input.is_none(), false);
-            k.row(&cr, INSET, ry, W - INSET * 2.0, ROW_H, s);
-            k.i.draw_centered(&cr, row.icon, EDGE + 8.0, cy, row.color);
+            let bg = k.row(&cr, INSET, ry, W - INSET * 2.0, ROW_H, s);
+            if let Act::Net(n) = &row.act {
+                ui::wifi(&cr, &k.i, (EDGE + 1.0, cy), n.signal.0, n.signal.1, row.color, bg);
+            } else {
+                k.i.draw_centered(&cr, row.icon, EDGE + 8.0, cy, row.color);
+            }
             let mut right = W - EDGE;
             let link = matches!(row.act, Act::Net(_) | Act::Dev(_));
             if row.active && !link {
@@ -2811,11 +2815,12 @@ mod tests {
         s.vol_at = Glide::at(120.0);
         save(render(&k, &s, &rows, h as u16, (6, 0)).unwrap(), "2-loud.png");
         s.nets = vec![net("Home"), net("Home 5G"), net("Library"), net("Cafe Corner")];
-        for (n, (i, d, a)) in s.nets.iter_mut().zip([(3, "connected", true), (3, "saved", false), (2, "password", false), (1, "open", false)]) {
-            (n.icon, n.icon_color, n.detail, n.active) = (sources::ic::WIFI[i], if a { p.green } else { p.sapphire }, d.into(), a);
+        s.nets.push(net("Hotel lobby"));
+        for (n, (signal, d, a)) in s.nets.iter_mut().zip([(73, "connected", true), (47, "saved", false), (35, "password", false), (47, "open", false), (35, "open", false)]) {
+            (n.signal, n.icon_color, n.detail, n.active) = ((signal, d != "open"), if a { p.green } else { p.sapphire }, d.into(), a);
         }
         let mut d = detail(Page::Wifi);
-        d.sel = 2;
+        d.sel = 4;
         save(render_detail(&k, &s, &d, 388).unwrap(), "3-wifi.png");
         d.input = Some((Input::NetPassword(net("Library")), "secret12".into()));
         save(render_detail(&k, &s, &d, 388).unwrap(), "4-password.png");

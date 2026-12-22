@@ -109,7 +109,7 @@ Everything works from the keyboard too:
 
 Wi-Fi, Bluetooth and Hotspot have a **details page** inside the panel (the › on the tile):
 
-- **Wi-Fi:** networks to join (asks for the password when needed), and **Share** shows the
+- **Wi-Fi:** networks to join, with their signal in three arcs and a small lock when they need a password (it asks for it), and **Share** shows the
   connected network as a QR code that a phone camera can join.
 - **Bluetooth:** devices to connect, disconnect or pair (it searches while the page is open).
 - **Hotspot:** shares your Wi-Fi connection with other devices. Change its name and password,

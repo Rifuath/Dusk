@@ -244,8 +244,9 @@ pub fn speaker(cr: &Context, (cx, cy, r): (f64, f64, f64), pct: f64, mute: f64, 
 }
 
 /// Wi-Fi's three arcs from `x` on, as `font` draws its Wi-Fi glyph: one is a weak
-/// signal (0–100), two a fair one, three a strong one, and the others are `dim`.
-pub fn wifi(cr: &Context, font: &Font, (x, cy): (f64, f64), signal: u8, c: Rgb, dim: Rgb) {
+/// signal (0–100), two a fair one, three a strong one, and the others are dim. `locked`: a small
+/// lock at the bottom right, for a network that asks for a password. `bg`: what it lies on.
+pub fn wifi(cr: &Context, font: &Font, (x, cy): (f64, f64), signal: u8, locked: bool, c: Rgb, bg: Rgb) {
     let _ = cr.save();
     // the glyph's own grid: 24 to the font's size (points, at 96 dpi), the arcs around its tip
     let unit = font.desc.size() as f64 / pango::SCALE as f64 * 96.0 / 72.0 / 24.0;
@@ -259,12 +260,23 @@ pub fn wifi(cr: &Context, font: &Font, (x, cy): (f64, f64), signal: u8, c: Rgb, 
     };
     let (from, to) = (-PI / 2.0 - 0.6435, -PI / 2.0 + 0.6435);
     for (i, (inner, outer)) in [(0.0, 6.0), (9.0, 12.0), (15.0, 18.0)].into_iter().enumerate() {
-        x::set(cr, if i < lit { c } else { dim });
+        x::set(cr, if i < lit { c } else { c.mix(bg, 0.68) });
         cr.new_path();
         cr.arc(0.0, 0.0, outer, from, to);
         cr.arc_negative(0.0, 0.0, inner, to, from);
         cr.close_path();
         let _ = cr.fill();
+    }
+    if locked {
+        // first a little wider in the background's colour, so it stands clear of the arcs
+        for (edge, c) in [(1.6, bg), (0.0, c)] {
+            x::set(cr, c);
+            cr.set_line_width(1.8 + edge * 2.0);
+            cr.new_path();
+            cr.arc(9.5, -7.0, 2.7, PI, TAU);
+            let _ = cr.stroke();
+            fill_rounded(cr, 5.0 - edge, -7.0 - edge, 9.0 + edge * 2.0, 7.0 + edge * 2.0, 1.0, c);
+        }
     }
     let _ = cr.restore();
 }

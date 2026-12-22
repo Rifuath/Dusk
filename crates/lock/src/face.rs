@@ -324,7 +324,7 @@ pub fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
     let mut x = x0 + 16.0;
     for (t, f, gap) in &parts {
         if t == glyphs::WIFI {
-            dusk_core::ui::wifi(cr, f, (x, y0 + h / 2.0), wifi.flatten().unwrap_or(0), ui.fg, ui.fg.mix(ui.pal.crust, 0.68));
+            dusk_core::ui::wifi(cr, f, (x, y0 + h / 2.0), wifi.flatten().unwrap_or(0), false, ui.fg, ui.pal.crust);
             x += f.measure(cr, t).0 + gap;
         } else {
             x += f.draw(cr, t, x, y0 + h / 2.0, ui.fg) + gap;

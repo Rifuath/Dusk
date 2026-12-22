@@ -34,11 +34,13 @@ pub struct Item {
     /// A row with its own slider, 0 to 100: an app that's playing (its share of the main
     /// volume; `id`: its streams), or the notifications (`NOTES`).
     pub level: Option<Glide>,
+    /// A Wi-Fi network: how strong it is, 0 to 100, and whether it asks for a password.
+    pub signal: (u8, bool),
 }
 
 impl Item {
     pub fn new(icon: &'static str, c: Rgb, label: impl Into<String>) -> Item {
-        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new(), image: String::new(), level: None }
+        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new(), image: String::new(), level: None, signal: (0, false) }
     }
     fn header(label: &str, p: &Palette) -> Item {
         Item { header: true, ..Item::new("", p.overlay1, label) }
@@ -54,9 +56,6 @@ pub mod ic {
     pub const SPEAKER: &str = "\u{f04c3}";
     pub const HEADPHONES: &str = "\u{f02cb}";
     pub const MIC: &str = "\u{f036c}";
-    pub const WIFI: [&str; 4] = ["\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
-    /// the same bars with a lock under them: the network asks for a password
-    pub const WIFI_LOCK: [&str; 4] = ["\u{f0921}", "\u{f0924}", "\u{f0927}", "\u{f092a}"];
 }
 
 pub struct Spec {
@@ -254,20 +253,15 @@ pub fn wifi(p: &Palette) -> Vec<Item> {
     v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(b.1 .1.cmp(&a.1 .1)));
     v.into_iter()
         .map(|(ssid, (active, sig, sec))| {
-            let lvl = ((sig as usize).saturating_sub(1) / 25).min(3);
             let secured = !sec.is_empty() && sec != "--";
             Item {
-                icon: if secured { ic::WIFI_LOCK[lvl] } else { ic::WIFI[lvl] },
-                icon_color: if active { p.green } else { p.sapphire },
-                // the icon is the signal; words say how you get in
+                // (drawn, `signal` in its arcs; words say how you get in)
+                signal: (sig, secured),
                 detail: if active { "connected" } else if saved.contains(&ssid) { "saved" } else if secured { "password" } else { "open" }.into(),
                 id: ssid.clone(),
-                label: ssid,
                 active,
-                header: false,
                 extra: sec,
-                image: String::new(),
-                level: None,
+                ..Item::new("", if active { p.green } else { p.sapphire }, ssid)
             }
         })
         .collect()
@@ -326,6 +320,7 @@ pub fn bluetooth(p: &Palette) -> Vec<Item> {
                 extra: if is_paired { "paired".into() } else { String::new() },
                 image: String::new(),
                 level: None,
+                signal: (0, false),
             }
         })
         .collect()
@@ -485,6 +480,7 @@ fn audio(p: &Palette) -> Vec<Item> {
                 extra: kind.into(),
                 image: String::new(),
                 level: None,
+                signal: (0, false),
             });
         }
         if !rows.is_empty() {
@@ -656,6 +652,7 @@ fn apps(p: &Palette) -> Vec<Item> {
                 extra: if terminal { "terminal".into() } else { String::new() },
                 image: icon_name,
                 level: None,
+                signal: (0, false),
             });
         }
     }

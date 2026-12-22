@@ -1788,7 +1788,7 @@ impl Bar {
                     if g == icons::WIFI {
                         // (as wide as the glyph, with the signal in its arcs)
                         let (w, signal) = (self.icon.measure(cr, g).0, st.wifi.as_ref().map_or(0, |w| w.signal));
-                        ui::wifi(cr, &self.icon, (cx, cy), signal, *c, c.mix(cell, 0.68));
+                        ui::wifi(cr, &self.icon, (cx, cy), signal, false, *c, cell);
                         cx += w;
                     } else {
                         cx += self.icon.draw(cr, g, cx, cy, *c);
