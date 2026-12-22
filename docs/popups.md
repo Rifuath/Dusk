@@ -176,6 +176,12 @@ and the keys take the marked ones, or the lit one when none is marked:
 | `x` | takes them off the shelf; the files stay where they are |
 | `u` | undoes the last `x` or move |
 
+Or drag a tile into another app, a folder in the file manager or a page that takes uploads: the one
+you grab, or all the marked ones when it's one of them. The shelf makes way, and a label with the
+file's name or how many there are follows the pointer; its edge lights up over a window that takes
+files. The app is offered a copy, and the files stay on the shelf. `Esc`, or letting go where nothing
+takes files, brings the shelf back.
+
 A move never replaces a file that's there: yours becomes “name (2)”.
 
 ## Tray

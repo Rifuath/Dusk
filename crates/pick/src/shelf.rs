@@ -4,7 +4,8 @@
 //! picker, and stay where they are until you move them.
 //!
 //! A grid of tiles, with a picture of what has one. The × on the tile under the pointer takes
-//! off that one.
+//! off that one. Drag a tile (or the marked ones) into another app: it gets the files, and they
+//! stay on the shelf.
 //!
 //!   h j k l     move        Space   mark (the keys below take the marked ones, or the lit one)
 //!   ⏎           move them into the session's folder for today, or ask where
@@ -15,18 +16,19 @@
 
 use crate::files::{self, Filter, Mode, Opts};
 use crate::{place, Args};
+use dusk_core::dnd::{self, Drag, DragEvent};
 use dusk_core::shelf::{self, Item};
-use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, TOP};
+use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, ROW1, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use dusk_core::x::x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode, GrabStatus, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, Key, Keymap, Res, Xc};
+use dusk_core::x::{self, x11rb, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{ctx, now, sys, Config, Palette, Rgb};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const W: f64 = 460.0;
 /// The grid: tiles 8 apart, four across, three rows before it scrolls.
@@ -41,12 +43,20 @@ const GRID: f64 = TOP + CARD_H + 12.0;
 /// The picture, or the icon, at the top of a tile.
 const PIC: (f64, f64) = (TW - 12.0, 66.0);
 const EMPTY_H: f64 = 340.0;
+/// Held and moved this far, a tile is dragged.
+const PULL: f64 = 6.0;
+/// The label at the pointer is this far from it.
+const OFF: i16 = 12;
+/// An app has this long to answer once the button is let go, and to fetch the files.
+// shortcut: one that asks "copy or move?" first and gets its answer later than this finds nothing;
+// wait longer (and let go of the pid file, so the shelf opens meanwhile) if such an app is used
+const PATIENCE: Duration = Duration::from_secs(5);
 const G_SHELF: &str = "\u{f0120}";
 const G_CROSS: &str = "\u{f0156}";
 
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("h/j/k/l", "around the grid"), ("g/G", "first, last"), ("Space", "mark it"), ("a", "mark all, none")]),
-    ("Shelf", &[("⏎", "move them"), ("m", "move elsewhere"), ("s", "send to a device"), ("y", "copy the files"), ("o", "open it"), ("i", "add files"), ("x", "take it off"), ("u", "undo")]),
+    ("Shelf", &[("⏎", "move them"), ("m", "move elsewhere"), ("s", "send to a device"), ("y", "copy the files"), ("o", "open it"), ("i", "add files"), ("x", "take it off"), ("u", "undo"), ("drag", "into another app")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -105,6 +115,8 @@ enum After {
     Add,
     /// Choose a folder for these.
     Where(Vec<Item>),
+    /// Drag these out.
+    Drag(Vec<Item>),
 }
 
 fn name(p: &Path) -> String {
@@ -163,6 +175,14 @@ impl St {
             self.items.get(self.sel).cloned().into_iter().collect()
         } else {
             self.items.iter().filter(|i| self.marked.contains(&i.path)).cloned().collect()
+        }
+    }
+    /// What a drag of tile `i` takes: the marked ones when it's one of them, else only that one.
+    fn pulled(&self, i: usize) -> Vec<Item> {
+        match self.items.get(i) {
+            Some(it) if !self.marked.contains(&it.path) => vec![it.clone()],
+            Some(_) => self.targets(),
+            None => vec![],
         }
     }
     fn mark(&mut self, i: usize) {
@@ -477,13 +497,136 @@ fn moved(st: &mut St, k: &Kit, back: bool, went: Vec<(Item, PathBuf)>, failed: O
 /// The files on the clipboard, the way file managers paste them.
 fn copy(what: &[Item]) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::os::unix::ffi::OsStrExt as _;
-    let list: Vec<String> = what.iter().map(|i| format!("file://{}", dusk_core::notes::percent(i.path.as_os_str().as_bytes()))).collect();
+    let list: Vec<String> = what.iter().map(|i| dnd::uri(&i.path)).collect();
     let mut c = std::process::Command::new("xclip").args(["-selection", "clipboard", "-t", "x-special/gnome-copied-files"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn()?;
     if let Some(mut i) = c.stdin.take() {
         i.write_all(format!("copy\n{}", list.join("\n")).as_bytes())?;
     }
     c.wait().map(|_| ())
+}
+
+/// The first of these that isn't there any more, said.
+fn gone(k: &Kit, what: &[Item]) -> Option<(String, Rgb)> {
+    what.iter().find(|i| i.path.symlink_metadata().is_err()).map(|i| (format!("{} isn’t there any more; x takes it off", name(&i.path)), k.p.peach))
+}
+
+/// The label at the pointer: "beach.jpg", "3 files". Its width.
+fn paint_label(cr: &cairo::Context, k: &Kit, what: &[Item], takes: bool) -> f64 {
+    let p = &k.p;
+    let dirs = what.iter().any(|i| i.path.is_dir());
+    let (icon, c, text) = match what {
+        [one] => {
+            let n = name(&one.path);
+            let icon = files::file_icon(&n, dirs);
+            (icon, colour(p, icon, dirs), n)
+        }
+        _ => (G_SHELF, p.accent, count(what.len(), if dirs { "thing" } else { "file" })),
+    };
+    let tw = k.b.measure(cr, &text).0.min(240.0);
+    let w = (40.0 + tw + 1.0 + 14.0).ceil();
+    k.frame(cr, w, ROW1);
+    if takes {
+        k.edge(cr, 0.0, 0.0, w, ROW1, 12.0, p.accent, 2.0);
+    }
+    k.i.draw_centered(cr, icon, 23.0, ROW1 / 2.0, c);
+    let f = if takes { &k.b } else { &k.f };
+    f.draw_clipped(cr, &text, 40.0, ROW1 / 2.0, tw + 1.0, p.text);
+    w
+}
+
+/// The files follow the pointer until the button is let go. True: they were handed to an app, which
+/// has the keyboard now. False: Esc, or let go where nothing takes files.
+fn drag(k: &Kit, what: &[Item]) -> Res<bool> {
+    let xc = Arc::new(Xc::connect()?);
+    let w = paint_label(&cairo::Context::new(&x::new_surface(1, 1))?, k, what, false);
+    let at = xc.conn.query_pointer(xc.root)?.reply()?;
+    let (win, gc) = xc.popup(Rect { x: at.root_x + OFF, y: at.root_y + OFF, w: w as u16, h: ROW1 as u16 }, "dusk shelf drag")?;
+    // a popup doesn't ask for the button being let go
+    let grab = xc.conn.grab_pointer(true, win, EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?.reply()?;
+    if grab.status != GrabStatus::SUCCESS {
+        return Ok(false);
+    }
+    let keymap = Keymap::load(&xc)?;
+    let paths: Vec<PathBuf> = what.iter().map(|i| i.path.clone()).collect();
+    let mut drag = Drag::new(&xc, win, &paths)?;
+    let (tx, rx) = channel::<Event>();
+    {
+        let xc = xc.clone();
+        std::thread::spawn(move || {
+            while let Ok(e) = xc.conn.wait_for_event() {
+                if tx.send(e).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let paint = |takes: bool| -> Res<()> {
+        let surf = x::new_surface(w as u16, ROW1 as u16);
+        paint_label(&cairo::Context::new(&surf)?, k, what, takes);
+        xc.put_surface(win, gc, &surf, 0, 0)?;
+        xc.conn.flush()?;
+        Ok(())
+    };
+    // moved before anyone asks what's under the pointer, so that's never the label itself
+    let follow = |x: i16, y: i16| xc.conn.configure_window(win, &ConfigureWindowAux::new().x((x + OFF) as i32).y((y + OFF) as i32)).map(|_| ());
+    paint(false)?;
+    // it moved on, or was let go already, while the shelf went away
+    let at = xc.conn.query_pointer(xc.root)?.reply()?;
+    follow(at.root_x, at.root_y)?;
+    let mut said = drag.motion(&xc, at.root_x, at.root_y, x11rb::CURRENT_TIME);
+    let mut until = None;
+    if !at.mask.contains(KeyButMask::BUTTON1) {
+        said = drag.release(&xc, x11rb::CURRENT_TIME);
+        until = Some(Instant::now() + PATIENCE);
+    }
+    let (mut last, mut early, mut away) = (Instant::now(), None, false);
+    loop {
+        if drag.dropped && !away {
+            // out of the way at once, with the mouse and keyboard: the app may ask something first.
+            // i3 doesn't focus what the pointer is over
+            away = true;
+            until = Some(Instant::now() + PATIENCE);
+            xc.conn.unmap_window(win)?;
+            xc.conn.flush()?;
+            let _ = dusk_core::i3::I3::connect().and_then(|mut i3| i3.command(&format!("[id={}] focus", drag.to.unwrap_or(win))));
+        }
+        match said {
+            DragEvent::Done | DragEvent::Refused => break,
+            DragEvent::Redraw => paint(drag.takes)?,
+            DragEvent::None => {}
+        }
+        let wait = until.map_or(Duration::from_secs(3600), |t: Instant| t.saturating_duration_since(Instant::now()));
+        let ev = match early.take().map_or_else(|| rx.recv_timeout(wait), Ok) {
+            Ok(e) => e,
+            Err(RecvTimeoutError::Timeout) if until.is_none() => continue,
+            // it never said it was done, or never answered at all
+            Err(_) => break,
+        };
+        said = match ev {
+            Event::MotionNotify(e) if until.is_none() => {
+                let (e, other) = crate::quick::newest(&rx, &mut last, e, |m| match m {
+                    Event::MotionNotify(e) => Ok(e),
+                    other => Err(other),
+                });
+                early = other;
+                follow(e.root_x, e.root_y)?;
+                drag.motion(&xc, e.root_x, e.root_y, e.time)
+            }
+            Event::ButtonRelease(e) if e.detail == 1 && until.is_none() => {
+                until = Some(Instant::now() + PATIENCE);
+                drag.release(&xc, e.time)
+            }
+            Event::KeyPress(e) if keymap.lookup(e.detail, e.state).0 == Key::Escape => {
+                drag.leave(&xc);
+                break;
+            }
+            Event::Expose(_) => DragEvent::Redraw,
+            e => drag.event(&xc, &e),
+        };
+    }
+    xc.conn.destroy_window(win)?;
+    xc.conn.flush()?;
+    Ok(drag.dropped)
 }
 
 pub fn run(cfg: &Config, args: &Args) -> Res<()> {
@@ -510,6 +653,11 @@ pub fn run(cfg: &Config, args: &Args) -> Res<()> {
                     go = Some((what, dir));
                 }
             }
+            After::Drag(what) => {
+                if drag(&k, &what)? {
+                    return Ok(());
+                }
+            }
         }
     }
 }
@@ -518,6 +666,11 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
     let xc = Arc::new(Xc::connect()?);
     let mut h = st.height();
     let (win, gc) = xc.popup(place(&xc, args, W as u16, h as u16), "dusk shelf")?;
+    // a click is over when the button is let go: until then it may become a drag
+    let events = EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY;
+    xc.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(events))?;
+    // the tile the button is held on, and where it was pressed
+    let mut held: Option<(usize, f64, f64)> = None;
     let keymap = Keymap::load(&xc)?;
     let (tx, rx) = channel::<Msg>();
     {
@@ -607,17 +760,34 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
                                 off = st.items.get(i).cloned();
                             } else {
                                 st.select(i);
-                                press = Some(Key::Char(' '));
+                                held = Some((i, px, py));
                             }
                         }
                     }
                     _ => {}
                 }
             }
+            Event::ButtonRelease(e) if e.detail == 1 => {
+                if let Some((i, ..)) = held.take().filter(|h| st.tile_at(e.event_x as f64, e.event_y as f64) == Some(h.0)) {
+                    st.select(i);
+                    press = Some(Key::Char(' '));
+                }
+            }
             Event::MotionNotify(e) => {
                 let (px, py) = (e.event_x as f64, e.event_y as f64);
                 let on = |b: (f64, f64, f64, f64)| (b.0..b.0 + b.2).contains(&px) && (b.1..b.1 + b.3).contains(&py);
                 (st.hover, st.hot) = if st.items.is_empty() { (None, on(Kit::empty_btn(W, empty_mid(h))).then_some(0)) } else { (st.tile_at(px, py), st.buttons().into_iter().position(on)) };
+                held = held.filter(|_| e.state.contains(KeyButMask::BUTTON1));
+                if let Some((i, ..)) = held.filter(|(_, x, y)| !st.busy && (px - x).hypot(py - y) >= PULL) {
+                    held = None;
+                    let mut what = st.pulled(i);
+                    st.note = gone(k, &what);
+                    what.retain(|i| i.path.symlink_metadata().is_ok());
+                    if !what.is_empty() {
+                        st.note = None;
+                        break After::Drag(what);
+                    }
+                }
             }
             _ => {}
         }
@@ -648,7 +818,6 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
         }
         (st.note, st.undo) = (None, None);
         let what = st.targets();
-        let gone = || what.iter().find(|i| i.path.symlink_metadata().is_err()).map(|i| (format!("{} isn’t there any more; x takes it off", name(&i.path)), k.p.peach));
         match key {
             Key::Right | Key::Char('l') | Key::Tab => st.select(st.sel + 1),
             Key::Left | Key::Char('h') => st.select(st.sel.saturating_sub(1)),
@@ -671,7 +840,7 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
                 st.marked = if all { BTreeSet::new() } else { st.items.iter().map(|i| i.path.clone()).collect() };
             }
             Key::Char('x') | Key::Delete => take_off(st, k, what),
-            Key::Enter | Key::Char('m' | 's' | 'y' | 'o') if gone().is_some() => st.note = gone(),
+            Key::Enter | Key::Char('m' | 's' | 'y' | 'o') if gone(k, &what).is_some() => st.note = gone(k, &what),
             Key::Enter if st.session.is_some() => {
                 let dir = st.session.as_ref().map(|s| s.1.clone()).unwrap_or_default();
                 start(st, k, &tx, what, dir);
@@ -757,6 +926,10 @@ mod tests {
         assert_eq!(st.say(&st.targets()), "3 files, 12.4 MB");
         st.mark(1);
         assert_eq!(st.targets().len(), 2);
+        // a drag of a marked tile takes the marked ones, of another only that one
+        assert_eq!(st.pulled(2), st.targets());
+        assert_eq!(st.pulled(1), [st.items[1].clone()]);
+        assert!(st.pulled(7).is_empty());
         // seven files: two rows, so nothing scrolls
         st.select(99);
         assert_eq!((st.sel, st.top), (6, 0));
@@ -820,6 +993,12 @@ mod tests {
             (0..3).for_each(|i| st.mark(i));
             st.select(2);
             save(&st, "1-marked");
+            for (what, takes, name) in [(&st.items[2..3], false, "5-label-one"), (&st.items[..3], true, "6-label-taken")] {
+                let w = paint_label(&cairo::Context::new(&x::new_surface(1, 1)).unwrap(), &k, what, takes);
+                let surf = x::new_surface(w as u16, ROW1 as u16);
+                paint_label(&cairo::Context::new(&surf).unwrap(), &k, what, takes);
+                surf.write_to_png(&mut std::fs::File::create(out.join(format!("{theme}-{name}.png"))).unwrap()).unwrap();
+            }
             st.marked.clear();
             st.session = None;
             st.undo = Some(Undo::Off(vec![]));
