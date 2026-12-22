@@ -59,13 +59,23 @@ impl What {
 pub struct Thing {
     pub what: What,
     pub text: String,
+    /// The short figure ("4:12", "62%"): bold in front of the text, alone on a chip.
+    pub value: String,
     pub percent: Option<u8>,
+    /// What rang: the plan its snooze button puts off.
+    pub snooze: Option<u64>,
+}
+
+impl Thing {
+    pub fn new(what: What, text: impl Into<String>) -> Thing {
+        Thing { what, text: text.into(), value: String::new(), percent: None, snooze: None }
+    }
 }
 
 pub fn most_urgent_first(st: &State) -> Vec<Thing> {
     let mut v: Vec<Thing> = st.shelf.iter().chain(&st.plans).chain(&st.jobs).cloned().collect();
     if let crate::CtxShow::Soon(text) = &st.ctx {
-        v.push(Thing { what: What::Class, text: text.clone(), percent: None });
+        v.push(Thing::new(What::Class, text.clone()));
     }
     v.sort_by_key(|t| t.what);
     v
@@ -81,7 +91,7 @@ pub fn keep(paths: &[std::path::PathBuf]) -> Thing {
         (1, _) => "1 file on the shelf".into(),
         (n, _) => format!("{n} files on the shelf"),
     };
-    Thing { what: What::Kept, text, percent: None }
+    Thing::new(What::Kept, text)
 }
 
 /// "Mathematics in 5 min", for a class with reminders on.
@@ -94,7 +104,7 @@ pub fn class_soon(at: NaiveDateTime) -> Option<String> {
 pub fn transfers() -> Vec<Thing> {
     now::transfers()
         .into_iter()
-        .map(|t| Thing { what: What::Transfer, text: t.percent.map(|p| format!("{} {p}%", t.title)).unwrap_or(t.title), percent: t.percent })
+        .map(|t| Thing { value: t.percent.map(|p| format!("{p}%")).unwrap_or_default(), percent: t.percent, ..Thing::new(What::Transfer, t.title) })
         .collect()
 }
 
@@ -107,16 +117,16 @@ fn look(plans: &[Plan], at: i64) -> (Vec<Thing>, Option<i64>) {
         let percent = Some((p.gone(at) * 100.0) as u8);
         let (thing, next) = if p.rang {
             let text = if p.timer() { format!("{}: time is up", p.text) } else { p.text.clone() };
-            (Some(Thing { what: What::Rang, text, percent: None }), None)
+            (Some(Thing { snooze: Some(p.id), ..Thing::new(What::Rang, text) }), None)
         } else if p.paused.is_some() {
-            (Some(Thing { what: What::Paused, text: format!("{} {}", p.text, now::countdown(left)), percent }), None)
+            (Some(Thing { value: now::countdown(left), percent, ..Thing::new(What::Paused, p.text.clone()) }), None)
         } else if p.timer() && left < 3600 {
-            (Some(Thing { what: What::Timer, text: format!("{} {}", p.text, now::countdown(left)), percent }), Some(1))
+            (Some(Thing { value: now::countdown(left), percent, ..Thing::new(What::Timer, p.text.clone()) }), Some(1))
         } else if p.timer() {
             // minutes are enough for a long one
-            (Some(Thing { what: What::Timer, text: format!("{} {}", p.text, now::span(left)), percent }), Some((left - 1) % 60 + 1))
+            (Some(Thing { value: now::span(left), percent, ..Thing::new(What::Timer, p.text.clone()) }), Some((left - 1) % 60 + 1))
         } else if left <= SOON {
-            (Some(Thing { what: What::Soon, text: format!("{} in {}", p.text, now::span(left)), percent: None }), Some(if left <= 60 { 1 } else { (left - 1) % 60 + 1 }))
+            (Some(Thing::new(What::Soon, format!("{} in {}", p.text, now::span(left)))), Some(if left <= 60 { 1 } else { (left - 1) % 60 + 1 }))
         } else {
             // a look each minute: the clock doesn't run while the laptop sleeps
             (None, Some((left - SOON).min(60)))
@@ -193,7 +203,7 @@ mod tests {
         let plan = |text: &str, kind: Kind, at: i64| Plan { text: text.into(), kind, at, set: 0, ..Plan::default() };
         let texts = |v: &[Plan], at: i64| {
             let (t, w) = look(v, at);
-            (t.into_iter().map(|t| t.text).collect::<Vec<_>>(), w)
+            (t.into_iter().map(|t| format!("{} {}", t.text, t.value).trim_end().to_string()).collect::<Vec<_>>(), w)
         };
         assert_eq!(texts(&[], 0), (vec![], None));
         assert_eq!(texts(&[plan("Tea", Kind::Timer, 300)], 48), (vec!["Tea 4:12".into()], Some(1)));
@@ -203,9 +213,11 @@ mod tests {
         assert_eq!(texts(&[plan("Call mum", Kind::Reminder, 5000)], 4710), (vec!["Call mum in 5 min".into()], Some(50)));
         let mut rang = plan("Tea", Kind::Timer, 300);
         rang.rang = true;
+        rang.id = 4;
+        assert_eq!(look(&[rang.clone()], 900).0[0].snooze, Some(4));
         assert_eq!(texts(&[rang], 900), (vec!["Tea: time is up".into()], None));
 
-        let jobs = vec![Thing { what: What::Pkg, text: "obs".into(), percent: None }, Thing { what: What::Asking, text: "gimp".into(), percent: None }];
+        let jobs = vec![Thing::new(What::Pkg, "obs"), Thing::new(What::Asking, "gimp")];
         let st = State { plans: look(&[plan("Tea", Kind::Timer, 300)], 0).0, jobs, ..State::default() };
         assert_eq!(most_urgent_first(&st).iter().map(|t| t.what).collect::<Vec<_>>(), [What::Asking, What::Timer, What::Pkg]);
     }

@@ -25,6 +25,7 @@ mod sysbus;
 mod tray;
 
 use chrono::Local;
+use dusk_core::ui;
 use dusk_core::dnd::{Dnd, DndEvent};
 use dusk_core::i3::{self, WinInfo, Workspace, I3};
 use dusk_core::sys::{self, Battery, WifiStatus};
@@ -105,6 +106,8 @@ enum Action {
     Workspace(String),
     Window(i64),
     Picker(&'static str),
+    /// 5 more minutes for what rang.
+    Snooze(u64),
     Run(String),
     Volume,
     Brightness,
@@ -433,7 +436,7 @@ fn dropped(st: &mut State, ev: DndEvent, bar: &Bar, tx: &Sender<Msg>) -> bool {
         DndEvent::None => false,
         DndEvent::Redraw => {
             let over = bar.dnd.as_ref().is_some_and(|d| d.over);
-            replace(&mut st.shelf, over.then(|| now::Thing { what: now::What::Drop, text: "Drop to keep".into(), percent: None }))
+            replace(&mut st.shelf, over.then(|| now::Thing::new(now::What::Drop, "Drop to keep")))
         }
         DndEvent::Dropped(paths) => {
             st.shelf = Some(now::keep(&paths));
@@ -829,7 +832,11 @@ fn spawn_pkg(tx: Sender<Msg>) {
         let mut things = now::transfers();
         if let (Some((text, asking)), Some(j)) = (&show, &j) {
             let what = if *asking { now::What::Asking } else { now::What::Pkg };
-            things.push(now::Thing { what, text: text.clone(), percent: j.percent.filter(|_| !asking).map(|p| p as u8) });
+            let percent = j.percent.filter(|_| !asking).map(|p| p as u8);
+            // the figure stands by itself in the pill: not said twice
+            let value = percent.map(|p| format!("{p}%")).unwrap_or_default();
+            let text = text.strip_suffix(&format!(" {value}")).unwrap_or(text).to_string();
+            things.push(now::Thing { value, percent, ..now::Thing::new(what, text) });
         }
         let busy = !things.is_empty();
         let show = (show, things);
@@ -1238,14 +1245,23 @@ enum Look {
     Status(Vec<(String, Rgb, String, Action)>),
     /// Calm clock: a dim date, then the time in bold.
     Clock { date: String, time: String },
-    /// Something running, in the context pill: the most urgent, and how many others.
-    Now(now::Thing, usize),
+    /// The context pill at rest: where you are, and a quiet line after it.
+    Context { icon: String, color: Rgb, name: String, quiet: String },
+    /// Something running, in the context pill: the most urgent, then the others.
+    Now(now::Thing, Vec<now::Thing>),
     Workspaces,
     Windows,
     Media,
 }
 
 const GAP: f64 = 8.0;
+/// Where the context pill's words start, after its icon.
+const PILL_TEXT: f64 = 28.0;
+/// Between the pill and its chips, and where a chip's words start.
+const CHIP_GAP: f64 = 4.0;
+const CHIP_TEXT: f64 = 27.0;
+/// The button on what rang (5 more minutes).
+const SNOOZE: &str = "snooze";
 /// Space between the icons of the status pill.
 const STATUS_GAP: f64 = 12.0;
 /// Calm style: these fold into the status pill.
@@ -1369,14 +1385,19 @@ impl Bar {
                 if !things.is_empty() {
                     let first = things.remove(0);
                     let opens = if matches!(first.what, now::What::Drop | now::What::Kept) { "shelf" } else { "now" };
-                    return vec![(Look::Now(first, things.len()), Some(Action::Picker(opens)))];
+                    return vec![(Look::Now(first, things), Some(Action::Picker(opens)))];
                 }
                 let quiet = if self.quiet() { p.subtext0 } else { p.mauve };
+                let at_rest = |icon: &str, color: Rgb, name: &str, after: &str| Look::Context { icon: icon.into(), color, name: truncate(name, 40), quiet: truncate(after, 32) };
                 let l = match &st.ctx {
-                    CtxShow::Running(icon, text) => Look::Pill { icon: icon.clone(), color: p.accent, text: truncate(text, 48) },
+                    // "College › Mathematics · 42 min": the session, then how long
+                    CtxShow::Running(icon, text) => {
+                        let (name, long) = text.rsplit_once(" · ").unwrap_or((text, ""));
+                        at_rest(icon, p.accent, name, long)
+                    }
                     // Normal (no session), with the next class today when there is one
-                    CtxShow::Next(text, on) => Look::Pill { icon: icons::NORMAL.into(), color: if *on { p.peach } else { quiet }, text: format!("Normal · {}", truncate(text, 32)) },
-                    CtxShow::Idle | CtxShow::Soon(_) => Look::Pill { icon: icons::NORMAL.into(), color: quiet, text: "Normal".into() },
+                    CtxShow::Next(text, on) => at_rest(icons::NORMAL, if *on { p.peach } else { quiet }, "Normal", text),
+                    CtxShow::Idle | CtxShow::Soon(_) => at_rest(icons::NORMAL, quiet, "Normal", ""),
                 };
                 vec![(l, Some(Action::Picker("ctx")))]
             }
@@ -1613,10 +1634,13 @@ impl Bar {
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
             Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
-            Look::Now(t, more) => {
-                let f = if matches!(t.what, now::What::Rang | now::What::Drop) { &self.bold } else { &self.font };
-                let others = if *more > 0 { 8.0 + self.font.measure(cr, &format!("+{more}")).0 } else { 0.0 };
-                10.0 + self.icon.measure(cr, t.what.icon()).0 + 7.0 + f.measure(cr, &truncate(&t.text, 48)).0 + others + 11.0
+            Look::Context { name, quiet, .. } => {
+                let after = if quiet.is_empty() { 0.0 } else { 8.0 + self.font.measure(cr, quiet).0 };
+                PILL_TEXT + self.bold.measure(cr, name).0 + after + 11.0
+            }
+            Look::Now(t, rest) => {
+                let (first, _, chips, more) = self.now_widths(cr, t, rest);
+                first + chips.iter().map(|c| CHIP_GAP + c).sum::<f64>() + more
             }
             Look::Logo => ph + 14.0,
             Look::Workspaces => {
@@ -1629,6 +1653,27 @@ impl Bar {
                 3.0 * (ph - 2.0) + 16.0 + 10.0 + self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0
             }
         }
+    }
+
+    /// The context pill while something runs: the first cell's width, its snooze button's
+    /// (0: none), each chip's (two at most) and the room for "+n".
+    fn now_widths(&self, cr: &cairo::Context, t: &now::Thing, rest: &[now::Thing]) -> (f64, f64, Vec<f64>, f64) {
+        let loud = matches!(t.what, now::What::Rang | now::What::Drop);
+        let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + 7.0 };
+        let text = (if loud { &self.bold } else { &self.font }).measure(cr, &truncate(&t.text, 48)).0;
+        let button = if t.snooze.is_some() { self.bold.measure(cr, SNOOZE).0 + 14.0 } else { 0.0 };
+        let first = PILL_TEXT + value + text + if button > 0.0 { 10.0 + button + 3.0 } else { 11.0 };
+        let chips = rest.iter().take(2).map(|o| CHIP_TEXT + self.font.measure(cr, &chip_text(o)).0 + 8.0).collect();
+        let more = if rest.len() > 2 { 6.0 + self.font.measure(cr, &format!("+{}", rest.len() - 2)).0 + 4.0 } else { 0.0 };
+        (first, button, chips, more)
+    }
+
+    /// The soft circle behind the pill's icon.
+    fn dot(&self, cr: &cairo::Context, cx: f64, cy: f64, c: Rgb) {
+        x::set(cr, c);
+        cr.new_sub_path();
+        cr.arc(cx, cy, 9.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
     }
 
     fn ws_cell(&self, cr: &cairo::Context, name: &str) -> f64 {
@@ -1652,25 +1697,58 @@ impl Bar {
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
             }
-            Look::Now(t, more) => {
-                let rang = matches!(t.what, now::What::Rang | now::What::Drop);
+            Look::Context { icon, color, name, quiet } => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                self.dot(cr, x + 13.0, cy, color.mix(p.surface0, 0.72));
+                self.font.sized(0.9).draw_centered(cr, icon, x + 13.0, cy, *color);
+                let tw = self.bold.draw(cr, name, x + PILL_TEXT, cy, p.text);
+                self.font.draw(cr, quiet, x + PILL_TEXT + tw + 8.0, cy, p.subtext0);
+            }
+            Look::Now(t, rest) => {
+                let (first, button, chips, _) = self.now_widths(cr, t, rest);
                 let c = t.what.colour(p);
-                fill_rounded(cr, x, pad, w, ph, r, if rang { c.mix(p.base, if hot { 0.62 } else { 0.72 }) } else { cell });
-                let mut tx = x + 10.0;
-                tx += self.icon.draw(cr, t.what.icon(), tx, cy, c) + 7.0;
-                tx += (if rang { &self.bold } else { &self.font }).draw(cr, &truncate(&t.text, 48), tx, cy, p.text);
-                if *more > 0 {
-                    self.font.draw(cr, &format!("+{more}"), tx + 8.0, cy, p.subtext0);
+                // time is up, or files held over it: the whole cell says so
+                let loud = matches!(t.what, now::What::Rang | now::What::Drop);
+                let share = t.percent.map(|pc| pc.min(100) as f64 / 100.0);
+                fill_rounded(cr, x, pad, first, ph, r, if loud { c.mix(p.base, if hot { 0.62 } else { 0.72 }) } else { cell });
+                let ic = x + 13.0;
+                if loud {
+                    self.dot(cr, ic, cy, c);
+                } else if share.is_some() {
+                    ui::arc(cr, (ic, cy, 8.0), 2.0, share, c, p.surface2);
+                } else {
+                    self.dot(cr, ic, cy, c.mix(p.surface0, 0.72));
                 }
-                // how far it is, along the bottom
-                if let Some(pc) = t.percent {
-                    let _ = cr.save();
-                    x::rounded(cr, x, pad, w, ph, r);
-                    cr.clip();
-                    x::set(cr, c);
-                    cr.rectangle(x, pad + ph - 2.0, w * pc.min(100) as f64 / 100.0, 2.0);
-                    let _ = cr.fill();
-                    let _ = cr.restore();
+                self.font.sized(if share.is_some() && !loud { 0.75 } else { 0.9 }).draw_centered(cr, t.what.icon(), ic, cy, if loud { p.crust } else { c });
+                let mut tx = x + PILL_TEXT;
+                if !t.value.is_empty() {
+                    tx += self.bold.draw(cr, &t.value, tx, cy, p.text) + 7.0;
+                }
+                let f = if loud { &self.bold } else { &self.font };
+                f.draw(cr, &truncate(&t.text, 48), tx, cy, if t.value.is_empty() { p.text } else { p.subtext0 });
+                if let Some(id) = t.snooze {
+                    let (bx, bw) = (x + first - button - 3.0, button);
+                    let over = self.hover_hit.is_some_and(|(a, _)| (a - bx).abs() < 0.5);
+                    fill_rounded(cr, bx, pad + 3.0, bw, ph - 6.0, (r - 2.0).max(2.0), if over { c.mix(p.text, 0.15) } else { c });
+                    let tw = self.bold.measure(cr, SNOOZE).0;
+                    self.bold.draw(cr, SNOOZE, bx + (bw - tw) / 2.0, cy, p.crust);
+                    // before the pill's own: the first one found is clicked
+                    hits.push(Hit { x0: bx, x1: bx + bw, action: Action::Snooze(id) });
+                }
+                let mut cx = x + first;
+                for (other, cw) in rest.iter().zip(&chips) {
+                    cx += CHIP_GAP;
+                    let c = other.what.colour(p);
+                    fill_rounded(cr, cx, pad, *cw, ph, r, cell);
+                    self.icon.draw_centered(cr, other.what.icon(), cx + 14.0, cy, c);
+                    self.font.draw(cr, &chip_text(other), cx + CHIP_TEXT, cy, p.text);
+                    if let Some(pc) = other.percent {
+                        fill_rounded(cr, cx + 8.0, pad + ph - 2.0, ((cw - 16.0) * pc.min(100) as f64 / 100.0).max(2.0), 2.0, 1.0, c);
+                    }
+                    cx += cw;
+                }
+                if rest.len() > chips.len() {
+                    self.font.draw(cr, &format!("+{}", rest.len() - chips.len()), cx + 6.0, cy, p.subtext0);
                 }
             }
             Look::Icon { icon, fg, on } if calm => {
@@ -2002,8 +2080,12 @@ impl Bar {
                 sys::set_caffeine(st.caffeine, &self.cfg);
                 return true;
             }
+            (Action::Snooze(id), 1) => {
+                let _ = dusk_core::now::more(*id, 5 * 60);
+                sys::poke_bar();
+            }
             // the context pill is two things: the other one is a right-click away
-            (Action::Picker("now"), 3) => self.picker("ctx", hit),
+            (Action::Picker("now") | Action::Snooze(_), 3) => self.picker("ctx", hit),
             (Action::Picker("ctx"), 3) => self.picker("now", hit),
             (Action::Picker(p), 1) => {
                 self.picker(p, hit);
@@ -2040,6 +2122,15 @@ impl Bar {
     }
 }
 
+
+/// What a chip says: the figure, else the start of the name.
+fn chip_text(t: &now::Thing) -> String {
+    if t.value.is_empty() {
+        truncate(&t.text, 14)
+    } else {
+        t.value.clone()
+    }
+}
 
 fn drive_icon(d: &drives::Drive) -> &'static str {
     match d.kind {
@@ -2220,23 +2311,36 @@ mod tests {
             scroll_due: false,
         };
         use now::What;
+        let thing = |what, text: &str, value: &str, percent| now::Thing { value: value.into(), percent, ..now::Thing::new(what, text) };
+        let tea = thing(What::Timer, "Tea", "4:12", Some(62));
+        let rang = now::Thing { snooze: Some(1), ..thing(What::Rang, "Tea: time is up", "", None) };
         let all = [
-            vec![],
-            vec![(What::Timer, "Tea 4:12", Some(16))],
-            vec![(What::Transfer, "3 photos to Pixel 8 62%", Some(62))],
-            vec![(What::Timer, "Tea 4:12", Some(90)), (What::Pkg, "obs-studio 42%", Some(42)), (What::Paused, "Focus 9:00", None)],
-            vec![(What::Class, "Academic Writing in 5 min", None)],
-            vec![(What::Drop, "Drop to keep", None)],
-            vec![(What::Rang, "Tea: time is up", None)],
+            (CtxShow::Idle, vec![]),
+            (CtxShow::Next("Writing 7:30 PM".into(), false), vec![]),
+            (CtxShow::Running(icons::NORMAL.into(), "College › Mathematics · 42 min".into()), vec![]),
+            (CtxShow::Idle, vec![tea.clone()]),
+            (CtxShow::Idle, vec![thing(What::Transfer, "3 photos to Pixel 8", "62%", Some(62))]),
+            (CtxShow::Idle, vec![tea.clone(), thing(What::Transfer, "3 photos", "62%", Some(62)), thing(What::Pkg, "obs-studio · downloading", "42%", Some(42)), thing(What::Paused, "Focus", "9:00", Some(30))]),
+            (CtxShow::Idle, vec![thing(What::Class, "Academic Writing in 5 min", "", None)]),
+            (CtxShow::Idle, vec![thing(What::Drop, "Drop to keep", "", None)]),
+            (CtxShow::Idle, vec![rang.clone()]),
+            (CtxShow::Idle, vec![rang, tea, thing(What::Asking, "gimp · answer needed", "", None)]),
         ];
         let surf = x::new_surface(w, h * all.len() as u16);
         let cr = cairo::Context::new(&surf).unwrap();
         x::set(&cr, bar.pal.base);
         cr.paint().unwrap();
-        for things in all {
-            let st = State { plans: things.into_iter().map(|(what, text, percent)| now::Thing { what, text: text.into(), percent }).collect(), ..State::default() };
+        for (ctx, things) in all {
+            let st = State { ctx, plans: things, ..State::default() };
             for (l, a) in bar.looks("context", &st) {
-                bar.paint(&cr, 10.0, &l, a, &st, &mut vec![]);
+                let mut hits = vec![];
+                bar.paint(&cr, 10.0, &l, a, &st, &mut hits);
+                // the button is found before the pill under it, and both lie inside what's drawn
+                let end = 10.0 + bar.width(&cr, &l, &st);
+                assert!(hits.iter().all(|h| h.x0 >= 10.0 && h.x1 <= end + 0.5));
+                if st.plans.first().is_some_and(|t| t.snooze.is_some()) {
+                    assert!(matches!(hits[0].action, Action::Snooze(1)));
+                }
             }
             cr.translate(0.0, h as f64);
         }

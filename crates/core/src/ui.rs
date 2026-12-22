@@ -97,6 +97,21 @@ pub struct Moment<'a> {
     pub value: (&'a str, Rgb),
 }
 
+/// A ring of `track` with `frac` of it in `c`, from 12 o'clock.
+pub fn arc(cr: &Context, (cx, cy, r): (f64, f64, f64), lw: f64, frac: Option<f64>, c: Rgb, track: Rgb) {
+    cr.set_line_width(lw);
+    x::set(cr, track);
+    cr.new_sub_path();
+    cr.arc(cx, cy, r, 0.0, TAU);
+    let _ = cr.stroke();
+    if let Some(f) = frac.filter(|f| *f > 0.0) {
+        x::set(cr, c);
+        cr.new_sub_path();
+        cr.arc(cx, cy, r, -PI / 2.0, -PI / 2.0 + TAU * f.min(1.0));
+        let _ = cr.stroke();
+    }
+}
+
 /// A group of keys in the "all keys" popup: its name, then (key, what it does).
 pub type Keys<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 
@@ -503,17 +518,8 @@ impl Kit {
     /// Time gone or left: an arc of `frac` from 12 o'clock on its track. None: a plain circle.
     #[allow(clippy::too_many_arguments)]
     pub fn gauge(&self, cr: &Context, cx: f64, cy: f64, r: f64, lw: f64, frac: Option<f64>, c: Rgb) {
-        cr.set_line_width(lw);
-        x::set(cr, if frac.is_none() { c.mix(self.p.base, 0.5) } else { self.p.surface1 });
-        cr.new_sub_path();
-        cr.arc(cx, cy, r, 0.0, TAU);
-        let _ = cr.stroke();
-        if let Some(f) = frac.filter(|f| *f > 0.0) {
-            x::set(cr, c);
-            cr.new_sub_path();
-            cr.arc(cx, cy, r, -PI / 2.0, -PI / 2.0 + TAU * f.min(1.0));
-            let _ = cr.stroke();
-        }
+        let track = if frac.is_none() { c.mix(self.p.base, 0.5) } else { self.p.surface1 };
+        arc(cr, (cx, cy, r), lw, frac, c, track);
     }
 
     /// A day at a glance: spans and moments as shares (0–1) of the track, the "now" line, and

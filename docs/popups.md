@@ -132,10 +132,10 @@ gives more time, `x` stops it and `u` brings it back. On what rang, `1` `2` `3` 
 its card) set it again: in 5 minutes, in 1 hour, or this time tomorrow.
 
 - **On the bar**, the context (“Normal”) shows the most urgent one while something runs, with a
-  thin line for how far it is and “+2” for the others. Click it for the list, right-click it for
-  contexts. Reminders and classes appear five minutes before.
+  ring for how far it is; up to two more sit beside it as small chips, then “+1”. Click it for the
+  list, right-click it for contexts. Reminders and classes appear five minutes before.
 - **When it's time** there's a sound and a notification with Done and 5 more min, and the bar
-  stays peach until you answer. The bar does the ringing, so it needs to be running; what came
+  stays peach until you answer; its `snooze` button puts it off 5 minutes. The bar does the ringing, so it needs to be running; what came
   due while the computer was off rings when you log in.
 - They're kept in `~/.local/share/dusk/now.json`.
 

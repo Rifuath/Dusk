@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.82.0 | Bar: the pill at the left shows where you are and the next class quietly; what runs gets a ring and bold time, up to two more as chips; what rang has a snooze button |
 | 0.81.0 | Now: what rang is snoozed with 1, 2 or 3 (in 5 min, in 1 hour, this time tomorrow), on its card too; e edits a timer or reminder where it is |
 | 0.80.0 | Now (mod+z): the day as a strip with today's timers, reminders and classes on it; what rang is a card with its buttons; everything else one timeline, with a ring for how far it is |
 | 0.79.1 | Packages and Storage: the keyboard goes to the password prompt, and comes back after Allow, without a visible lag |
