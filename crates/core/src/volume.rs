@@ -173,7 +173,8 @@ pub fn note_sound() {
     play(Sound::Note);
 }
 
-/// Play a chime in the background: a ring at the volume you have, a notification at its own.
+/// Play a chime in the background: a ring at the volume you have (up to `SAFE`: it's loud enough
+/// there), a notification at its own.
 fn play(s: Sound) {
     let cfg = Config::load().panels;
     let own = match s {
@@ -187,10 +188,11 @@ fn play(s: Sound) {
     if matches!(now, Some((_, true)) | Some((0, _))) {
         return;
     }
-    let gain = match s {
-        Sound::Ring => 1.0,
-        Sound::Note => gear::gain_to(cfg.notify_volume as f64, now.map_or(0.0, |(v, _)| v as f64)),
+    let level = match s {
+        Sound::Ring => SAFE,
+        Sound::Note => cfg.notify_volume,
     };
+    let gain = gear::gain_to(level as f64, now.map_or(0.0, |(v, _)| v as f64));
     if gain > 0.0 {
         play_file(&file, gain);
     }
