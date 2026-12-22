@@ -1160,7 +1160,7 @@ fn set_level(st: &mut State, it: Item, v: u8) -> bool {
             }
             // (the bar hears of it from the kernel)
             dusk_core::light::set(v as f64);
-            dusk_core::volume::click();
+            dusk_core::volume::click(v as f64);
             st.light = Some(v);
             true
         }

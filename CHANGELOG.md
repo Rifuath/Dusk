@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.88.0 | The slider tone is Dusk's own: a gear ratchet, or a dial or watch (Settings → Sound), rising a little with the level and equally loud at any volume instead of growing with it |
 | 0.87.0 | Volume and brightness change over connections that stay open instead of starting `wpctl`, `brightnessctl` and `pkill` for each step, so sliders keep up with the mouse; the brightness on the bar shows the same popup as the keys and can no longer reach black |
 | 0.86.1 | Bar: the running session stays, by its name, beside a timer or whatever else runs, instead of making way for it |
 | 0.86.0 | Update runs in the Packages popup's own terminal, like an install, not in a terminal window |

@@ -2321,9 +2321,13 @@ fn page_sound(ui: &mut Ui, app: &mut App, area: R) {
     ui.text_input("nsndfile", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.notify_sound_file, "built-in", false);
     let cy = row(ui, area, &mut y, "Volume & brightness popup", "Shows the level while you press the keys, and Caps Lock");
     ui.toggle("osd", right(area), cy, &mut app.cfg.panels.osd);
-    let cy = row(ui, area, &mut y, "Slider sounds", "A click for each step of the volume or brightness");
+    let cy = row(ui, area, &mut y, "Slider sounds", "A tone for each step of the volume or brightness");
     ui.toggle("volsnd", right(area), cy, &mut app.cfg.panels.volume_sound);
-    let cy = row(ui, area, &mut y, "Click sound", "A wav, ogg or flac file");
+    let cy = row(ui, area, &mut y, "Slider tone", "Equally loud at any volume");
+    if ui.segmented("clicktone", right(area), cy, &mut app.cfg.panels.click_tone, &dusk_core::tone::ALL) {
+        dusk_core::volume::try_tone(&app.cfg.panels.click_tone);
+    }
+    let cy = row(ui, area, &mut y, "Your own tone", "A wav, ogg or flac file, used instead");
     ui.text_input("clicksnd", R::new(right(area) - 260.0, cy - 16.0, 260.0, 32.0), &mut app.cfg.panels.click_sound, "built-in", false);
 }
 
@@ -3075,6 +3079,7 @@ mod pictures {
         app.page = match std::env::var("DUSK_SETUP_PAGE").as_deref() {
             Ok("bar") => Page::Bar,
             Ok("appearance") => Page::Appearance,
+            Ok("sound") => Page::Sound,
             _ => Page::Keyboard,
         };
         app.kb_query = std::env::var("DUSK_SETUP_TYPED").unwrap_or_default();

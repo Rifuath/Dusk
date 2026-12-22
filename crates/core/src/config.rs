@@ -337,7 +337,9 @@ pub struct PanelsConfig {
     pub osd: bool,
     /// A click for each step of the volume or brightness (keys and sliders).
     pub volume_sound: bool,
-    /// That click: a short sound file (wav, ogg, flac); empty = Dusk's own gear click.
+    /// Which gear tone that is: "ratchet", "dial" or "watch".
+    pub click_tone: String,
+    /// Your own instead: a short sound file (wav, ogg, flac); empty = `click_tone`.
     pub click_sound: String,
     /// A short chime when a notification pops up.
     pub notify_sound: bool,
@@ -357,7 +359,7 @@ pub struct PanelsConfig {
 
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_tone: "ratchet".into(), click_sound: String::new(), notify_sound: true, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
     }
 }
 

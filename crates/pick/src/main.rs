@@ -146,7 +146,7 @@ fn run(args: Args) -> Res<()> {
     }
     let cfg = Config::load();
     let xc = Xc::connect()?;
-    match args.kind.as_str() {
+    let done = match args.kind.as_str() {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
         "clock" => panels::run(xc, &cfg, &args),
         "screenshot" | "shot" => shot::run(xc, &cfg, &args),
@@ -190,7 +190,10 @@ fn run(args: Args) -> Res<()> {
             eprintln!("{USAGE}");
             Ok(())
         }
-    }
+    };
+    // closed right after moving a slider: its tone still plays to the end
+    dusk_core::pulse::finish();
+    done
 }
 
 /// Close the focused window (i3's `kill`, the polite close) without the app opening its menu

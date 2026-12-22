@@ -31,8 +31,9 @@ notifications = true
 notify_timeout = 6
 media_card = true
 osd = true              # volume / brightness popup
-volume_sound = true     # a click for each volume / brightness step
-click_sound = ""        # your own click (wav, ogg, flac); empty = the built-in gear click
+volume_sound = true     # a tone for each volume / brightness step
+click_tone = "ratchet"  # which one: ratchet, dial, watch
+click_sound = ""        # your own instead (wav, ogg, flac); empty = click_tone
 clipboard = true        # clipboard history (dusk-clip)
 notify_history = true   # notification history (mod+g)
 screen_time = true      # time in each app for Your day (mod+Shift+t); kept 14 days

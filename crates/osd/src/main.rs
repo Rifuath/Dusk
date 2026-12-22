@@ -16,7 +16,7 @@
 
 use dusk_core::ui::{self, Kit};
 use dusk_core::x::{self, fill_rounded, Res, Xc};
-use dusk_core::{light, sys, volume, Config, Palette, Rgb};
+use dusk_core::{light, pulse, sys, volume, Config, Palette, Rgb};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -104,6 +104,7 @@ fn main() {
     };
     let cfg = Config::load();
     if !cfg.panels.osd {
+        pulse::finish();
         return;
     }
     if let Err(e) = show(state, &cfg) {
@@ -174,7 +175,7 @@ fn change(what: &str, how: &str) -> Option<State> {
             // (never all the way to black: see `light`)
             let to = (light::get()? + if how == "up" { 5.0 } else { -5.0 }).clamp(0.0, 100.0);
             light::set(to);
-            volume::click();
+            volume::click(to);
             sys::brightness().map(|v| state(Kind::Brightness, (v, false), false))
         }
         _ => None,

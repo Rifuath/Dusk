@@ -4,13 +4,14 @@
 //! - It goes up to 200 %, but stops once at 100 %: the first press there only warns (a lower
 //!   double beep), and pressing again within a few seconds goes above. Who's waiting on that
 //!   second press is remembered in a file, as each media key press is its own process.
-//! - Every change plays a short beep at the new volume, so you hear how loud it is (like
-//!   GNOME / Debian). Off with `panels.volume_sound = false`.
+//! - Every change plays a gear tone (`tone`), equally loud whatever the volume. Off with
+//!   `panels.volume_sound = false`.
 
-use crate::{pulse, sys};
-use std::path::PathBuf;
+use crate::{pulse, sys, tone as gear, Config};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The loudest it goes. Above `SAFE` PipeWire amplifies the signal, which can distort.
 pub const MAX: u8 = 200;
@@ -18,8 +19,8 @@ pub const SAFE: u8 = 100;
 pub const STEP: u8 = 5;
 /// How long a press at 100 % waits for the press that goes above.
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
-/// Beeps closer together than this (a held key) are skipped.
-const TICK_GAP: Duration = Duration::from_millis(70);
+/// Tones closer together than this (a fast drag) are skipped.
+const TICK_GAP: Duration = Duration::from_millis(25);
 
 /// What `wpctl` calls the default devices (it's used when `pulse` can't connect).
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -53,7 +54,7 @@ pub fn next(cur: u8, up: bool, by: u8, confirmed: bool) -> Option<u8> {
     }
 }
 
-/// One step up or down (`by` percent), with the stop at 100 % and the beep.
+/// One step up or down (`by` percent), with the stop at 100 % and the tone.
 pub fn step(up: bool, by: u8) -> Option<Step> {
     let (cur, muted) = get()?;
     if up && muted && !pulse::mute(false, Some(false)) {
@@ -63,7 +64,7 @@ pub fn step(up: bool, by: u8) -> Option<Step> {
     match next(cur, up, by, armed()) {
         None => {
             let _ = std::fs::write(arm_file(), "");
-            play(Sound::Warn);
+            slider_sound(None);
             Some(Step::Held(cur, muted))
         }
         Some(v) => {
@@ -73,16 +74,16 @@ pub fn step(up: bool, by: u8) -> Option<Step> {
             if v != cur {
                 set_raw(v);
             }
-            play(Sound::Tick);
+            click(v as f64);
             Some(Step::Level(v, muted))
         }
     }
 }
 
-/// Set an exact volume (sliders); never above `MAX`. Beeps.
+/// Set an exact volume (sliders); never above `MAX`. With the tone.
 pub fn set(v: u8) {
     set_raw(v.min(MAX));
-    play(Sound::Tick);
+    click(v as f64);
 }
 
 fn set_raw(v: u8) {
@@ -111,17 +112,48 @@ fn arm_file() -> PathBuf {
     runtime_dir().join("dusk-volume-boost")
 }
 
-#[derive(Clone, Copy)]
-enum Sound {
-    Tick,
-    Warn,
-    Ring,
-    Note,
+/// The gear tone of a step, at `pct` on its slider. (Volume plays it by itself when it changes.)
+pub fn click(pct: f64) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none_or(|t| t.elapsed() >= TICK_GAP) {
+        *last = Some(Instant::now());
+        slider_sound(Some(pct));
+    }
 }
 
-/// The step click for brightness (volume clicks by itself when it changes).
-pub fn click() {
-    play(Sound::Tick);
+/// Play a gear tone once, to choose one in Settings.
+pub fn try_tone(name: &str) {
+    if let Some((v, false)) = pulse::level(false) {
+        pulse::play(&at_gain(&gear::tick(name, 0.5), gear::gain(v)));
+    }
+}
+
+/// A step's tone (at this percent), or the two beeps at 100 % (None): as loud at any volume.
+fn slider_sound(step: Option<f64>) {
+    let cfg = Config::load().panels;
+    // muted or at 0 %: nothing can be heard
+    let Some((v, false)) = pulse::level(false).filter(|(v, _)| cfg.volume_sound && *v > 0.0) else { return };
+    let gain = gear::gain(v);
+    match (step, own_sound(&cfg.click_sound)) {
+        (Some(_), Some(file)) => play_file(&file, gain),
+        (Some(pct), None) => {
+            pulse::play(&at_gain(&gear::tick(&cfg.click_tone, pct / 100.0), gain));
+        }
+        (None, _) => {
+            pulse::play(&at_gain(&warn(), gain));
+        }
+    }
+}
+
+fn at_gain(v: &[f32], gain: f64) -> Vec<f32> {
+    v.iter().map(|x| x * gain as f32).collect()
+}
+
+#[derive(Clone, Copy)]
+enum Sound {
+    Ring,
+    Note,
 }
 
 /// A timer or reminder is due (also with the slider sounds off).
@@ -134,45 +166,37 @@ pub fn note_sound() {
     play(Sound::Note);
 }
 
-/// Play the beep in the background (on the default sink, so at the new volume).
+/// Play a chime in the background, at the volume you have.
 fn play(s: Sound) {
-    let cfg = crate::Config::load();
-    let on = match s {
-        Sound::Ring => true,
-        Sound::Note => cfg.panels.notify_sound,
-        _ => cfg.panels.volume_sound,
-    };
-    if !on {
-        return;
-    }
-    // a held key: one beep per ~70 ms is plenty
-    let stamp = runtime_dir().join("dusk-volume-tick");
-    let recent = std::fs::metadata(&stamp).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or(Duration::MAX) < TICK_GAP);
-    if recent && matches!(s, Sound::Tick) {
-        return;
-    }
-    let _ = std::fs::write(&stamp, "");
-    // your own click sound (Settings → Sound), if there's one
+    let cfg = Config::load().panels;
     let own = match s {
-        Sound::Tick => own_sound(&cfg.panels.click_sound),
-        Sound::Note => own_sound(&cfg.panels.notify_sound_file),
-        _ => None,
+        Sound::Ring => None,
+        Sound::Note if !cfg.notify_sound => return,
+        Sound::Note => own_sound(&cfg.notify_sound_file),
     };
     let Some(file) = own.or_else(|| sound_file(s)) else { return };
-    // muted / 0 %: nothing can be heard. (The click itself is made dense enough to be heard
-    // at low volumes; boosting it here can't work on sound cards that turn the volume down in
-    // hardware: the sound would only clip at full scale before it.)
+    // muted / 0 %: nothing can be heard
     if matches!(get(), Some((_, true)) | Some((0, _))) {
         return;
     }
+    play_file(&file, 1.0);
+}
+
+/// Play a sound file in the background, turned down to `gain` (0–1).
+fn play_file(file: &Path, gain: f64) {
     let pw_play = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pw-play").is_file()));
-    let child = if !pw_play {
-        Command::new("paplay").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    let mut c = if pw_play {
+        let mut c = Command::new("pw-play");
+        c.arg(format!("--volume={gain:.4}"));
+        c
     } else {
-        Command::new("pw-play").arg(&file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        // (PulseAudio's scale: cubic, 65536 is full)
+        let mut c = Command::new("paplay");
+        c.arg(format!("--volume={}", (gain.cbrt() * 65536.0) as u32));
+        c
     };
-    if let Ok(mut c) = child {
-        // reap it; a short-lived caller (dusk-osd) just leaves it to init
+    if let Ok(mut c) = c.arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // reap it; a short-lived caller just leaves it to init
         std::thread::spawn(move || c.wait());
     }
 }
@@ -190,14 +214,9 @@ fn own_sound(path: &str) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// The step click: one gear click (see assets/sounds/), built into the program.
-const CLICK: &[u8] = include_bytes!("../../../assets/sounds/gear-click.wav");
-
 /// The sound as a WAV in the cache, written the first time.
 fn sound_file(s: Sound) -> Option<PathBuf> {
     let name = match s {
-        Sound::Tick => "click-gear-2.wav",
-        Sound::Warn => "volume-warn-1.wav",
         Sound::Ring => "ring-1.wav",
         Sound::Note => "note-1.wav",
     };
@@ -205,8 +224,6 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
     if !path.exists() {
         std::fs::create_dir_all(sys::cache_dir()).ok()?;
         let bytes = match s {
-            Sound::Tick => CLICK.to_vec(),
-            Sound::Warn => wav(&warn()),
             Sound::Ring => wav(&chime()),
             Sound::Note => wav(&ding()),
         };
@@ -217,7 +234,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
     Some(path)
 }
 
-const RATE: u32 = 48_000;
+const RATE: u32 = gear::RATE;
 
 /// A tone of `ms` milliseconds gliding from `f0` to `f1` Hz, with a soft attack and an
 /// exponential decay (`decay` seconds), at `amp` (0–1).
@@ -236,11 +253,11 @@ fn tone(ms: u32, f0: f64, f1: f64, decay: f64, amp: f64) -> Vec<f64> {
 }
 
 /// Two low beeps: "this is the limit".
-fn warn() -> Vec<i16> {
-    let mut v = tone(90, 560.0, 540.0, 0.05, 0.4);
+fn warn() -> Vec<f32> {
+    let mut v = tone(90, 560.0, 540.0, 0.05, 0.8);
     v.extend(std::iter::repeat(0.0).take((RATE / 1000 * 50) as usize));
-    v.extend(tone(90, 440.0, 420.0, 0.05, 0.4));
-    pcm(&v)
+    v.extend(tone(90, 440.0, 420.0, 0.05, 0.8));
+    v.iter().map(|x| *x as f32).collect()
 }
 
 /// Three rising notes, twice: "it's time".
@@ -290,13 +307,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_click_is_a_short_wav() {
-        assert_eq!(&CLICK[..4], b"RIFF");
-        assert_eq!(&CLICK[8..12], b"WAVE");
-        assert!(CLICK.len() < 64 * 1024);
-    }
-
-    #[test]
     fn stops_once_at_100() {
         assert_eq!(next(95, true, 5, false), Some(100));
         assert_eq!(next(98, true, 5, false), Some(100)); // never skips past 100
@@ -311,7 +321,7 @@ mod tests {
 
     #[test]
     fn wav_header() {
-        for w in [wav(&warn()), wav(&ding())] {
+        for w in [wav(&chime()), wav(&ding())] {
             assert_eq!(&w[..4], b"RIFF");
             assert_eq!(&w[8..16], b"WAVEfmt ");
             assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
