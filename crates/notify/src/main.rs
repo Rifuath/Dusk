@@ -485,8 +485,9 @@ fn run() -> Res<()> {
                         p.deadline = if p.hovered || p.sel.is_some() { None } else { Some(Instant::now() + media_timeout) };
                     }
                     relayout = true;
-                } else if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
+                } else if let Some(p) = pops.iter_mut().find(|p| matches!(&p.kind, Kind::Media(o) if o.player == t.player)) {
                     // play/pause toggled or cover art arrived while the card is up: update it in place
+                    // (not for another player: the bar pauses that one when this one starts)
                     if !matches!(&p.kind, Kind::Media(o) if o.art == t.art) {
                         p.pic = cover(&t.art);
                     }

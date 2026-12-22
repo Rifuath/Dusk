@@ -311,6 +311,7 @@ fn authenticate(service: &str, user: &str, pass: &str) -> bool {
 fn follow_media(tx: Sender<Msg>) -> Option<u32> {
     use std::io::{BufRead, BufReader};
     // the one the bar shows first (by name: `--follow` sorts without the instance)
+    // shortcut: it stays that one until it goes, follow the bar's file if another can start while locked
     let player = dusk_core::sys::player();
     let player = format!("{},%any", player.split(['.', ',']).next().unwrap_or(""));
     let mut child = dusk_core::sys::dies_with_parent(&mut std::process::Command::new("playerctl"))

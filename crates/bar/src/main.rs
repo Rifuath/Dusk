@@ -21,6 +21,7 @@ mod day;
 mod drives;
 mod icons;
 mod now;
+mod players;
 mod sysbus;
 mod tray;
 
@@ -280,8 +281,9 @@ fn run() -> Res<()> {
     if uses("volume") || uses("status") {
         spawn_volume(tx.clone(), cfg.bar.slow_interval.max(2));
     }
+    // (without the music buttons too: it keeps to one thing playing at a time)
+    players::watch(tx.clone());
     if uses("media") {
-        spawn_media(tx.clone());
         spawn_scroller(tx.clone());
     }
     if argb.is_some() {
@@ -1174,43 +1176,6 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
                 return;
             }
         }
-    });
-}
-
-/// MPRIS (browsers, Spotify, mpv …) through `playerctl --follow`: one line per change.
-fn spawn_media(tx: Sender<Msg>) {
-    let _ = std::fs::create_dir_all(sys::cache_dir());
-    let mut shown = String::new();
-    std::thread::spawn(move || loop {
-        let child = sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
-            .args(["metadata", "--follow", "--format", "{{playerInstance}}\t{{status}}\t{{artist}}\t{{title}}"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let Ok(mut c) = child else { return }; // playerctl not installed: module stays hidden
-        if let Some(out) = c.stdout.take() {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let mut f = line.split('\t');
-                let player = f.next().unwrap_or("");
-                // the buttons and the media keys go to the one shown
-                if !player.is_empty() && player != shown {
-                    shown = player.into();
-                    let _ = std::fs::write(sys::player_file(), player);
-                }
-                let (status, artist, title) = (f.next().unwrap_or(""), f.next().unwrap_or("").trim(), f.next().unwrap_or("").trim());
-                let m = if status.is_empty() || status == "Stopped" || (artist.is_empty() && title.is_empty()) {
-                    None
-                } else {
-                    let label = if artist.is_empty() { title.to_string() } else if title.is_empty() { artist.to_string() } else { format!("{artist} - {title}") };
-                    Some(Media { playing: status == "Playing", label })
-                };
-                if tx.send(Msg::Media(m)).is_err() {
-                    return;
-                }
-            }
-        }
-        let _ = c.wait();
-        std::thread::sleep(Duration::from_secs(2));
     });
 }
 
