@@ -341,11 +341,11 @@ pub struct PanelsConfig {
     pub click_tone: String,
     /// Your own instead: a short sound file (wav, ogg, flac); empty = `click_tone`.
     pub click_sound: String,
-    /// A short chime when a notification pops up.
+    /// A short chime when a notification pops up (falling notes when something's wrong).
     pub notify_sound: bool,
     /// How loud it is, 0 to 100, whatever the main volume (but never louder than that).
     pub notify_volume: u8,
-    /// That chime: a sound file (wav, ogg, flac); empty = Dusk's own.
+    /// That chime (not the falling notes): a sound file (wav, ogg, flac); empty = Dusk's own.
     pub notify_sound_file: String,
     /// Remember what you copy (dusk-clip) for the clipboard history picker.
     pub clipboard: bool,

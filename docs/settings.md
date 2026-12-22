@@ -53,7 +53,7 @@ reloads in place.
 - **Notifications & sharing:** weather city and units, notifications on/off (with a test
   button), how long they stay, Do-Not-Disturb, the now-playing card, notification history,
   screen time, and LocalSend (receive, name, folder).
-- **Sound:** the notification chime, how loud it is and its file, the volume/brightness popup, slider sounds
+- **Sound:** the notification chime (falling notes when something's wrong), how loud it is and its file, the volume/brightness popup, slider sounds
   and the click sound.
 - **Notes:** window or side panel, its width and opacity, and Claude in Notes.
 - **Default apps:** which app opens what when you click a file or a link, in groups: Internet

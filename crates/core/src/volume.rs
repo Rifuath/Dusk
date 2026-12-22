@@ -161,6 +161,7 @@ fn at_gain(v: &[f32], gain: f64) -> Vec<f32> {
 enum Sound {
     Ring,
     Note,
+    Alert,
 }
 
 /// A timer or reminder is due (also with the slider sounds off).
@@ -173,14 +174,23 @@ pub fn note_sound() {
     play(Sound::Note);
 }
 
+/// A notification says something went wrong: with the same switch and level.
+pub fn alert_sound() {
+    play(Sound::Alert);
+}
+
+/// The hint (for `notify-send -h`) that makes a notification sound like that.
+pub const ERROR_HINT: &str = "string:sound-name:dialog-error";
+
 /// Play a chime in the background: a ring at the volume you have (up to `SAFE`: it's loud enough
 /// there), a notification at its own.
 fn play(s: Sound) {
     let cfg = Config::load().panels;
     let own = match s {
         Sound::Ring => None,
-        Sound::Note if !cfg.notify_sound => return,
+        Sound::Note | Sound::Alert if !cfg.notify_sound => return,
         Sound::Note => own_sound(&cfg.notify_sound_file),
+        Sound::Alert => None,
     };
     let Some(file) = own.or_else(|| sound_file(s)) else { return };
     // muted / 0 %: nothing can be heard
@@ -190,7 +200,7 @@ fn play(s: Sound) {
     }
     let level = match s {
         Sound::Ring => SAFE,
-        Sound::Note => cfg.notify_volume,
+        Sound::Note | Sound::Alert => cfg.notify_volume,
     };
     let gain = gear::gain_to(level as f64, now.map_or(0.0, |(v, _)| v as f64));
     if gain > 0.0 {
@@ -235,6 +245,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
     let name = match s {
         Sound::Ring => "ring-1.wav",
         Sound::Note => "note-1.wav",
+        Sound::Alert => "alert-1.wav",
     };
     let path = sys::cache_dir().join(name);
     if !path.exists() {
@@ -242,6 +253,7 @@ fn sound_file(s: Sound) -> Option<PathBuf> {
         let bytes = match s {
             Sound::Ring => wav(&chime()),
             Sound::Note => wav(&ding()),
+            Sound::Alert => wav(&alert()),
         };
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes).ok()?;
@@ -292,6 +304,13 @@ fn ding() -> Vec<i16> {
     pcm(&v)
 }
 
+/// Two soft falling notes: "something's wrong".
+fn alert() -> Vec<i16> {
+    let mut v = tone(150, 784.0, 784.0, 0.1, 0.4);
+    v.extend(tone(280, 523.0, 523.0, 0.14, 0.45));
+    pcm(&v)
+}
+
 fn pcm(v: &[f64]) -> Vec<i16> {
     v.iter().map(|x| (x.clamp(-1.0, 1.0) * i16::MAX as f64) as i16).collect()
 }
@@ -337,7 +356,7 @@ mod tests {
 
     #[test]
     fn wav_header() {
-        for w in [wav(&chime()), wav(&ding())] {
+        for w in [wav(&chime()), wav(&ding()), wav(&alert())] {
             assert_eq!(&w[..4], b"RIFF");
             assert_eq!(&w[8..16], b"WAVEfmt ");
             assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);

@@ -374,7 +374,12 @@ pub fn keep_and_tell(files: &[String]) -> Res<()> {
         Ok(t) => (t.as_str(), "mod+Shift+f opens it"),
         Err(t) => (t.as_str(), "Nothing was put on the shelf"),
     };
-    let _ = std::process::Command::new("notify-send").args(["-a", "Shelf", "-i", "document-save", title, body]).status();
+    let mut c = std::process::Command::new("notify-send");
+    c.args(["-a", "Shelf", "-i", "document-save", title, body]);
+    if r.is_err() {
+        c.args(["-h", dusk_core::volume::ERROR_HINT]);
+    }
+    let _ = c.status();
     r.map(|_| ()).map_err(Into::into)
 }
 

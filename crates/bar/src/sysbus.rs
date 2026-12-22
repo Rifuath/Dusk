@@ -131,8 +131,9 @@ pub fn watch_bluetooth(poke: std::sync::mpsc::Sender<()>) {
                         Some(b) => format!("{name} · battery {b}%"),
                         None => name,
                     };
+                    let sound = if on { "string:sound-name:device-added" } else { "string:sound-name:device-removed" };
                     let _ = std::process::Command::new("notify-send")
-                        .args(["-a", "Bluetooth", "-i", &icon, "-t", "3000", "-h", "boolean:transient:true", if on { "Connected" } else { "Disconnected" }, &body])
+                        .args(["-a", "Bluetooth", "-i", &icon, "-t", "3000", "-h", "boolean:transient:true", "-h", sound, if on { "Connected" } else { "Disconnected" }, &body])
                         .spawn();
                 }
             }

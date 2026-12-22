@@ -98,6 +98,10 @@ fn notify(title: &str, body: &str) {
     let _ = std::process::Command::new("notify-send").args(["-a", "Context", "-i", "folder", title, body]).status();
 }
 
+fn failed(title: &str, body: &str) {
+    let _ = std::process::Command::new("notify-send").args(["-a", "Context", "-i", "folder", "-h", dusk_core::volume::ERROR_HINT, title, body]).status();
+}
+
 fn start_and_tell(ctx: &str, sess: &str) {
     match c::start(ctx, sess) {
         Ok(notes) => {
@@ -114,7 +118,7 @@ fn start_and_tell(ctx: &str, sess: &str) {
             }
             notify(&format!("{sess} started"), &body);
         }
-        Err(e) => notify(&format!("Couldn't start {sess}"), &e),
+        Err(e) => failed(&format!("Couldn't start {sess}"), &e),
     }
 }
 
@@ -122,7 +126,7 @@ fn end_and_tell() {
     match c::end() {
         Ok(Some(s)) => c::notify_summary(&s),
         Ok(None) => notify("Already in Normal", "No session was running"),
-        Err(e) => notify("Couldn't end the session", &e),
+        Err(e) => failed("Couldn't end the session", &e),
     }
 }
 

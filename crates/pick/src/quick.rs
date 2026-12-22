@@ -848,7 +848,7 @@ fn apply(m: Msg, st: &mut State, d: Option<&mut Detail>, p: &Palette) {
                 };
             } else if let Err(e) = r {
                 // the page was closed: say it in a notification instead
-                let _ = sys::run_ok("notify-send", &["-t", "4000", "Quick settings", &e]);
+                let _ = sys::run_ok("notify-send", &["-t", "4000", "-h", dusk_core::volume::ERROR_HINT, "Quick settings", &e]);
             }
             return;
         }

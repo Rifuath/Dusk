@@ -2315,7 +2315,7 @@ fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
 
 fn page_sound(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Sound", "Chimes, clicks and the volume popup");
-    let cy = row(ui, area, &mut y, "Notification sound", "A short chime when a notification pops up");
+    let cy = row(ui, area, &mut y, "Notification sound", "A short chime when one pops up, a falling one for errors");
     ui.toggle("nsnd", right(area), cy, &mut app.cfg.panels.notify_sound);
     let cy = row(ui, area, &mut y, "Notification volume", "The same at any main volume, never above it");
     let mut v = app.cfg.panels.notify_volume as f64;

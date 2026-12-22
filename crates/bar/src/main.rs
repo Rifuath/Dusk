@@ -1102,7 +1102,7 @@ fn spawn_mount_notice() {
         let _ = std::fs::write(&told, "");
         for name in text.lines().filter_map(|l| l.split('\t').next()).filter(|n| !n.is_empty()) {
             let _ = std::process::Command::new("notify-send")
-                .args(["-a", "Drives", "-i", "drive-harddisk", &format!("{name} wasn't mounted"), "Windows may have left it locked: turn off Fast Startup in Windows, then restart."])
+                .args(["-a", "Drives", "-i", "drive-harddisk", "-h", dusk_core::volume::ERROR_HINT, &format!("{name} wasn't mounted"), "Windows may have left it locked: turn off Fast Startup in Windows, then restart."])
                 .spawn();
         }
     });
@@ -2198,7 +2198,7 @@ fn drive_open(st: &State, dev: &str) {
     let part = d.parts.iter().find(|p| p.mount.is_none()).map(|p| p.name.clone()).unwrap_or_default();
     // "Mounted /dev/sdb1 at /run/media/you/STICK" (older udisks add a full stop)
     let script = format!(
-        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t mount {label}' 'Install udisks2 to mount drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
+        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i dialog-error 'Can'\\''t mount {label}' 'Install udisks2 to mount drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
          out=$(udisksctl mount --no-user-interaction -b /dev/{part} 2>&1) || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t mount {label}' \"$out\"; exit; }}; \
          m=$(printf %s \"$out\" | sed -n 's/^Mounted .* at \\(.*\\)$/\\1/p' | sed 's/\\.$//'); [ -n \"$m\" ] && xdg-open \"$m\""
     );
@@ -2220,7 +2220,7 @@ fn eject_script(st: &State, dev: &str) -> Option<String> {
     }
     let unmounts: String = d.parts.iter().filter(|p| p.mount.is_some()).map(|p| format!("udisksctl unmount --no-user-interaction -b /dev/{} >/tmp/dusk-eject.$$ 2>&1 || {{ notify-send -a Drives -i dialog-error 'Couldn'\\''t eject {label}' \"$(cat /tmp/dusk-eject.$$)\"; rm -f /tmp/dusk-eject.$$; exit; }}; ", p.name)).collect();
     let script = format!(
-        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i drive-removable-media 'Can'\\''t eject {label}' 'Install udisks2 to eject drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
+        "command -v udisksctl >/dev/null || {{ notify-send -a Drives -i dialog-error 'Can'\\''t eject {label}' 'Install udisks2 to eject drives from the bar (sudo pacman -S udisks2)'; exit; }}; \
          {unmounts}rm -f /tmp/dusk-eject.$$; udisksctl power-off --no-user-interaction -b /dev/{dev} >/dev/null 2>&1; \
          notify-send -a Drives -i drive-removable-media '{label} ejected' 'Safe to unplug.'"
     );

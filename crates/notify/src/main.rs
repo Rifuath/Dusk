@@ -66,6 +66,8 @@ struct Note {
     image: Option<Pixels>,
     /// The app asked for no sound (the `suppress-sound` hint).
     quiet: bool,
+    /// Something's wrong: it has its own sound.
+    alert: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -178,8 +180,9 @@ impl Server {
             let _ = dusk_core::notes::append(&sys::cache_dir().join("notes"), &n);
         }
         let quiet = hints.get("suppress-sound").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+        let alert = is_alert(urgency, icon.as_deref(), hint_str(&hints, "sound-name").as_deref());
         let actions = actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect();
-        let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image, quiet })));
+        let _ = self.tx.send(Cmd::Show(Box::new(Note { id, app: app_name, summary, body, urgency, timeout, actions, icon, image, quiet, alert })));
         id
     }
 
@@ -191,6 +194,13 @@ impl Server {
     fn get_server_information(&self) -> (String, String, String, String) {
         ("dusk-notify".into(), "dusk".into(), env!("CARGO_PKG_VERSION").into(), "1.2".into())
     }
+}
+
+/// Something's wrong: it's urgent, or its icon or `sound-name` (names from the freedesktop
+/// specs) says so.
+fn is_alert(urgency: u8, icon: Option<&str>, sound: Option<&str>) -> bool {
+    const NAMES: [&str; 7] = ["dialog-error", "dialog-warning", "battery-caution", "battery-low", "battery-empty", "power-unplug", "device-removed"];
+    urgency >= 2 || [icon, sound].into_iter().flatten().any(|n| NAMES.iter().any(|a| n.starts_with(a)))
 }
 
 /// Keep the markup pango understands and the spec allows (b, i, u); escape the rest.
@@ -385,9 +395,17 @@ fn run() -> Res<()> {
                     let path = icons::lookup(&name, 48, &icons::current_theme())?;
                     icons::load(&path, 48).or_else(|| load_raster(&path))
                 });
-                // once per notification: not again for each update of it (a progress bar)
-                if !n.quiet && !pops.iter().any(|p| p.kind.id() == n.id) {
-                    dusk_core::volume::note_sound();
+                // once per notification: not again for each update of it (a progress bar), unless
+                // that one says it went wrong
+                let shown = pops.iter().find_map(|p| match &p.kind {
+                    Kind::Note(o) if o.id == n.id => Some(o.alert),
+                    _ => None,
+                });
+                match (shown, n.alert) {
+                    _ if n.quiet => {}
+                    (None | Some(false), true) => dusk_core::volume::alert_sound(),
+                    (None, false) => dusk_core::volume::note_sound(),
+                    _ => {}
                 }
                 let kind = Kind::Note(n);
                 upsert(&xc, &mut pops, kind, pic, &k, x0, start_y)?;
@@ -1044,6 +1062,18 @@ mod tests {
         }
 
     #[test]
+    fn alerts() {
+        assert!(is_alert(2, None, None));
+        assert!(is_alert(1, Some("dialog-error"), None));
+        assert!(is_alert(1, Some("battery-caution-symbolic"), None));
+        assert!(is_alert(1, Some("folder"), Some("dialog-error")));
+        assert!(is_alert(1, Some("audio-headset"), Some("device-removed")));
+        assert!(!is_alert(1, None, None));
+        assert!(!is_alert(1, Some("battery-good-charging"), Some("message-new-instant")));
+        assert!(!is_alert(0, Some("dialog-information"), None));
+    }
+
+    #[test]
     fn yes_and_no() {
         let a = |v: &[(&str, &str)]| v.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect::<Vec<_>>();
         assert_eq!(yes_no(&a(&[("accept", "Accept"), ("decline", "Decline")])), Some(("accept", "decline")));
@@ -1073,7 +1103,7 @@ mod tests {
         let k = Kit::new(&Config::load());
         let note = |summary: &str, body: &str, urgency, actions: &[(&str, &str)]| {
             let actions = actions.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-            Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None, quiet: false }))
+            Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None, quiet: false, alert: false }))
         };
         let track = Track { player: "mpv".into(), playing: true, artist: "Marconi Union".into(), title: "Weightless".into(), album: "Ambient".into(), art: String::new() };
         let ask = [("a", "Accept"), ("d", "Decline")];

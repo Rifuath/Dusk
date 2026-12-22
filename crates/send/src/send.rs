@@ -6,7 +6,7 @@ use crate::note;
 use crate::proto::{self, FileMeta, Peer, Prepare, Prepared};
 use crate::sort;
 use crate::tls::Res;
-use dusk_core::now;
+use dusk_core::{now, volume::ERROR_HINT};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -110,7 +110,7 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
         paths.insert(id, f.clone());
     }
     if metas.is_empty() {
-        note::show(None, ICON, "Nothing to send", "Those files couldn't be read.", 6);
+        note::show_with(None, ICON, "Nothing to send", "Those files couldn't be read.", 6, &[ERROR_HINT]);
         return Ok(());
     }
     let total: u64 = paths.keys().map(|k| metas[k].size).sum();
@@ -123,6 +123,9 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
     let say = |title: &str, body: &str| {
         note::show(n_id, ICON, title, body, 8);
     };
+    let failed = |title: &str, body: &str| {
+        note::show_with(n_id, ICON, title, body, 8, &[ERROR_HINT]);
+    };
     let prepared: Prepared = match code {
         200 => serde_json::from_str(&body)?,
         204 => {
@@ -130,23 +133,23 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
             return Ok(());
         }
         403 => {
-            say(&format!("{to} declined"), "Nothing was sent.");
+            failed(&format!("{to} declined"), "Nothing was sent.");
             return Ok(());
         }
         409 => {
-            say(&format!("{to} is busy"), "Another transfer is running there; try again in a moment.");
+            failed(&format!("{to} is busy"), "Another transfer is running there; try again in a moment.");
             return Ok(());
         }
         401 => {
-            say(&format!("{to} wants a PIN"), "Turn off \"Require PIN\" in LocalSend there.");
+            failed(&format!("{to} wants a PIN"), "Turn off \"Require PIN\" in LocalSend there.");
             return Ok(());
         }
         0 => {
-            say(&format!("Couldn't reach {to}"), "Is LocalSend open there, on the same network?");
+            failed(&format!("Couldn't reach {to}"), "Is LocalSend open there, on the same network?");
             return Ok(());
         }
         c => {
-            say(&format!("{to} said no ({c})"), "Nothing was sent.");
+            failed(&format!("{to} said no ({c})"), "Nothing was sent.");
             return Ok(());
         }
     };
@@ -183,7 +186,7 @@ pub fn send(peer: &Peer, files: &[PathBuf], text: Option<String>) -> Res<()> {
         })?;
         if code != 200 {
             let _ = post(&format!("{}?sessionId={}", peer.url("cancel"), prepared.session_id), Some(b""), 5);
-            say(
+            failed(
                 &format!("Sending to {to} stopped"),
                 &format!("{} didn't go through ({}).", m.file_name, if code == 0 { "connection lost".into() } else { code.to_string() }),
             );
