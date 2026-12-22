@@ -326,6 +326,9 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             "mic mute" => "Microphone mute",
             "brightness up" => "Brightness up",
             "brightness down" => "Brightness down",
+            "media play-pause" => "Play / pause",
+            "media next" => "Next track",
+            "media previous" => "Previous track",
             _ => "",
         };
         if !d.is_empty() {
@@ -368,6 +371,7 @@ bindsym Print exec --no-startup-id dusk-pick screenshot
 bindsym $mod+Shift+s exec --no-startup-id dusk-pick screenshot --mode area
 bindsym Shift+Print exec --no-startup-id dusk-pick screenshot --mode area
 bindsym XF86AudioRaiseVolume exec --no-startup-id dusk-osd volume up
+bindsym XF86AudioPlay exec --no-startup-id dusk-osd media play-pause
 bindsym $mod+h focus left
 bindsym $mod+j focus down
 bindsym $mod+k focus up
@@ -415,6 +419,7 @@ bindsym $mod+x exec --no-startup-id firefox --private-window
         assert_eq!(row(&g, "Screenshots", "Screenshot panel").keys, vec![s(&["Print"])]);
         assert_eq!(row(&g, "Screenshots", "Screenshot an area").keys, vec![s(&["Super", "Shift", "S"]), s(&["Shift", "Print"])]);
         assert_eq!(row(&g, "Hardware keys", "Volume up").keys, vec![s(&["Vol +"])]);
+        assert_eq!(row(&g, "Hardware keys", "Play / pause").keys, vec![s(&["Play"])]);
         assert_eq!(row(&g, "Windows", "Focus window").keys, vec![s(&["Super", "H J K L"]), s(&["Super", "← ↓ ↑ →"])]);
         assert_eq!(row(&g, "Workspaces", "Go to workspace").keys, vec![s(&["Super", "1 … 0"])]);
         assert_eq!(row(&g, "System", "Reload i3 config").keys, vec![s(&["Super", "Shift", "C"])]);

@@ -47,7 +47,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `Ctrl+Print` | screenshot of the whole screen right away |
 | `mod+p` | eyedropper: click a pixel to copy its colour as `#rrggbb` |
 | volume / mute / mic / brightness keys | change the level and show it in a small popup at the bottom |
-| play / pause, next, previous keys | control whatever is playing (Music, a browser, …) |
+| play / pause, next, previous keys | control what the bar shows: the last player you started or paused (Music, a browser, …) |
 | `mod+comma` | Dusk Settings |
 | `mod+Ctrl+space` | next keyboard language (Settings › Keyboard & apps) |
 | `mod+q` | close window |
@@ -91,7 +91,7 @@ Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi 
 open quick settings on their page (Esc closes it; `h` goes back to the rest of the panel), volume and
 power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
 screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
-scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control whatever is playing, in a browser too.
+scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control the song or video beside them, in a browser too.
 
 Plug in a USB stick or SD card and its icon appears on the bar (before the status modules),
 with a notification when it's plugged in, mounted and unmounted. Click it to open it in the

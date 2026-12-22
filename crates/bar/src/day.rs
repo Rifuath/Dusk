@@ -77,7 +77,7 @@ fn gone_since(xc: &Xc, t: i64) -> Option<i64> {
         return Some(t - idle);
     }
     // shortcut: music left playing counts until the screen locks, look at the fullscreen window if that bothers
-    let there = idle < AWAY || sys::output("playerctl", &["status"]).trim() == "Playing";
+    let there = idle < AWAY || sys::output("playerctl", &["-p", &sys::player(), "status"]) == "Playing";
     (!there).then_some(t - idle)
 }
 

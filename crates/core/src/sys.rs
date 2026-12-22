@@ -404,6 +404,17 @@ pub fn dnd_file() -> std::path::PathBuf {
     cache_dir().join("dnd")
 }
 
+/// The player the bar shows ("firefox.instance_1_42"), kept by the bar.
+pub fn player_file() -> std::path::PathBuf {
+    cache_dir().join("player")
+}
+
+/// For `playerctl -p`: the player the bar shows, or any when it's gone. Without it playerctl
+/// takes the first by name, playing or not.
+pub fn player() -> String {
+    format!("{},%any", fs::read_to_string(player_file()).unwrap_or_default().trim())
+}
+
 /// Ask dusk-bar to re-read Wi-Fi, Bluetooth, brightness and keep-awake right now
 /// (it handles SIGUSR1) instead of at its next slow tick.
 pub fn poke_bar() {

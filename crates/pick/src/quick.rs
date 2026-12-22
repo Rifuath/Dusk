@@ -194,7 +194,7 @@ fn next_frame(ms: u64) {
 fn seek(st: &mut State, by: Option<f64>, to: Option<f64>) -> bool {
     let Some(m) = st.media.as_mut().filter(|m| m.len > 0.0) else { return false };
     let at = to.unwrap_or_else(|| m.now() + by.unwrap_or(0.0)).clamp(0.0, m.len);
-    sys::run_ok("playerctl", &["position", &format!("{at:.1}")]);
+    sys::run_ok("playerctl", &["-p", &sys::player(), "position", &format!("{at:.1}")]);
     (m.pos, m.at) = (at, Instant::now());
     true
 }
@@ -343,7 +343,7 @@ impl State {
 
 /// What's playing; `prev` keeps its picture when the cover is the same.
 fn media(prev: Option<&Media>) -> Option<Media> {
-    let s = sys::output("playerctl", &["metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}"]);
+    let s = sys::output("playerctl", &["-p", &sys::player(), "metadata", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{position}}\t{{mpris:length}}\t{{mpris:artUrl}}"]);
     let f: Vec<&str> = s.trim_end_matches('\n').split('\t').collect();
     let get = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
     let (player, status, artist, title) = (get(0), get(1), get(2), get(3));
@@ -1153,7 +1153,7 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
                 Item::Next => "next",
                 _ => "play-pause",
             };
-            sys::run_ok("playerctl", &[cmd]);
+            sys::run_ok("playerctl", &["-p", &sys::player(), cmd]);
             std::thread::sleep(Duration::from_millis(150));
             st.media = media(st.media.as_ref());
         }

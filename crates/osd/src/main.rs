@@ -3,6 +3,7 @@
 //!   dusk-osd volume up|down|mute
 //!   dusk-osd mic mute
 //!   dusk-osd brightness up|down
+//!   dusk-osd media play-pause|next|previous   the player the bar shows (no popup)
 //!   dusk-osd keyboard CODE   the keyboard language just switched to (shown, not changed)
 //!   dusk-osd caps         Caps Lock just changed (shown, read from X; i3 runs it on release)
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
@@ -91,6 +92,10 @@ fn main() {
         return;
     }
     let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
+    if let ("media", "play-pause" | "next" | "previous") = (what, how) {
+        sys::run_ok("playerctl", &["-p", &sys::player(), how]);
+        return;
+    }
     // the popup is up already: it has everything open, so it makes the change
     if known(what, how) && tell(&format!("do {what} {how}")) {
         return;
@@ -107,7 +112,7 @@ fn main() {
         _ => change(what, how),
     };
     let Some(state) = state else {
-        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down · keyboard CODE · caps");
+        eprintln!("usage: dusk-osd volume up|down|mute · mic mute · brightness up|down · media play-pause|next|previous · keyboard CODE · caps");
         std::process::exit(2);
     };
     let cfg = Config::load();

@@ -1179,9 +1179,11 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
 
 /// MPRIS (browsers, Spotify, mpv …) through `playerctl --follow`: one line per change.
 fn spawn_media(tx: Sender<Msg>) {
+    let _ = std::fs::create_dir_all(sys::cache_dir());
+    let mut shown = String::new();
     std::thread::spawn(move || loop {
         let child = sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
-            .args(["metadata", "--follow", "--format", "{{status}}\t{{artist}}\t{{title}}"])
+            .args(["metadata", "--follow", "--format", "{{playerInstance}}\t{{status}}\t{{artist}}\t{{title}}"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn();
@@ -1189,6 +1191,12 @@ fn spawn_media(tx: Sender<Msg>) {
         if let Some(out) = c.stdout.take() {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let mut f = line.split('\t');
+                let player = f.next().unwrap_or("");
+                // the buttons and the media keys go to the one shown
+                if !player.is_empty() && player != shown {
+                    shown = player.into();
+                    let _ = std::fs::write(sys::player_file(), player);
+                }
                 let (status, artist, title) = (f.next().unwrap_or(""), f.next().unwrap_or("").trim(), f.next().unwrap_or("").trim());
                 let m = if status.is_empty() || status == "Stopped" || (artist.is_empty() && title.is_empty()) {
                     None
@@ -2095,7 +2103,7 @@ impl Bar {
             (Action::Window(id), 1) => i3_cmd(&format!("[con_id={id}] focus")),
             (Action::Window(id), 2) => i3_cmd(&format!("[con_id={id}] kill")),
             (Action::Run(c), 1) => sys::spawn(c),
-            (Action::Media(c), 1) => sys::spawn(&format!("playerctl {c}")),
+            (Action::Media(c), 1) => sys::spawn(&format!("playerctl -p '{}' {c}", sys::player().replace('\'', ""))),
             (Action::Drive(dev), 1) => drive_open(st, dev),
             // ask first (a popup under the drive), then eject
             (Action::Drive(dev), 3) => self.ask_eject(st, dev, hit),

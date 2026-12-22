@@ -310,8 +310,11 @@ fn authenticate(service: &str, user: &str, pass: &str) -> bool {
 /// pid so it can be stopped on unlock; None when playerctl isn't installed.
 fn follow_media(tx: Sender<Msg>) -> Option<u32> {
     use std::io::{BufRead, BufReader};
+    // the one the bar shows first (by name: `--follow` sorts without the instance)
+    let player = dusk_core::sys::player();
+    let player = format!("{},%any", player.split(['.', ',']).next().unwrap_or(""));
     let mut child = dusk_core::sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
-        .args(["metadata", "--follow", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{mpris:artUrl}}"])
+        .args(["-p", &player, "metadata", "--follow", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{mpris:artUrl}}"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
