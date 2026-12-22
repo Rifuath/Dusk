@@ -16,9 +16,8 @@ use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{ctx, glyphs, now, Config, Rgb};
 
 const W: f64 = 520.0;
-/// The ribbon, its hours, the contexts under it, and the list.
-const RIBBON: f64 = 164.0;
-const RIBBON_H: f64 = 28.0;
+/// The day strip with its hours, the contexts under it, and the list.
+const STRIP_Y: f64 = 164.0;
 const LIST: f64 = 282.0;
 const SHOWN: usize = 6;
 const WEEK_H: f64 = 432.0;
@@ -197,33 +196,24 @@ fn paint_day(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
         k.right(cr, &t, W - EDGE, 137.0, k.quiet);
     }
 
-    // the ribbon
-    let w = W - EDGE * 2.0;
+    // the day, in the colours of its contexts
     let m = day::midnight(*d);
     let (from, to) = hours(*d, blocks, today.then_some(st.now));
-    let px = |at: i64| EDGE + w * ((at - m) as f64 / 3600.0 - from as f64) / (to - from) as f64;
-    fill_rounded(cr, EDGE, RIBBON, w, RIBBON_H, 6.0, k.card);
-    cr.save()?;
-    x::rounded(cr, EDGE, RIBBON, w, RIBBON_H, 6.0);
-    cr.clip();
+    // widened so that four hours stand evenly under it
+    let span = (to - from + 2) / 3 * 3;
+    let from = from.min(24 - span);
+    let share = |at: i64| (at - m - from * 3600) as f64 / (span * 3600) as f64;
+    // neighbours of one context are one piece
+    let mut pieces: Vec<(i64, i64, &str)> = vec![];
     for b in blocks {
-        // neighbours of one context are one piece
-        x::set(cr, st.colour(&b.ctx));
-        let a = px(b.from).floor();
-        cr.rectangle(a, RIBBON, (px(b.to).ceil() - a).max(1.0), RIBBON_H);
-        cr.fill()?;
+        match pieces.last_mut() {
+            Some(p) if p.2 == b.ctx && b.from - p.1 < 60 => p.1 = b.to,
+            _ => pieces.push((b.from, b.to, &b.ctx)),
+        }
     }
-    cr.restore()?;
-    if today {
-        fill_rounded(cr, (px(st.now) - 1.0).min(W - EDGE - 2.0), RIBBON - 6.0, 2.0, RIBBON_H + 12.0, 1.0, p.text);
-    }
-    let step = ((to - from) as f64 / 5.0).ceil() as i64;
-    for t in (from..=to).step_by(step.max(1) as usize) {
-        let label = hour(t, &st.fmt);
-        let lw = k.s.measure(cr, &label).0;
-        let x = if t == from { EDGE } else { (px(m + t * 3600) - lw / 2.0).min(W - EDGE - lw) };
-        k.s.draw(cr, &label, x, 210.0, k.quiet);
-    }
+    let spans: Vec<(f64, f64, Rgb)> = pieces.iter().map(|&(a, b, c)| (share(a), share(b), st.colour(c))).collect();
+    let labels: Vec<String> = (0..4).map(|i| hour(from + i * span / 3, &st.fmt)).collect();
+    k.strip(cr, W, STRIP_Y, &spans, &[], today.then(|| share(st.now)), &labels);
 
     legend(cr, k, st, 238.0, &day::sum(blocks, |b| &b.ctx), true);
 
@@ -236,18 +226,19 @@ fn paint_day(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
     for (i, (app, secs)) in apps.iter().enumerate().skip(st.top).take(SHOWN) {
         let y = LIST + (i - st.top) as f64 * ROW;
         let row = RowState::of(i == st.sel, st.hover == Some(i));
-        let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, row);
+        k.row(cr, INSET, y, W - INSET * 2.0, ROW, row);
         let cy = y + ROW / 2.0;
-        let (g, c) = glyphs::app(app, p);
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), g, c, bg);
         let own: Vec<Block> = blocks.iter().filter(|b| b.app == *app).cloned().collect();
         let ctxs = day::sum(&own, |b| &b.ctx);
         let sub = if ctxs.len() == 1 { ctxs[0].0.to_string() } else { format!("mostly {}", ctxs[0].0) };
-        k.two(cr, 64.0, cy, 176.0, &name(app), &sub, row);
-        let bar = 160.0;
-        fill_rounded(cr, 252.0, cy - 3.0, bar, 6.0, 3.0, if row == RowState::Lit { p.surface2 } else { p.surface1 });
-        fill_rounded(cr, 252.0, cy - 3.0, (bar * *secs as f64 / most as f64).max(6.0), 6.0, 3.0, p.accent);
-        k.right(cr, &long(*secs), W - EDGE, cy, k.quiet_on(row));
+        // its ring: how long beside the most used, in the colour of its context
+        let c = st.colour(ctxs[0].0);
+        k.gauge(cr, EDGE + 16.0, cy, 15.0, 2.0, Some(*secs as f64 / most as f64), c);
+        k.i.draw_centered(cr, glyphs::app(app, p).0, EDGE + 16.0, cy, c);
+        let time = long(*secs);
+        let tw = k.b.measure(cr, &time).0;
+        k.b.draw(cr, &time, W - EDGE - tw, cy, p.text);
+        k.two(cr, 64.0, cy, W - EDGE - tw - 12.0 - 64.0, &name(app), &sub, row);
     }
     k.scroll(cr, W, LIST, SHOWN as f64 * ROW, st.top, SHOWN, apps.len());
     let left = match apps.get(st.sel) {

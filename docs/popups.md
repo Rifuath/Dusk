@@ -141,8 +141,8 @@ its card) set it again: in 5 minutes, in 1 hour, or this time tomorrow.
 
 ## Your day
 
-`mod+Shift+t` shows your screen time: the day as a ribbon in the colours of your contexts, then
-the apps. `h` / `l` (or the wheel on the ribbon) go to the day before and after, `Tab` shows the
+`mod+Shift+t` shows your screen time: the day as a strip in the colours of your contexts, then
+the apps, each with a ring for how long beside the most used. `h` / `l` (or the wheel on the strip) go to the day before and after, `Tab` shows the
 last 7 days, where `⏎` opens one.
 
 - Time counts for the app you're in and the context whose session runs; without one it's
