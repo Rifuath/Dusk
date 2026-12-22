@@ -42,6 +42,8 @@ fn height(l: &Lay, spec: &sources::Spec) -> u16 {
 
 /// The audio picker's level: from here, this long.
 const SLIDER: (f64, f64) = (EDGE, TOP + 7.0);
+/// The level in an app's row: from here, this long.
+const APP_SLIDER: (f64, f64) = (170.0, 110.0);
 /// The launcher's tabs.
 const TABS_W: f64 = 300.0;
 
@@ -118,10 +120,11 @@ struct Ui {
     /// Launcher: which tab (All, Starred, Hidden), your stars and hidden apps.
     tab: Tab,
     marks: sources::Marks,
-    /// Audio: where the level's knob is drawn, and whether the mouse holds it.
+    /// Audio: where the level's knob is drawn, and the level the mouse holds: an app's (its
+    /// row's id) or the main one ("").
     vol_at: Glide,
     mute_at: Glide,
-    drag: bool,
+    drag: Option<String>,
     /// The lit row's star, for clicks: (x, y, w, h).
     star_hit: Option<(f64, f64, f64, f64)>,
     w: u16,
@@ -134,7 +137,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     // the sound devices are known at once: the popup is as tall as they need
     let first = if kind == Kind::Audio { sources::load(kind, &pal) } else { vec![] };
     if kind == Kind::Audio {
-        spec.rows = first.len().clamp(2, 9);
+        spec.rows = first.len().clamp(2, 12);
     }
     let l = lay(kind, &spec);
     let h = height(&l, &spec);
@@ -164,7 +167,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         marks: if kind == Kind::Apps { sources::Marks::load() } else { Default::default() },
         vol_at: Glide::at(level.0),
         mute_at: Glide::at(level.1 as u8 as f64),
-        drag: false,
+        drag: None,
         star_hit: None,
         nvidia: match dusk_core::gpu::state() {
             dusk_core::gpu::State::None => None,
@@ -178,6 +181,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     // the launcher opens on the tab you were on
     ui.tab = Tab::from(&ui.marks.tab);
     refilter(&mut ui);
+    // sound opens on the devices: h and l are the main volume until you go up to an app
+    ui.sel = ui.shown.iter().position(|&i| !ui.items[i].header && ui.items[i].level.is_none()).unwrap_or(ui.sel);
+    clamp_scroll(&mut ui);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, &format!("dusk {}", ui.spec.title))?;
     let keymap = Keymap::load(&xc)?;
@@ -202,7 +208,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let mut next: Option<Msg> = None;
     let mut moved = std::time::Instant::now();
     loop {
-        let gliding = ui.vol_at.moving() || ui.mute_at.moving();
+        let gliding = ui.vol_at.moving() || ui.mute_at.moving() || ui.items.iter().any(|i| i.level.is_some_and(|l| l.moving()));
         let Some(m) = next.take().or_else(|| wait(&rx, gliding, || Msg::Frame)) else { break };
         let mut redraw = true;
         let m = match m {
@@ -234,21 +240,28 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
                     break;
                 }
             }
-            Msg::X(Event::MotionNotify(e)) if ui.drag && e.state.contains(KeyButMask::BUTTON1) => {
+            Msg::X(Event::MotionNotify(e)) if ui.drag.is_some() && e.state.contains(KeyButMask::BUTTON1) => {
                 let (e, after) = newest(&rx, &mut moved, e, |m| match m {
                     Msg::X(Event::MotionNotify(e)) => Ok(e),
                     m => Err(m),
                 });
                 next = after;
-                set_level(&mut ui, e.event_x as f64);
+                let id = ui.drag.clone().unwrap_or_default();
+                level_from_x(&mut ui, &id, e.event_x as f64, true);
             }
             Msg::X(Event::MotionNotify(e)) => {
-                ui.drag = false;
+                ui.drag = None;
                 redraw = hover(&mut ui, e.event_x as f64, e.event_y as f64);
             }
             Msg::X(_) => redraw = false,
             Msg::Frame => {}
-            Msg::Items(items) => {
+            Msg::Items(mut items) => {
+                // (read before you moved it, maybe)
+                for it in items.iter_mut().filter(|i| i.level.is_some()) {
+                    if let Some(old) = ui.items.iter().find(|o| o.id == it.id) {
+                        it.level = old.level;
+                    }
+                }
                 let keep = ui.shown.get(ui.sel).and_then(|&i| ui.items.get(i)).map(|i| i.id.clone());
                 ui.items = items;
                 refilter(&mut ui);
@@ -441,8 +454,8 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
         Key::Char('j') if !ui.spec.filterable => move_sel(ui, 1),
         Key::PageUp => move_sel(ui, -(ui.spec.rows as i32)),
         Key::PageDown => move_sel(ui, ui.spec.rows as i32),
-        Key::Left | Key::Char('h') if ui.kind == Kind::Audio => sources::volume_step(false),
-        Key::Right | Key::Char('l') if ui.kind == Kind::Audio => sources::volume_step(true),
+        Key::Left | Key::Char('h') if ui.kind == Kind::Audio => volume_step(ui, false),
+        Key::Right | Key::Char('l') if ui.kind == Kind::Audio => volume_step(ui, true),
         Key::Char('m') if ui.kind == Kind::Audio => dusk_core::volume::toggle_mute(false),
         Key::Enter => return choose(ui, tx, term, false),
         Key::Backspace if ui.spec.filterable => {
@@ -643,6 +656,10 @@ fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str, nvidia: bool) -> bool {
     if ui.busy {
         return true;
     }
+    // an app that's playing has nothing to choose, only its level
+    if ui.shown.get(ui.sel).is_some_and(|&i| ui.items[i].level.is_some()) {
+        return true;
+    }
     if nvidia && ui.kind == Kind::Apps {
         match ui.nvidia {
             None => {
@@ -716,8 +733,13 @@ fn row_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
 
 fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) -> bool {
     match button {
+        4 | 5 if app_at(ui, x, y).is_some() => {
+            ui.sel = app_at(ui, x, y).unwrap_or(ui.sel);
+            volume_step(ui, button == 4);
+            return true;
+        }
         4 => {
-            if ui.kind == Kind::Audio && y < rows_top(ui) {
+            if ui.kind == Kind::Audio && (y < rows_top(ui) || ui.shown.len() <= ui.spec.rows) {
                 sources::volume_step(true);
             } else {
                 ui.scroll = ui.scroll.saturating_sub(1);
@@ -725,7 +747,7 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
             return true;
         }
         5 => {
-            if ui.kind == Kind::Audio && y < rows_top(ui) {
+            if ui.kind == Kind::Audio && (y < rows_top(ui) || ui.shown.len() <= ui.spec.rows) {
                 sources::volume_step(false);
             } else {
                 let max = ui.shown.len().saturating_sub(ui.spec.rows);
@@ -756,8 +778,8 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
     // header toggle chip
     // a click on the level sets it, and holds it
     if ui.kind == Kind::Audio && (TOP - 4.0..TOP + 18.0).contains(&y) {
-        set_level(ui, x);
-        ui.drag = true;
+        level_from_x(ui, "", x, false);
+        ui.drag = Some(String::new());
         return true;
     }
     if y < TOP && x > ui.w as f64 - 70.0 && ui.toggle.is_some() {
@@ -783,22 +805,63 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
             return true;
         }
         ui.sel = r;
+        if app_at(ui, x, y).is_some() {
+            // (9: the knob's edge)
+            if (APP_SLIDER.0 - 9.0..=APP_SLIDER.0 + APP_SLIDER.1 + 9.0).contains(&x) {
+                let id = ui.items[ui.shown[r]].id.clone();
+                level_from_x(ui, &id, x, false);
+                ui.drag = Some(id);
+            }
+            return true;
+        }
         return choose(ui, tx, term, false);
     }
     true
 }
 
-/// The mouse is at `x` on the level: pressed there, or dragging it.
-fn set_level(ui: &mut Ui, x: f64) {
-    let v = ((x - SLIDER.0) / (ui.w as f64 - SLIDER.0 * 2.0)).clamp(0.0, 1.0) * 100.0;
-    dusk_core::volume::set(v);
-    if ui.drag {
-        ui.vol_at.hold(v);
+/// The row of an app that's playing, under the mouse.
+fn app_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
+    row_at(ui, x, y).filter(|&r| ui.items[ui.shown[r]].level.is_some())
+}
+
+/// One step quieter or louder: the lit app, or everything.
+fn volume_step(ui: &mut Ui, up: bool) {
+    let app = ui.shown.get(ui.sel).map(|&i| &ui.items[i]).and_then(|it| Some((it.id.clone(), it.level?.to())));
+    let Some((id, v)) = app else { return sources::volume_step(up) };
+    let by = dusk_core::volume::STEP as f64;
+    set_level(ui, &id, (v + if up { by } else { -by }).clamp(0.0, 100.0), false);
+}
+
+/// The mouse is at `x` on a level (`id`, as in `drag`): pressed there, or dragging it (`held`).
+fn level_from_x(ui: &mut Ui, id: &str, x: f64, held: bool) {
+    let (x0, len) = if id.is_empty() { (SLIDER.0, ui.w as f64 - SLIDER.0 * 2.0) } else { APP_SLIDER };
+    set_level(ui, id, ((x - x0) / len).clamp(0.0, 1.0) * 100.0, held);
+}
+
+fn set_level(ui: &mut Ui, id: &str, v: f64, held: bool) {
+    let at = if id.is_empty() {
+        dusk_core::volume::set(v);
+        &mut ui.vol_at
+    } else {
+        let Some(at) = ui.items.iter_mut().find(|i| i.id == id).and_then(|i| i.level.as_mut()) else { return };
+        sources::set_app(id, v);
+        at
+    };
+    if held {
+        at.hold(v);
         dusk_core::volume::drag(v);
     } else {
-        ui.vol_at.go(v);
+        at.go(v);
         dusk_core::volume::click(v);
     }
+}
+
+/// An app's icon, `size` px, loaded the first time it's drawn.
+fn image<'a>(images: &'a mut HashMap<String, Option<cairo::ImageSurface>>, theme: &str, name: &str, size: u32) -> Option<&'a cairo::ImageSurface> {
+    if name.is_empty() {
+        return None;
+    }
+    images.entry(name.into()).or_insert_with(|| dusk_core::icons::lookup(name, size, theme).and_then(|f| dusk_core::icons::load(&f, size))).as_ref()
 }
 
 fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
@@ -877,7 +940,19 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         }
         let s = RowState::of(idx == ui.sel, false);
         k.row(&cr, INSET, ry, w - INSET * 2.0, row, s);
-        k.i.draw_centered(&cr, it.icon, EDGE + 8.0, cy, it.icon_color);
+        match image(&mut ui.images, &ui.icon_theme, &it.image, 20) {
+            Some(i) => {
+                cr.set_source_surface(i, EDGE - 2.0, (cy - 10.0).round())?;
+                cr.paint()?;
+            }
+            None => k.i.draw_centered(&cr, it.icon, EDGE + 8.0, cy, it.icon_color),
+        }
+        if let Some(at) = &it.level {
+            k.one(&cr, 48.0, cy, APP_SLIDER.0 - 48.0 - 16.0, &it.label, s);
+            k.level(&cr, APP_SLIDER.0, cy, APP_SLIDER.1, at.now() / 100.0, p.accent, true);
+            k.right(&cr, &format!("{:.0} %", at.to()), w - EDGE, cy, k.quiet_on(s));
+            continue;
+        }
         let (t, c) = if it.active { ("in use".to_string(), p.peach) } else { (it.detail.clone(), k.quiet_on(s)) };
         let rw = if t.is_empty() { 0.0 } else { k.right(&cr, &t, w - EDGE, cy, c) };
         k.one(&cr, 48.0, cy, w - 48.0 - EDGE - rw - 10.0, &it.label, s);
@@ -885,9 +960,12 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     k.scroll(&cr, w, y, row * ui.spec.rows as f64, ui.scroll, ui.spec.rows, ui.shown.len());
 
     let lit = ui.shown.get(ui.sel).map(|&i| ui.items[i].label.as_str()).unwrap_or("");
-    let keys: &[(&str, &str)] = if ui.kind == Kind::Audio { &[("⏎", "use"), ("h/l", "volume"), ("?", "all keys")] } else { &[("⏎", "connect"), ("?", "all keys")] };
+    let app = ui.shown.get(ui.sel).filter(|&&i| ui.items[i].level.is_some()).map(|_| format!("Only {lit}"));
+    let keys: &[(&str, &str)] = if app.is_some() {
+        &[("h/l", "volume"), ("?", "all keys")]
+    } else if ui.kind == Kind::Audio { &[("⏎", "use"), ("h/l", "volume"), ("?", "all keys")] } else { &[("⏎", "connect"), ("?", "all keys")] };
     let (left, c) = match ui.status.as_str() {
-        "" if ui.kind == Kind::Audio => ("", p.subtext0),
+        "" if ui.kind == Kind::Audio => (app.as_deref().unwrap_or(""), p.subtext0),
         "" => (lit, p.subtext0),
         s => (s, if ui.busy { p.accent } else { p.peach }),
     };
@@ -982,16 +1060,7 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         let s = RowState::of(idx == ui.sel, false);
         let bg = k.row(&cr, INSET, ry, w - INSET * 2.0, row, s);
         // icon: the app's own when the theme has it, else a glyph in a soft circle
-        let theme = &ui.icon_theme;
-        let img = if it.image.is_empty() {
-            None
-        } else {
-            ui.images
-                .entry(it.image.clone())
-                .or_insert_with(|| dusk_core::icons::lookup(&it.image, isz as u32, theme).and_then(|f| dusk_core::icons::load(&f, isz as u32)))
-                .as_ref()
-        };
-        match img {
+        match image(&mut ui.images, &ui.icon_theme, &it.image, isz as u32) {
             Some(i) => {
                 cr.set_source_surface(i, EDGE, (cy - isz / 2.0).round())?;
                 cr.paint()?;
@@ -1114,7 +1183,7 @@ mod launcher_tests {
             marks,
             vol_at: Glide::at(0.0),
             mute_at: Glide::at(0.0),
-            drag: false,
+            drag: None,
             star_hit: None,
             nvidia: None,
             w: spec.width,
@@ -1155,6 +1224,37 @@ mod launcher_tests {
         u.marks.hidden.remove("bssh"); // (mark() also saves; not in a test)
         refilter(&mut u);
         assert_eq!(u.tab, Tab::All, "no hidden apps left: back to All");
+    }
+
+    /// The audio popup with two apps playing, in both themes: on a device, and on an app.
+    /// DUSK_AUDIO_PNG=dir cargo test -p dusk-pick launcher_tests::sound_picture
+    #[test]
+    fn sound_picture() {
+        let Ok(out) = std::env::var("DUSK_AUDIO_PNG") else { return };
+        for theme in ["manhattan", "mocha"] {
+            let cfg = Config { theme: theme.into(), ..Config::load() };
+            let mut u = ui(sources::Marks::default());
+            (u.kind, u.spec, u.pal, u.k) = (Kind::Audio, sources::spec(Kind::Audio), cfg.palette(), Kit::new(&cfg));
+            let row = |icon, label: &str, image: &str, level: Option<f64>| Item { image: image.into(), level: level.map(Glide::at), ..Item::new(icon, u.pal.overlay2, label) };
+            let head = |label: &str| Item { header: true, ..row("", label, "", None) };
+            u.items = vec![
+                head("PLAYING"),
+                row("\u{f075a}", "Firefox", "firefox", Some(40.0)),
+                row("\u{f075a}", "A player with a long name", "", Some(100.0)),
+                head("OUTPUT"),
+                Item { active: true, icon_color: u.pal.peach, ..row(ic::SPEAKER, "Built-in Audio Analog Stereo", "", None) },
+                head("INPUT"),
+                Item { detail: "80%".into(), ..row(ic::MIC, "Built-in Microphone", "", None) },
+            ];
+            u.spec.rows = u.items.len();
+            u.lay = lay(Kind::Audio, &u.spec);
+            (u.w, u.h) = (u.spec.width, height(&u.lay, &u.spec));
+            refilter(&mut u);
+            for (name, sel) in [("device", 4), ("app", 1)] {
+                u.sel = sel;
+                paint_list(&mut u).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/sound-{theme}-{name}.png")).unwrap()).unwrap();
+            }
+        }
     }
 
     /// DUSK_LAUNCHER_PNG=dir cargo test -p dusk-pick launcher_tests::pictures

@@ -17,7 +17,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+d` / `mod+space` | app launcher (vim keys: `j k` move, Enter opens, `n` opens on the NVIDIA card, `/` searches, Tab the All / Starred tabs, `s` star, `x` hide) |
 | `mod+Shift+n` | quick settings, on the Wi-Fi page |
 | `mod+Shift+b` | quick settings, on the Bluetooth page |
-| `mod+Shift+a` | audio output/input picker (←/→ changes volume) |
+| `mod+Shift+a` | audio: a slider for each app that's playing, and the output/input picker (`h` / `l` or ←/→ change the volume: the lit app's, or everything's on a device) |
 | `mod+c` | clock / calendar / weather panel, top right (see [Popups](popups.md#clock-calendar-and-weather)) |
 | `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
 | `mod+o` | quick settings panel (right edge) |
@@ -65,6 +65,11 @@ left to turn up). Choose Ratchet, Dial or Watch in Settings → Sound → Slider
 short sound file with `click_sound = "~/path/to/click.wav"`, or turn it off with
 `volume_sound = false` (Slider sounds). The keys, scrolling
 on the bar, quick settings and the audio picker all behave this way.
+
+An app that's playing has its own slider at the top of the audio popup (`mod+Shift+a`): its share
+of the main volume, so 100 % is as loud as the main volume and never louder. Light it with `k` and
+press `h` / `l`, scroll on it, or drag it. It's remembered for the next time the app plays, and
+the app's own volume slider (YouTube's, for example) works within it.
 
 Screenshots are saved to `~/Pictures/Screenshots` (your XDG pictures folder), copied to the
 clipboard as PNG, and announced with a notification. No extra programs are needed.

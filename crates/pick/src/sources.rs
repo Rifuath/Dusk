@@ -2,9 +2,11 @@
 //! Everything goes through the standard CLI tools (nmcli, bluetoothctl, pactl, systemctl).
 
 use dusk_core::sys::{self, nmcli_fields, output, run_ok};
+use dusk_core::ui::Glide;
 use dusk_core::{Palette, Rgb};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -28,11 +30,13 @@ pub struct Item {
     pub extra: String,
     /// Freedesktop icon name or path (apps); drawn instead of `icon` when it resolves.
     pub image: String,
+    /// An app that's playing: its share of the main volume, 0 to 100 (`id`: its streams).
+    pub level: Option<Glide>,
 }
 
 impl Item {
     pub fn new(icon: &'static str, c: Rgb, label: impl Into<String>) -> Item {
-        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new(), image: String::new() }
+        Item { icon, icon_color: c, label: label.into(), detail: String::new(), id: String::new(), active: false, header: false, extra: String::new(), image: String::new(), level: None }
     }
     fn header(label: &str, p: &Palette) -> Item {
         Item { header: true, ..Item::new("", p.overlay1, label) }
@@ -261,6 +265,7 @@ pub fn wifi(p: &Palette) -> Vec<Item> {
                 header: false,
                 extra: sec,
                 image: String::new(),
+                level: None,
             }
         })
         .collect()
@@ -318,6 +323,7 @@ pub fn bluetooth(p: &Palette) -> Vec<Item> {
                 header: false,
                 extra: if is_paired { "paired".into() } else { String::new() },
                 image: String::new(),
+                level: None,
             }
         })
         .collect()
@@ -325,7 +331,70 @@ pub fn bluetooth(p: &Palette) -> Vec<Item> {
 
 // ---------------------------------------------------------------- audio
 
+/// The apps that play something, a row each: all streams of an app (a browser has one per tab)
+/// share its row.
+fn playing(dump: &serde_json::Value, p: &Palette) -> Vec<Item> {
+    let mut out: Vec<Item> = vec![];
+    for o in dump.as_array().into_iter().flatten() {
+        let props = &o["info"]["props"];
+        let name = props["application.name"].as_str().or(props["node.name"].as_str()).unwrap_or("");
+        // ("Dusk": the sliders' own tone)
+        if props["media.class"] != "Stream/Output/Audio" || name.is_empty() || name == "Dusk" {
+            continue;
+        }
+        if let Some(it) = out.iter_mut().find(|i| i.label == name) {
+            it.id += &format!(" {}", o["id"]);
+            continue;
+        }
+        let v = o["info"]["params"]["Props"].as_array().into_iter().flatten().find_map(|q| q["volume"].as_f64()).unwrap_or(1.0);
+        let prog = props["application.process.binary"].as_str().unwrap_or(name);
+        let mut it = Item::new("\u{f075a}", p.overlay2, name);
+        it.id = o["id"].to_string();
+        it.image = props["application.icon-name"].as_str().map(String::from).or_else(|| dusk_core::icons::desktop_icon(prog)).unwrap_or(prog.into());
+        it.level = Some(Glide::at((v.cbrt() * 100.0).clamp(0.0, 100.0)));
+        out.push(it);
+    }
+    out
+}
+
+/// Levels on their way to PipeWire, and whether a thread is taking them there.
+static APPS: Mutex<(bool, BTreeMap<String, f64>)> = Mutex::new((false, BTreeMap::new()));
+
+/// Set an app's share of the main volume (0 to 100), in the background; the newest wins.
+/// It's the stream's second volume: the app only ever sets the first (Firefox does all the
+/// time), and WirePlumber remembers it for the app's next stream.
+/// shortcut: a stream that began after the popup opened isn't reached, reload the list when that matters
+pub fn set_app(streams: &str, pct: f64) {
+    let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
+    apps.1.insert(streams.into(), pct);
+    if std::mem::replace(&mut apps.0, true) {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        let next = {
+            let mut apps = APPS.lock().unwrap_or_else(|e| e.into_inner());
+            let next = apps.1.pop_first();
+            apps.0 = next.is_some();
+            next
+        };
+        let Some((streams, pct)) = next else { return };
+        // (a cube, like every volume you see in percent)
+        let props = format!("{{ volume: {:.6} }}", (pct / 100.0).powi(3));
+        for id in streams.split(' ') {
+            run_ok("pw-cli", &["set-param", id, "Props", &props]);
+        }
+    });
+}
+
+/// Before the program ends: let the last level arrive.
+pub fn finish() {
+    while APPS.lock().unwrap_or_else(|e| e.into_inner()).0 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 fn audio(p: &Palette) -> Vec<Item> {
+    let dump = std::thread::spawn(|| output("pw-dump", &[]));
     let mut out = vec![];
     for (kind, def_cmd, list_kind) in [("sink", "get-default-sink", "sinks"), ("source", "get-default-source", "sources")] {
         let def = output("pactl", &[def_cmd]);
@@ -365,12 +434,17 @@ fn audio(p: &Palette) -> Vec<Item> {
                 header: false,
                 extra: kind.into(),
                 image: String::new(),
+                level: None,
             });
         }
         if !rows.is_empty() {
             out.push(Item::header(if kind == "sink" { "OUTPUT" } else { "INPUT" }, p));
             out.extend(rows);
         }
+    }
+    let apps = playing(&serde_json::from_str(&dump.join().unwrap_or_default()).unwrap_or_default(), p);
+    if !apps.is_empty() {
+        out.splice(0..0, std::iter::once(Item::header("PLAYING", p)).chain(apps));
     }
     out
 }
@@ -530,6 +604,7 @@ fn apps(p: &Palette) -> Vec<Item> {
                 header: false,
                 extra: if terminal { "terminal".into() } else { String::new() },
                 image: icon_name,
+                level: None,
             });
         }
     }
@@ -640,5 +715,29 @@ mod tests {
     fn exec_codes() {
         assert_eq!(strip_field_codes("firefox %u"), "firefox");
         assert_eq!(strip_field_codes("app --x=100%% %F"), "app --x=100%");
+    }
+}
+
+#[cfg(test)]
+mod app_volume_tests {
+    use super::*;
+
+    #[test]
+    fn one_row_per_app_that_plays() {
+        let stream = |id: u32, class: &str, app: &str, volume: f64| {
+            serde_json::json!({"id": id, "info": {"props": {"media.class": class, "application.name": app}, "params": {"Props": [{"volume": volume}, {"params": []}]}}})
+        };
+        let dump = serde_json::json!([
+            stream(40, "Audio/Sink", "", 1.0),
+            stream(60, "Stream/Output/Audio", "Firefox", 0.064),
+            stream(61, "Stream/Output/Audio", "Dusk", 1.0),
+            stream(62, "Stream/Input/Audio", "Recorder", 1.0),
+            stream(63, "Stream/Output/Audio", "mpv", 1.0),
+            stream(72, "Stream/Output/Audio", "Firefox", 0.064),
+            {"id": 80, "type": "PipeWire:Interface:Client"},
+        ]);
+        let got: Vec<(String, String, f64)> = playing(&dump, &dusk_core::Config::default().palette()).into_iter().map(|i| (i.label, i.id, i.level.unwrap().to().round())).collect();
+        assert_eq!(got, [("Firefox".into(), "60 72".into(), 40.0), ("mpv".into(), "63".into(), 100.0)]);
+        assert!(playing(&serde_json::Value::Null, &dusk_core::Config::default().palette()).is_empty());
     }
 }

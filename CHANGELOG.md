@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.91.0 | Volume per app: the audio popup lists what's playing, each app with its own slider from 0 to 100 % of the main volume, remembered for the next time it plays |
 | 0.90.0 | The volume and brightness icons move with the level: the speaker's waves open and close and mute draws a line across it; the sun's rays grow and it turns like a gear |
 | 0.89.0 | Sliders are smooth: the knob stays exactly under the mouse, keys and wheel glide to the new level, the screen fades between brightness steps, and the slider in the audio popup can be dragged |
 | 0.88.0 | The slider tone is Dusk's own: a gear ratchet, or a dial or watch (Settings → Sound), rising a little with the level and equally loud at any volume instead of growing with it |
