@@ -30,6 +30,11 @@ pub const BTN: f64 = 36.0;
 pub const FIELD: f64 = 36.0;
 pub const TABS: f64 = 32.0;
 pub const RADIUS: f64 = 12.0;
+/// A day strip, a hero card.
+pub const STRIP: f64 = 52.0;
+pub const HERO: f64 = 148.0;
+/// Where a timeline's rail runs; its times end left of it.
+const RAIL: f64 = 96.0;
 
 pub const G_ENTER: &str = "\u{f0311}";
 pub const G_SEARCH: &str = "\u{f0349}";
@@ -77,6 +82,19 @@ pub enum FieldState {
     Typing,
     Checking,
     Wrong,
+}
+
+/// One line of a timeline: when, what, how far.
+pub struct Moment<'a> {
+    pub time: &'a str,
+    pub icon: &'a str,
+    pub c: Rgb,
+    /// The share gone, when there is one: a ring round the icon.
+    pub frac: Option<f64>,
+    pub title: &'a str,
+    pub sub: &'a str,
+    /// At the right, and its colour.
+    pub value: (&'a str, Rgb),
 }
 
 /// A group of keys in the "all keys" popup: its name, then (key, what it does).
@@ -478,6 +496,108 @@ impl Kit {
         cr.set_line_width(lw);
         x::rounded(cr, x + lw / 2.0, y + lw / 2.0, w - lw, h - lw, (r - lw / 2.0).max(0.0));
         let _ = cr.stroke();
+    }
+
+    // ------------------------------------------------------------ time
+
+    /// Time gone or left: an arc of `frac` from 12 o'clock on its track. None: a plain circle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gauge(&self, cr: &Context, cx: f64, cy: f64, r: f64, lw: f64, frac: Option<f64>, c: Rgb) {
+        cr.set_line_width(lw);
+        x::set(cr, if frac.is_none() { c.mix(self.p.base, 0.5) } else { self.p.surface1 });
+        cr.new_sub_path();
+        cr.arc(cx, cy, r, 0.0, TAU);
+        let _ = cr.stroke();
+        if let Some(f) = frac.filter(|f| *f > 0.0) {
+            x::set(cr, c);
+            cr.new_sub_path();
+            cr.arc(cx, cy, r, -PI / 2.0, -PI / 2.0 + TAU * f.min(1.0));
+            let _ = cr.stroke();
+        }
+    }
+
+    /// A day at a glance: spans and moments as shares (0–1) of the track, the "now" line, and
+    /// times spread under it. From `EDGE` to `EDGE`, `STRIP` high.
+    #[allow(clippy::too_many_arguments)]
+    pub fn strip(&self, cr: &Context, w: f64, y: f64, spans: &[(f64, f64, Rgb)], dots: &[(f64, Rgb)], now: Option<f64>, labels: &[String]) {
+        self.card(cr, EDGE, y, w - EDGE * 2.0, STRIP);
+        let (x0, tw) = (EDGE + 12.0, w - EDGE * 2.0 - 24.0);
+        let at = |f: f64| x0 + tw * f.clamp(0.0, 1.0);
+        fill_rounded(cr, x0, y + 12.0, tw, 8.0, 4.0, self.p.surface1);
+        for (a, b, c) in spans {
+            if b > a {
+                fill_rounded(cr, at(*a), y + 12.0, (at(*b) - at(*a)).max(2.0), 8.0, 3.0, *c);
+            }
+        }
+        for (f, c) in dots {
+            x::set(cr, *c);
+            cr.new_sub_path();
+            cr.arc(at(*f), y + 16.0, 5.0, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        if let Some(f) = now {
+            x::set(cr, self.p.text);
+            cr.rectangle(at(f) - 1.0, y + 7.0, 2.0, 18.0);
+            let _ = cr.fill();
+        }
+        let last = labels.len().saturating_sub(1).max(1);
+        for (i, l) in labels.iter().enumerate() {
+            let lw = self.s.measure(cr, l).0;
+            let x = at(i as f64 / last as f64) - if i == 0 { 0.0 } else if i == last { lw } else { lw / 2.0 };
+            self.s.draw(cr, l, x, y + 37.0, self.quiet);
+        }
+    }
+
+    /// The one thing that needs you, or is running: a tinted card with a gauge, a title, a big
+    /// line in its colour and a quiet one. Its buttons go at `hero_btn`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hero(&self, cr: &Context, w: f64, y: f64, icon: &str, c: Rgb, frac: Option<f64>, title: &str, big: &str, sub: &str, lit: bool) {
+        let (x, cw) = (EDGE, w - EDGE * 2.0);
+        fill_rounded(cr, x, y, cw, HERO, 8.0, c.mix(self.p.base, 0.9));
+        self.edge(cr, x, y, cw, HERO, 8.0, if lit { c } else { c.mix(self.p.base, 0.55) }, if lit { 2.0 } else { 1.0 });
+        self.gauge(cr, x + 46.0, y + 52.0, 30.0, 4.0, frac, c);
+        self.it.draw_centered(cr, icon, x + 46.0, y + 52.0, c);
+        let max = cw - 92.0 - 12.0;
+        self.t.draw_clipped(cr, title, x + 92.0, y + 28.0, max, self.p.text);
+        self.n.draw_clipped(cr, big, x + 92.0, y + 54.0, max, c);
+        self.s.draw_clipped(cr, sub, x + 92.0, y + 79.0, max, self.quiet_lit);
+    }
+
+    /// Where button `i` of `n` goes in a hero card at `y`.
+    pub fn hero_btn(w: f64, y: f64, i: usize, n: usize) -> (f64, f64, f64, f64) {
+        let bw = (w - EDGE * 2.0 - 24.0 - 8.0 * (n as f64 - 1.0)) / n as f64;
+        (EDGE + 12.0 + i as f64 * (bw + 8.0), y + 100.0, bw, BTN)
+    }
+
+    /// A row of a timeline at `y`, `ROW` high; rows are `ROW + 4` apart. `ends`: it's the
+    /// first, the last (where the rail stops).
+    pub fn moment(&self, cr: &Context, w: f64, y: f64, m: &Moment, st: RowState, (first, last): (bool, bool)) {
+        let cy = y + ROW / 2.0;
+        let (from, to) = (if first { cy } else { y - 2.0 }, if last { cy } else { y + ROW + 2.0 });
+        x::set(cr, self.p.surface1);
+        cr.rectangle(RAIL - 1.0, from, 2.0, to - from);
+        let _ = cr.fill();
+        let x = RAIL + 16.0;
+        self.row(cr, x, y, w - INSET - x, ROW, st);
+        let tw = self.sb.measure(cr, m.time).0;
+        self.sb.draw(cr, m.time, RAIL - 18.0 - tw, cy, self.quiet_lit);
+        for (r, c) in [(14.0, self.p.base), (13.0, m.c.mix(self.p.base, 0.78))] {
+            x::set(cr, c);
+            cr.new_sub_path();
+            cr.arc(RAIL, cy, r, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        if m.frac.is_some() {
+            self.gauge(cr, RAIL, cy, 13.0, 2.0, m.frac, m.c);
+        }
+        self.i.draw_centered(cr, m.icon, RAIL, cy, m.c);
+        let mut max = w - EDGE - x - 12.0;
+        if !m.value.0.is_empty() {
+            let vw = self.b.measure(cr, m.value.0).0;
+            self.b.draw(cr, m.value.0, w - EDGE - vw, cy, m.value.1);
+            max -= vw + 12.0;
+        }
+        self.two(cr, x + 12.0, cy, max, m.title, m.sub, st);
     }
 
     /// The empty field: its shape, its edge, its icon. Text starts at `x + 38`.

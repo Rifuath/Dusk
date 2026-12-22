@@ -8,24 +8,24 @@
 //!   dusk-pick now --mode done|more --cmd ID      the buttons of its notification
 
 use crate::{place, Args};
+use chrono::{NaiveDateTime, Timelike};
 use dusk_core::ctx::{self, Upcoming};
 use dusk_core::now::{self, Kind, Plan, Transfer};
-use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, ROW1, TOP};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, EDGE, FIELD, FOOT, HERO, INSET, ROW, ROW1, STRIP, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{sys, Config, Rgb};
 use dusk_pkg::Job;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
 
 const W: f64 = 440.0;
-/// The list starts here, under the field.
-const LIST: f64 = TOP + FIELD + 8.0;
-/// A caption's room, and a running row with its progress line.
-const CAP: f64 = 26.0;
-const RUN: f64 = ROW + 4.0;
+/// The list starts here, under the field and the day strip.
+const LIST: f64 = TOP + FIELD + 8.0 + STRIP + 8.0;
+/// The buttons of the card for what rang: (its key, what it says). Enter's has no key.
+const BUTTONS: [(&str, &str); 2] = [("+", "5 min more"), ("", "Done")];
 const EMPTY_H: f64 = 372.0;
 const WRITE_H: f64 = 226.0 + 4.0 * ROW1 + 12.0 + FOOT;
 
@@ -66,7 +66,7 @@ impl Item {
             Item::Class(u) => format!("c{}{}", u.session, u.start),
         }
     }
-    /// In the first group: it has a clock or a progress line.
+    /// It has a clock or a progress line (counted as running).
     fn running(&self) -> bool {
         match self {
             Item::Plan(p) => p.timer() || p.rang,
@@ -81,6 +81,8 @@ struct St {
     classes: Vec<Upcoming>,
     sel: usize,
     hover: Option<usize>,
+    /// The hero card's button under the pointer.
+    hot: Option<usize>,
     /// What you're writing, while you are.
     write: Option<String>,
     /// Pressed x on this package job once.
@@ -127,21 +129,24 @@ impl St {
         }
     }
 
+    /// What rang, when it's first: it gets the hero card.
+    fn hero(&self) -> Option<&Plan> {
+        match self.items.first() {
+            Some(Item::Plan(p)) if p.rang => Some(p),
+            _ => None,
+        }
+    }
+
     /// Each row's top and height, and the height of it all, from `LIST`.
     fn rows(&self) -> (Vec<(f64, f64)>, f64) {
         let mut y = 0.0;
         let mut out = vec![];
-        for (i, it) in self.items.iter().enumerate() {
-            let run = it.running();
-            if i == 0 {
-                y += CAP;
-            } else if self.items[i - 1].running() != run {
-                y += CAP + 8.0;
-            }
-            out.push((y, ROW));
-            y += if run { RUN } else { ROW };
+        for i in 0..self.items.len() {
+            let (h, gap) = if i == 0 && self.hero().is_some() { (HERO, 8.0) } else { (ROW, 4.0) };
+            out.push((y, h));
+            y += h + gap;
         }
-        (out, y + 12.0)
+        (out, y + 8.0)
     }
 
     fn height(&self, max: f64) -> f64 {
@@ -159,8 +164,7 @@ impl St {
         let (rows, total) = self.rows();
         let view = h - LIST - FOOT;
         if let Some((y, rh)) = rows.get(self.sel) {
-            let top = if self.sel == 0 { 0.0 } else { *y };
-            self.scroll = self.scroll.min(top).max(y + rh + 12.0 - view);
+            self.scroll = self.scroll.min(*y).max(y + rh + 8.0 - view);
         }
         self.scroll = self.scroll.clamp(0.0, (total - view).max(0.0));
     }
@@ -171,6 +175,51 @@ impl St {
         }
         let y = y - LIST + self.scroll;
         self.rows().0.iter().position(|(ry, rh)| (*ry..ry + rh).contains(&y))
+    }
+
+    fn button_at(&self, h: f64, x: f64, y: f64) -> Option<usize> {
+        self.hero()?;
+        if !(LIST..h - FOOT).contains(&y) {
+            return None;
+        }
+        let y = y - LIST + self.scroll;
+        (0..BUTTONS.len()).find(|i| {
+            let (bx, by, bw, bh) = Kit::hero_btn(W, 0.0, *i, BUTTONS.len());
+            (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+        })
+    }
+
+    /// The day strip: what's gone by, today's plans and classes as dots, where now is, and the
+    /// times under it. 8 to 8, wider for anything outside that.
+    #[allow(clippy::type_complexity)]
+    fn day(&self, k: &Kit) -> (Vec<(f64, f64, Rgb)>, Vec<(f64, Rgb)>, f64, Vec<String>) {
+        let at = now::local(self.now);
+        let hour = |t: NaiveDateTime| t.hour() as f64 + t.minute() as f64 / 60.0;
+        let mut marks = vec![];
+        for it in &self.items {
+            match it {
+                Item::Plan(p) if p.paused.is_none() && now::local(p.at).date() == at.date() => marks.push((hour(now::local(p.at)), describe(k, p, self.now, &self.fmt).1)),
+                Item::Class(u) if u.start.date() == at.date() => marks.push((hour(u.start), k.p.teal)),
+                _ => {}
+            }
+        }
+        let lo = marks.iter().map(|m| m.0).chain([hour(at), 8.0]).fold(24.0, f64::min).floor();
+        let hi = marks.iter().map(|m| m.0).chain([hour(at), 20.0]).fold(0.0, f64::max).ceil();
+        // thirds of whole hours, so the four times under it are round
+        let span = (((hi - lo) / 3.0).ceil() * 3.0).min(24.0);
+        let lo = lo.min(24.0 - span);
+        let share = |h: f64| (h - lo) / span;
+        let labels = (0..4).map(|i| now::clock(at.date().and_hms_opt((lo + span / 3.0 * i as f64) as u32 % 24, 0, 0).unwrap_or(at), &self.fmt).replace(":00", "")).collect();
+        (vec![(0.0, share(hour(at)), k.p.overlay0)], marks.into_iter().map(|(h, c)| (share(h), c)).collect(), share(hour(at)), labels)
+    }
+
+    /// The timeline's left column: the time today, else the day.
+    fn when(&self, t: NaiveDateTime) -> String {
+        let clock = now::clock(t, &self.fmt);
+        match now::day_clock(t, now::local(self.now).date(), &self.fmt).strip_suffix(&clock).map(str::trim_end) {
+            Some(day) if !day.is_empty() => day.into(),
+            _ => clock,
+        }
     }
 }
 
@@ -227,46 +276,67 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
         return Ok(());
     }
 
+    let (spans, dots, at, labels) = st.day(k);
+    k.strip(cr, W, TOP + FIELD + 8.0, &spans, &dots, Some(at), &labels);
+
     let (rows, total) = st.rows();
+    let hero = st.hero().is_some();
     cr.save()?;
     cr.rectangle(0.0, LIST - 4.0, W, h - FOOT - LIST + 4.0);
     cr.clip();
     cr.translate(0.0, LIST - st.scroll);
     for (i, (it, (y, _))) in st.items.iter().zip(&rows).enumerate() {
-        if i == 0 || st.items[i - 1].running() != it.running() {
-            k.caption(cr, EDGE, y - 14.0, if it.running() { "Running" } else { "Later" });
+        if let (0, true, Item::Plan(pl)) = (i, hero, it) {
+            let (icon, c, sub, _) = describe(k, pl, st.now, &st.fmt);
+            k.hero(cr, W, *y, icon, c, Some(1.0), &pl.text, "Time is up", &sub, st.sel == 0);
+            for (n, (key, label)) in BUTTONS.iter().enumerate() {
+                let b = Kit::hero_btn(W, *y, n, BUTTONS.len());
+                if key.is_empty() {
+                    k.btn(cr, b, label, BtnKind::Main, st.hot == Some(n), false);
+                } else {
+                    k.btn(cr, b, "", BtnKind::Plain, st.hot == Some(n), false);
+                    let cy = b.1 + b.3 / 2.0;
+                    let kw = k.key(cr, b.0 + 8.0, cy, key);
+                    k.centred(cr, &k.f, label, b.0 + (8.0 + kw + b.2) / 2.0, cy, p.text);
+                }
+            }
+            continue;
         }
         let row = RowState::of(i == st.sel, st.hover == Some(i));
-        let bg = k.row(cr, INSET, *y, W - INSET * 2.0, ROW, row);
-        let cy = y + ROW / 2.0;
-        let (icon, c, title, sub, trail, part) = match it {
+        let (time, icon, c, title, sub, value, frac) = match it {
             Item::Plan(pl) => {
-                let (icon, c, sub, trail) = describe(k, pl, st.now, &st.fmt);
-                (icon, c, pl.text.clone(), sub, trail, (pl.timer() && !pl.rang).then(|| pl.gone(st.now)))
+                let (icon, c, sub, _) = describe(k, pl, st.now, &st.fmt);
+                let due = now::local(pl.at);
+                let today = due.date() == now::local(st.now).date();
+                let (time, sub) = match (pl.rang, pl.paused) {
+                    (true, _) => ("now".into(), sub),
+                    (_, Some(_)) => ("paused".into(), sub),
+                    // the column says which day, so the line says what time
+                    _ if !today => (st.when(due), format!("{} · {sub}", now::clock(due, &st.fmt))),
+                    _ => (st.when(due), sub),
+                };
+                let value = match (pl.rang, pl.timer()) {
+                    (true, _) => ("time is up".into(), p.peach),
+                    (_, true) => (now::countdown(pl.left(st.now)), p.text),
+                    _ => (String::new(), p.text),
+                };
+                (time, icon, c, pl.text.clone(), sub, value, (pl.timer() && !pl.rang).then(|| pl.gone(st.now)))
             }
-            Item::Send(t) => (G_SEND, p.sky, t.title.clone(), t.detail.clone(), t.percent.map(|n| format!("{n} %")).unwrap_or_default(), t.percent.map(|n| n as f64 / 100.0)),
+            Item::Send(t) => ("now".into(), G_SEND, p.sky, t.title.clone(), t.detail.clone(), (t.percent.map(|n| format!("{n} %")).unwrap_or_default(), p.text), t.percent.map(|n| n as f64 / 100.0)),
             Item::Job(j) => {
                 let c = if j.question.is_some() { p.peach } else { p.green };
                 let sub = if st.armed == Some(j.id) { "Stop it?".into() } else { j.stage_label() };
-                (G_PKG, c, j.title(), sub, j.percent.map(|n| format!("{n:.0} %")).unwrap_or_default(), j.percent.map(|n| n as f64 / 100.0))
+                ("now".into(), G_PKG, c, j.title(), sub, (j.percent.map(|n| format!("{n:.0} %")).unwrap_or_default(), p.text), j.percent.map(|n| n as f64 / 100.0))
             }
             Item::Class(u) => {
                 let on = now::local(st.now) >= u.start;
                 let sub = if on { format!("{} · on now", u.ctx) } else { u.ctx.clone() };
-                (G_SCHOOL, p.teal, u.session.clone(), sub, now::clock(u.start, &st.fmt), None)
+                let time = if on { "now".into() } else { st.when(u.start) };
+                (time, G_SCHOOL, p.teal, u.session.clone(), sub, (String::new(), p.text), None)
             }
         };
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), icon, c, bg);
-        let rung = matches!(it, Item::Plan(p) if p.rang);
-        let tw = if trail.is_empty() { 0.0 } else { k.right(cr, &trail, W - EDGE, cy, if rung { p.peach } else { k.quiet_on(row) }) + 12.0 };
-        k.two(cr, 64.0, cy, W - EDGE - 64.0 - tw, &title, &sub, row);
-        if let Some(f) = part {
-            let w = W - EDGE - 64.0;
-            fill_rounded(cr, 64.0, y + ROW - 4.0, w, 2.0, 1.0, p.surface1);
-            if f > 0.0 {
-                fill_rounded(cr, 64.0, y + ROW - 4.0, (w * f.min(1.0)).max(2.0), 2.0, 1.0, c);
-            }
-        }
+        let m = Moment { time: &time, icon, c, frac, title: &title, sub: &sub, value: (&value.0, value.1) };
+        k.moment(cr, W, *y, &m, row, (i == hero as usize, i + 1 == st.items.len()));
     }
     cr.restore()?;
     k.scroll_px(cr, W, LIST, h - FOOT - LIST, st.scroll, total);
@@ -407,6 +477,15 @@ fn take_off(st: &mut St, k: &Kit, p: &Plan, said: &str) {
     }
 }
 
+/// `mins` more for a timer or reminder.
+fn add_time(st: &mut St, k: &Kit, p: &Plan, mins: i64) {
+    st.note = match now::more(p.id, mins * 60) {
+        Ok(()) => Some((format!("{mins} min more for {}", p.text), k.p.accent)),
+        Err(e) => failed(k, e),
+    };
+    sys::poke_bar();
+}
+
 /// Enter on the lit row. A command to run once the popup is gone, or None to stay.
 fn act(st: &mut St, k: &Kit) -> Option<String> {
     match st.items.get(st.sel).cloned()? {
@@ -428,7 +507,7 @@ fn act(st: &mut St, k: &Kit) -> Option<String> {
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let xc = std::sync::Arc::new(xc);
     let k = Kit::new(cfg);
-    let mut st = St { items: vec![], classes: classes_today(), sel: 0, hover: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now: 0, fmt: cfg.bar.clock_format.clone() };
+    let mut st = St { items: vec![], classes: classes_today(), sel: 0, hover: None, hot: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now: 0, fmt: cfg.bar.clock_format.clone() };
     st.refresh();
     let max_h = (xc.primary_monitor().h as f64 * 0.75).floor();
     let mut h = st.height(max_h);
@@ -536,12 +615,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     Key::Char('+' | '=') => {
                         if let Some(Item::Plan(p)) = st.items.get(st.sel).cloned() {
-                            let r = now::more(p.id, step(&p) * 60);
-                            st.note = match r {
-                                Ok(()) => Some((format!("{} min more for {}", step(&p), p.text), k.p.accent)),
-                                Err(e) => failed(&k, e),
-                            };
-                            sys::poke_bar();
+                            add_time(&mut st, &k, &p, step(&p));
                         }
                     }
                     Key::Char('x') | Key::Delete => match st.items.get(st.sel).cloned() {
@@ -591,11 +665,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                             st.write = Some(String::new());
                         }
                     }
+                    1 if st.button_at(h, px, py).is_some() => {
+                        st.sel = 0;
+                        (st.note, st.gone, st.armed) = (None, None, None);
+                        match (st.button_at(h, px, py), st.hero().cloned()) {
+                            (Some(0), Some(p)) => add_time(&mut st, &k, &p, 5),
+                            _ => then = act(&mut st, &k),
+                        }
+                    }
                     1 | 3 => {
                         if let Some(i) = st.row_at(h, px, py) {
                             st.sel = i;
                             (st.note, st.gone, st.armed) = (None, None, None);
-                            if e.detail == 1 {
+                            // the card's body only lights it: its buttons do things
+                            if e.detail == 1 && !(i == 0 && st.hero().is_some()) {
                                 then = act(&mut st, &k);
                                 if then.is_some() {
                                     break;
@@ -609,6 +692,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Event::MotionNotify(e) => {
                 let (px, py) = (e.event_x as f64, e.event_y as f64);
                 st.hover = if st.write.is_some() { example_at(py) } else { st.row_at(h, px, py) };
+                st.hot = if st.write.is_some() { None } else { st.button_at(h, px, py) };
             }
             _ => {}
         }
@@ -636,7 +720,7 @@ mod tests {
         let class = Upcoming { start: t + chrono::Duration::hours(3), end: t + chrono::Duration::hours(4), ctx: "College".into(), session: "Academic Writing".into(), icon: String::new(), reminders: true };
         let send = Transfer { title: "3 photos to Pixel 8".into(), detail: "2 of 3 · beach.jpg".into(), percent: Some(62), receiving: false };
         let now = plans[0].set + 48;
-        let mut st = St { items: vec![], classes: vec![class], sel: 0, hover: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now, fmt: "%I:%M %p".into() };
+        let mut st = St { items: vec![], classes: vec![class], sel: 0, hover: None, hot: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now, fmt: "%I:%M %p".into() };
         st.items = arrange(plans, vec![send], Some(job), &st.classes);
         st
     }
@@ -670,6 +754,22 @@ mod tests {
             assert!(y >= st.scroll && y + rh <= st.scroll + h - LIST - FOOT, "{sel}");
         }
         assert_eq!(st.scroll, 0.0);
+    }
+
+    #[test]
+    fn what_rang_gets_a_card() {
+        let mut st = sample();
+        assert_eq!(st.button_at(2000.0, 100.0, LIST + 120.0), None);
+        if let Item::Plan(p) = &mut st.items[0] {
+            p.rang = true;
+        }
+        let h = st.height(2000.0);
+        assert_eq!(st.rows().0[0], (0.0, HERO));
+        for n in 0..BUTTONS.len() {
+            let (x, y, w, bh) = Kit::hero_btn(W, LIST, n, BUTTONS.len());
+            assert_eq!(st.button_at(h, x + w / 2.0, y + bh / 2.0), Some(n));
+        }
+        assert_eq!(st.button_at(h, 100.0, LIST + 20.0), None);
     }
 
     /// DUSK_NOW_PNG=dir cargo test -p dusk-pick now::tests::pictures
