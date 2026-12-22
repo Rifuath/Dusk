@@ -102,7 +102,8 @@ Everything works from the keyboard too:
   [LocalSend](popups.md#localsend-share-with-phones)), and **NVIDIA card** on laptops that have one. That tile opens a page where you
   turn the card off or on (see [Turning the NVIDIA card off](power.md#turning-the-nvidia-card-off)). The
   first time, it asks for your password once.
-- **Sliders:** volume and brightness (brightness only when there's a backlight).
+- **Sliders:** volume and brightness (brightness only when there's a backlight). Drag them, scroll
+  on them, or use `h` / `l`; a step glides to its new level (not in power saver).
 - **Now playing** with ⏮ ⏯ ⏭, when something is playing.
 - **Screenshot, Settings, Lock, Power** buttons.
 

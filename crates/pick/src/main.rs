@@ -192,6 +192,8 @@ fn run(args: Args) -> Res<()> {
         }
     };
     // closed right after moving a slider: its tone still plays to the end
+    // and a brightness on its way arrives
+    dusk_core::light::finish();
     dusk_core::pulse::finish();
     done
 }

@@ -21,6 +21,7 @@ pub const STEP: u8 = 5;
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// Tones closer together than this (a fast drag) are skipped.
 const TICK_GAP: Duration = Duration::from_millis(25);
+const TOOTH: f64 = 2.0;
 
 /// What `wpctl` calls the default devices (it's used when `pulse` can't connect).
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -72,7 +73,7 @@ pub fn step(up: bool, by: u8) -> Option<Step> {
                 let _ = std::fs::remove_file(arm_file());
             }
             if v != cur {
-                set_raw(v);
+                set(v as f64);
             }
             click(v as f64);
             Some(Step::Level(v, muted))
@@ -80,15 +81,11 @@ pub fn step(up: bool, by: u8) -> Option<Step> {
     }
 }
 
-/// Set an exact volume (sliders); never above `MAX`. With the tone.
-pub fn set(v: u8) {
-    set_raw(v.min(MAX));
-    click(v as f64);
-}
-
-fn set_raw(v: u8) {
-    if !pulse::set(v as f64) {
-        sys::run_ok("wpctl", &["set-volume", SINK, &format!("{v}%")]);
+/// Set an exact volume (sliders); never above `MAX`. The tone is `click` or `drag`.
+pub fn set(v: f64) {
+    let v = v.min(MAX as f64);
+    if !pulse::set(v) {
+        sys::run_ok("wpctl", &["set-volume", SINK, &format!("{v:.1}%")]);
     }
 }
 
@@ -114,13 +111,23 @@ fn arm_file() -> PathBuf {
 
 /// The gear tone of a step, at `pct` on its slider. (Volume plays it by itself when it changes.)
 pub fn click(pct: f64) {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_none_or(|t| t.elapsed() >= TICK_GAP) {
-        *last = Some(Instant::now());
+    if last.is_none_or(|(t, _)| t.elapsed() >= TICK_GAP) {
+        *last = Some((Instant::now(), pct));
         slider_sound(Some(pct));
     }
 }
+
+/// The same while the mouse drags the slider: one tooth of the ratchet every `TOOTH` percent.
+pub fn drag(pct: f64) {
+    let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none_or(|(_, at)| (pct - at).abs() >= TOOTH) {
+        click(pct);
+    }
+}
+
+/// When the last tone played, and where on its slider.
+static LAST: Mutex<Option<(Instant, f64)>> = Mutex::new(None);
 
 /// Play a gear tone once, to choose one in Settings.
 pub fn try_tone(name: &str) {

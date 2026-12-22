@@ -31,11 +31,11 @@ use crate::{qr, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, EDGE, FOOT, INSET, ROW1, TOP};
+use dusk_core::ui::{self, BtnKind, FieldState, Glide, Kit, FRAME, RowState, EDGE, FOOT, INSET, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
 use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -233,6 +233,9 @@ struct State {
     mic: Option<(u8, bool)>,
     vol: Option<(u8, bool)>,
     light: Option<u8>,
+    /// Where their sliders are drawn: on the way to `vol` and `light`, or under the mouse.
+    vol_at: Glide,
+    light_at: Glide,
     media: Option<Media>,
     /// Networks / devices for the details pages, filled in the background once one opens.
     nets: Vec<sources::Item>,
@@ -280,6 +283,7 @@ struct HsPage {
 
 impl State {
     fn read() -> State {
+        let (vol, light) = (dusk_core::volume::get(), sys::brightness());
         State {
             wifi: sys::wifi_status(),
             bt: sys::bluetooth(),
@@ -289,8 +293,10 @@ impl State {
             night: dusk_core::gamma::night_wanted(&Config::load().night),
             saver: dusk_core::gamma::saver_on(),
             mic: sys::mic(),
-            vol: dusk_core::volume::get(),
-            light: sys::brightness(),
+            vol,
+            light,
+            vol_at: Glide::at(vol.map_or(0.0, |v| v.0 as f64)),
+            light_at: Glide::at(light.unwrap_or(0) as f64),
             media: media(None),
             nets: vec![],
             scanning: false,
@@ -313,6 +319,19 @@ impl State {
 }
 
 impl State {
+    /// Send the sliders to the volume and brightness they show, when those changed (keys, wheel).
+    fn follow(&mut self) {
+        for (g, v) in [(&mut self.vol_at, self.vol.map(|v| v.0)), (&mut self.light_at, self.light)] {
+            if let Some(v) = v.filter(|v| g.to().round() != *v as f64) {
+                g.go(v as f64);
+            }
+        }
+    }
+
+    fn gliding(&self) -> bool {
+        self.vol_at.moving() || self.light_at.moving()
+    }
+
     /// sudo's password is for something about the running hotspot: an older Dusk started it, so
     /// it has to start again with this one's helper.
     fn hs_restart(&self) -> bool {
@@ -484,7 +503,11 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     };
     paint(&st, &rows, detail.as_ref(), (row, col), rect.h)?;
 
-    while let Ok(m) = rx.recv() {
+    let mut next: Option<Msg> = None;
+    let mut moved = Instant::now();
+    loop {
+        let gliding = st.gliding();
+        let Some(m) = next.take().or_else(|| wait(&rx, gliding, || Msg::Frame)) else { break };
         let before = (row, col);
         let mut redraw = false;
         let focused = rows[row][col].0;
@@ -493,6 +516,17 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                 Some(e) => Msg::X(e),
                 None => continue,
             },
+            m => m,
+        };
+        let m = match m {
+            Msg::X(Event::MotionNotify(e)) if dragging.is_some() => {
+                let (e, after) = newest(&rx, &mut moved, e, |m| match m {
+                    Msg::X(Event::MotionNotify(e)) => Ok(e),
+                    m => Err(m),
+                });
+                next = after;
+                Msg::X(Event::MotionNotify(e))
+            }
             m => m,
         };
         match m {
@@ -594,7 +628,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                         1 if slider && x < rr.x as f64 + 44.0 => redraw = toggle_mute(&mut st, it),
                         1 if slider => {
                             dragging = Some(it);
-                            redraw = set_from_x(&mut st, it, rr, x);
+                            redraw = set_from_x(&mut st, it, rr, x, false);
                         }
                         1 if on_more => {
                             if let Some(pg) = page_for(it) {
@@ -645,7 +679,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
                     match dragging {
                         Some(it) if held => {
                             if let Some(rr) = rows.iter().flatten().find(|(i, _)| *i == it).map(|(_, r)| *r) {
-                                redraw = set_from_x(&mut st, it, rr, x);
+                                redraw = set_from_x(&mut st, it, rr, x, true);
                             }
                         }
                         _ => {
@@ -709,7 +743,9 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             let _ = xc.round_corners(win, W as u16, want, 12);
             redraw = true;
         }
-        if redraw || (row, col) != before {
+        st.follow();
+        // (also the frame after a glide ends, whatever came in then: it's drawn where it stopped)
+        if redraw || gliding || (row, col) != before {
             paint(&st, &rows, detail.as_ref(), (row, col), rect.h)?;
         }
     }
@@ -727,6 +763,34 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
         sys::spawn(&cmd);
     }
     Ok(())
+}
+
+/// The next message; while something glides, `frame` when a frame's time passes without one.
+pub(crate) fn wait<M>(rx: &Receiver<M>, gliding: bool, frame: impl Fn() -> M) -> Option<M> {
+    if !gliding {
+        return rx.recv().ok();
+    }
+    match rx.recv_timeout(FRAME) {
+        Ok(m) => Some(m),
+        Err(RecvTimeoutError::Timeout) => Some(frame()),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+/// While dragging: a mouse moves far more often than the screen shows a frame, so wait for the
+/// next frame and take the newest of the moves (`motion`) that came in. The first message that
+/// isn't one comes back too.
+pub(crate) fn newest<E, M>(rx: &Receiver<M>, last: &mut Instant, first: E, motion: impl Fn(M) -> Result<E, M>) -> (E, Option<M>) {
+    std::thread::sleep(FRAME.saturating_sub(last.elapsed()));
+    *last = Instant::now();
+    let mut e = first;
+    while let Ok(m) = rx.try_recv() {
+        match motion(m) {
+            Ok(newer) => e = newer,
+            Err(other) => return (e, Some(other)),
+        }
+    }
+    (e, None)
 }
 
 /// Apply a background result to the state (and the open details page).
@@ -1129,43 +1193,55 @@ fn nudge(st: &mut State, it: Item, by: i32) -> bool {
         return true;
     }
     match cur {
-        Some(c) => set_level(st, it, (c as i32 + by).clamp(0, 100) as u8),
+        Some(c) => set_level(st, it, (c as i32 + by).clamp(0, 100) as f64, false),
         None => false,
     }
 }
 
-fn set_from_x(st: &mut State, it: Item, r: x::Rect, x: f64) -> bool {
+/// The mouse is at `x` on a slider: pressed there, or dragging (`held`).
+fn set_from_x(st: &mut State, it: Item, r: x::Rect, x: f64, held: bool) -> bool {
     let (t0, t1) = track(r);
-    let v = ((x - t0) / (t1 - t0) * 100.0).round().clamp(0.0, 100.0) as u8;
-    set_level(st, it, v)
+    set_level(st, it, ((x - t0) / (t1 - t0) * 100.0).clamp(0.0, 100.0), held)
 }
 
-fn set_level(st: &mut State, it: Item, v: u8) -> bool {
+fn set_level(st: &mut State, it: Item, v: f64, held: bool) -> bool {
+    use dusk_core::{light, volume};
+    // never fully black: a 0 backlight looks like a dead screen
+    let v = if it == Item::Light { v.max(1.0) } else { v };
+    let at = match it {
+        Item::Vol if st.vol.is_some() => &mut st.vol_at,
+        Item::Light if st.light.is_some() => &mut st.light_at,
+        _ => return false,
+    };
+    if at.to() == v {
+        return false;
+    }
+    if held {
+        at.hold(v);
+    } else {
+        at.go(v);
+    }
     match it {
         Item::Vol => {
-            if st.vol.map(|c| c.0) == Some(v) {
-                return false;
-            }
-            dusk_core::volume::set(v);
-            if let Some(c) = &mut st.vol {
-                c.0 = v;
-            }
-            true
+            volume::set(v);
+            st.vol = st.vol.map(|(_, muted)| (v.round() as u8, muted));
         }
-        Item::Light => {
-            // never fully black: a 0 backlight looks like a dead screen
-            let v = v.max(1);
-            if st.light == Some(v) {
-                return false;
+        // (the bar hears of it from the kernel)
+        _ => {
+            if held {
+                light::set(v);
+            } else {
+                light::fade(v);
             }
-            // (the bar hears of it from the kernel)
-            dusk_core::light::set(v as f64);
-            dusk_core::volume::click(v as f64);
-            st.light = Some(v);
-            true
+            st.light = Some(v.round() as u8);
         }
-        _ => false,
     }
+    if held {
+        volume::drag(v);
+    } else {
+        volume::click(v);
+    }
+    true
 }
 
 /// Slider track x range inside its row: after the icon cell, before the percent.
@@ -2328,7 +2404,7 @@ fn draw_tile(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (
 
 fn draw_slider(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) {
     let p = &k.p;
-    let (glyph, val, muted, colour) = match it {
+    let (glyph, val, at, muted, colour) = match it {
         Item::Vol => {
             let (v, m) = st.vol.unwrap_or((0, true));
             let g = match v {
@@ -2337,15 +2413,15 @@ fn draw_slider(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h):
                 34..=66 => "\u{f0580}",
                 _ => "\u{f057e}",
             };
-            (g, v, m, if v > dusk_core::volume::SAFE { p.peach } else { p.accent })
+            (g, v, st.vol_at, m, if v > dusk_core::volume::SAFE { p.peach } else { p.accent })
         }
-        _ => (G_SUN, st.light.unwrap_or(0), false, p.yellow),
+        _ => (G_SUN, st.light.unwrap_or(0), st.light_at, false, p.yellow),
     };
     let cy = y + h / 2.0;
     fill_rounded(cr, x, y, w, h, RAD, k.card);
     k.i.draw_centered(cr, glyph, x + 22.0, cy, if muted { k.quiet } else { colour });
     let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
-    k.level(cr, t0, cy, t1 - t0, val.min(100) as f64 / 100.0, if muted { p.overlay0 } else { colour }, true);
+    k.level(cr, t0, cy, t1 - t0, at.now() / 100.0, if muted { p.overlay0 } else { colour }, true);
     k.right(cr, &if muted { "muted".to_string() } else { format!("{val} %") }, x + w - 12.0, cy, if muted { k.quiet } else { p.text });
 }
 
@@ -2587,6 +2663,8 @@ mod tests {
             mic: None,
             vol: Some((40, false)),
             light: light.then_some(50),
+            vol_at: Glide::at(40.0),
+            light_at: Glide::at(50.0),
             media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into(), pos: 74.0, len: 230.0, at: Instant::now(), art: String::new(), pic: None }),
             nets: vec![],
             scanning: false,
@@ -2605,6 +2683,34 @@ mod tests {
             cpu_temp: None,
             msi_pending: None,
         }
+    }
+
+    #[test]
+    fn a_drag_takes_only_the_newest_move() {
+        let (tx, rx) = channel::<Result<i32, &str>>();
+        let mut last = Instant::now();
+        for m in [Ok(2), Ok(3), Ok(4), Err("let go"), Ok(9)] {
+            tx.send(m).unwrap();
+        }
+        // everything up to the release is one move, and the release isn't lost
+        assert_eq!(newest(&rx, &mut last, 1, |m| m.map_err(Err)), (4, Some(Err("let go"))));
+        assert!(last.elapsed() < FRAME);
+        assert_eq!(newest(&rx, &mut last, 5, |m| m.map_err(Err)), (9, None));
+        assert_eq!(newest(&rx, &mut last, 6, |m| m.map_err(Err)), (6, None));
+    }
+
+    #[test]
+    fn sliders_go_where_the_level_went() {
+        let mut s = st(true, false);
+        s.follow();
+        assert!(!s.gliding(), "nothing changed");
+        s.vol = Some((45, false));
+        s.follow();
+        assert_eq!(s.vol_at.to(), 45.0);
+        // under the mouse it's exact, not pulled back to the whole percent
+        s.vol_at.hold(45.4);
+        s.follow();
+        assert_eq!(s.vol_at.to(), 45.4);
     }
 
     fn detail(page: Page) -> Detail {

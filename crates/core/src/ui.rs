@@ -11,6 +11,7 @@ use crate::{Config, Palette, Rgb};
 use cairo::Context;
 use std::cell::RefCell;
 use std::f64::consts::{PI, TAU};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent, KEY_PRESS_EVENT};
 use x11rb::protocol::Event;
@@ -152,6 +153,55 @@ struct Help {
     groups: &'static [Keys<'static>],
     w: f64,
     h: f64,
+}
+
+/// A level on its way to where it was set: there in 100 ms, fast at first. With power saver on
+/// it's there at once.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide {
+    from: f64,
+    to: f64,
+    since: Instant,
+}
+
+/// One frame of a 60 Hz screen.
+pub const FRAME: Duration = Duration::from_millis(16);
+const GLIDE: Duration = Duration::from_millis(100);
+
+impl Glide {
+    /// Resting at `v`.
+    pub fn at(v: f64) -> Glide {
+        Glide { from: v, to: v, since: Instant::now() }
+    }
+
+    /// Move to `v`, from wherever it is now.
+    pub fn go(&mut self, v: f64) {
+        let from = if crate::gamma::saver_on() { v } else { self.now() };
+        *self = Glide { from, to: v, since: Instant::now() };
+    }
+
+    /// The mouse holds it: be exactly at `v`, finishing the move to it if there's one.
+    pub fn hold(&mut self, v: f64) {
+        self.to = v;
+    }
+
+    /// Where it's going.
+    pub fn to(&self) -> f64 {
+        self.to
+    }
+
+    pub fn now(&self) -> f64 {
+        self.after(self.since.elapsed())
+    }
+
+    fn after(&self, t: Duration) -> f64 {
+        let left = 1.0 - (t.as_secs_f64() / GLIDE.as_secs_f64()).min(1.0);
+        self.to + (self.from - self.to) * left.powi(3)
+    }
+
+    pub fn moving(&self) -> bool {
+        self.from != self.to && self.since.elapsed() < GLIDE
+    }
 }
 
 impl Kit {
@@ -847,6 +897,21 @@ fn names(name: &str, k: Key, ctrl: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glide_arrives_and_never_overshoots() {
+        let ms = Duration::from_millis;
+        let mut g = Glide::at(20.0);
+        assert!(!g.moving() && g.now() == 20.0);
+        g = Glide { from: 20.0, to: 60.0, since: g.since };
+        let path: Vec<f64> = (0..=12).map(|i| g.after(ms(i * 10))).collect();
+        assert_eq!((path[0], path[10], path[12]), (20.0, 60.0, 60.0));
+        assert!(path.windows(2).all(|w| w[0] <= w[1]));
+        assert!(path[3] > 40.0, "most of the way early");
+        // held by the mouse once it has arrived: exactly there
+        g.hold(33.3);
+        assert_eq!(g.after(ms(100)), 33.3);
+    }
 
     #[test]
     fn chips_name_keys() {

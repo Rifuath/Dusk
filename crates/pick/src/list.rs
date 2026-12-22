@@ -10,7 +10,8 @@ use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, EDGE, FOOT, INSET, TOP};
+use crate::quick::{newest, wait};
+use dusk_core::ui::{self, BtnKind, FieldState, Glide, Kit, RowState, EDGE, FOOT, INSET, TOP};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
@@ -57,6 +58,8 @@ const AUDIO_KEYS: &[ui::Keys] = &[
 
 enum Msg {
     X(Event),
+    /// The level is gliding: draw it where it is by now.
+    Frame,
     Items(Vec<Item>),
     Toggle(Option<bool>),
     Outcome(Outcome),
@@ -115,6 +118,9 @@ struct Ui {
     /// Launcher: which tab (All, Starred, Hidden), your stars and hidden apps.
     tab: Tab,
     marks: sources::Marks,
+    /// Audio: where the level's knob is drawn, and whether the mouse holds it.
+    vol_at: Glide,
+    drag: bool,
     /// The lit row's star, for clicks: (x, y, w, h).
     star_hit: Option<(f64, f64, f64, f64)>,
     w: u16,
@@ -154,6 +160,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         search: false,
         tab: Tab::All,
         marks: if kind == Kind::Apps { sources::Marks::load() } else { Default::default() },
+        vol_at: Glide::at(dusk_core::pulse::level(false).filter(|_| kind == Kind::Audio).map_or(0.0, |v| v.0)),
+        drag: false,
         star_hit: None,
         nvidia: match dusk_core::gpu::state() {
             dusk_core::gpu::State::None => None,
@@ -188,7 +196,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
 
     let terminal = cfg.terminal.clone();
     draw(&xc, win, gc, &mut ui)?;
-    while let Ok(m) = rx.recv() {
+    let mut next: Option<Msg> = None;
+    let mut moved = std::time::Instant::now();
+    loop {
+        let gliding = ui.vol_at.moving();
+        let Some(m) = next.take().or_else(|| wait(&rx, gliding, || Msg::Frame)) else { break };
         let mut redraw = true;
         let m = match m {
             Msg::X(e) => match ui.k.event(&xc, &keymap, e) {
@@ -219,10 +231,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
                     break;
                 }
             }
+            Msg::X(Event::MotionNotify(e)) if ui.drag && e.state.contains(KeyButMask::BUTTON1) => {
+                let (e, after) = newest(&rx, &mut moved, e, |m| match m {
+                    Msg::X(Event::MotionNotify(e)) => Ok(e),
+                    m => Err(m),
+                });
+                next = after;
+                set_level(&mut ui, e.event_x as f64);
+            }
             Msg::X(Event::MotionNotify(e)) => {
+                ui.drag = false;
                 redraw = hover(&mut ui, e.event_x as f64, e.event_y as f64);
             }
             Msg::X(_) => redraw = false,
+            Msg::Frame => {}
             Msg::Items(items) => {
                 let keep = ui.shown.get(ui.sel).and_then(|&i| ui.items.get(i)).map(|i| i.id.clone());
                 ui.items = items;
@@ -257,7 +279,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
                 }
             }
         }
-        if redraw {
+        // (also the frame after a glide ends, whatever came in then: it's drawn where it stopped)
+        if redraw || gliding {
             draw(&xc, win, gc, &mut ui)?;
         }
     }
@@ -728,10 +751,10 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
         return true;
     }
     // header toggle chip
-    // a click on the level sets it
+    // a click on the level sets it, and holds it
     if ui.kind == Kind::Audio && (TOP - 4.0..TOP + 18.0).contains(&y) {
-        let v = ((x - SLIDER.0) / (ui.w as f64 - SLIDER.0 * 2.0)).clamp(0.0, 1.0);
-        dusk_core::volume::set((v * 100.0).round() as u8);
+        set_level(ui, x);
+        ui.drag = true;
         return true;
     }
     if y < TOP && x > ui.w as f64 - 70.0 && ui.toggle.is_some() {
@@ -762,6 +785,19 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
     true
 }
 
+/// The mouse is at `x` on the level: pressed there, or dragging it.
+fn set_level(ui: &mut Ui, x: f64) {
+    let v = ((x - SLIDER.0) / (ui.w as f64 - SLIDER.0 * 2.0)).clamp(0.0, 1.0) * 100.0;
+    dusk_core::volume::set(v);
+    if ui.drag {
+        ui.vol_at.hold(v);
+        dusk_core::volume::drag(v);
+    } else {
+        ui.vol_at.go(v);
+        dusk_core::volume::click(v);
+    }
+}
+
 fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
     let surf = if ui.kind == Kind::Apps { paint_launcher(ui)? } else { paint_list(ui)? };
     xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -771,13 +807,17 @@ fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &mut Ui) -> Res<()> {
 
 /// Sound (and any other plain list): a title, one-line rows, the key line.
 fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
+    let vol = (ui.kind == Kind::Audio).then(dusk_core::sys::volume).flatten();
+    // changed by the keys or the wheel: the knob glides there
+    if let Some((v, _)) = vol.filter(|(v, _)| ui.vol_at.to().round() != *v as f64) {
+        ui.vol_at.go(v as f64);
+    }
     let surf = x::new_surface(ui.w, ui.h);
     let cr = cairo::Context::new(&surf)?;
     let (k, p) = (&ui.k, &ui.pal);
     let row = ui.spec.row;
     let (w, h) = (ui.w as f64, ui.h as f64);
     k.frame(&cr, w, h);
-    let vol = (ui.kind == Kind::Audio).then(dusk_core::sys::volume).flatten();
     let on = ui.items.iter().find(|i| i.active).map(|i| i.label.clone());
     let icon = match ui.kind {
         Kind::Audio if vol.is_some_and(|v| v.1) => "\u{f075f}",
@@ -797,8 +837,8 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     if let Some(on) = ui.toggle {
         k.switch(&cr, w - EDGE - 36.0, 28.0, on);
     }
-    if let Some((v, m)) = vol {
-        k.level(&cr, SLIDER.0, SLIDER.1, w - SLIDER.0 * 2.0, v as f64 / 100.0, if m { k.quiet } else { p.accent }, true);
+    if let Some((_, m)) = vol {
+        k.level(&cr, SLIDER.0, SLIDER.1, w - SLIDER.0 * 2.0, ui.vol_at.now() / 100.0, if m { k.quiet } else { p.accent }, true);
     }
     if let Some((it, pw)) = &ui.password {
         k.field(&cr, EDGE, ui.lay.field, w - EDGE * 2.0, ic::LOCK, &"•".repeat(pw.chars().count()), &format!("Password for {}", it.label), FieldState::Typing);
@@ -1063,6 +1103,8 @@ mod launcher_tests {
             search: false,
             tab: Tab::from(&marks.tab),
             marks,
+            vol_at: Glide::at(0.0),
+            drag: false,
             star_hit: None,
             nvidia: None,
             w: spec.width,

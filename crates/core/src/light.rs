@@ -3,11 +3,14 @@
 //! frame. `brightnessctl` is used when logind doesn't answer.
 
 use crate::sys;
+use crate::ui::{Glide, FRAME};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use zbus::blocking::Connection;
 
 static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+/// The fade that's under way.
+static FADE: Mutex<Option<Glide>> = Mutex::new(None);
 
 /// The first backlight and its highest value.
 fn device() -> Option<(PathBuf, f64)> {
@@ -30,7 +33,54 @@ fn raw(pct: f64, max: f64) -> u32 {
     (pct / 100.0 * max).round().clamp(1.0, max) as u32
 }
 
+/// Where it is, or is fading to.
+pub fn goal() -> Option<f64> {
+    match *FADE.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(f) => Some(f.to()),
+        None => get(),
+    }
+}
+
+/// Go to `pct` in a few small steps instead of one jump, in the background.
+pub fn fade(pct: f64) {
+    let mut fade = FADE.lock().unwrap_or_else(|e| e.into_inner());
+    let running = fade.is_some();
+    let Some(mut f) = fade.or_else(|| get().map(Glide::at)) else { return };
+    f.go(pct);
+    *fade = Some(f);
+    if running {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        {
+            // (held while it's set, so `set` can't come in between with a newer value)
+            let mut fade = FADE.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(f) = *fade else { return };
+            write(f.now());
+            if !f.moving() {
+                *fade = None;
+                return;
+            }
+        }
+        std::thread::sleep(FRAME);
+    });
+}
+
+/// Before the program ends: let a fade arrive.
+pub fn finish() {
+    while FADE.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        std::thread::sleep(FRAME);
+    }
+}
+
+/// Be at `pct` now (the mouse is dragging); ends a fade.
 pub fn set(pct: f64) -> bool {
+    let mut fade = FADE.lock().unwrap_or_else(|e| e.into_inner());
+    *fade = None;
+    write(pct)
+}
+
+fn write(pct: f64) -> bool {
     let Some((dir, max)) = device() else { return false };
     let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let v = raw(pct, max);

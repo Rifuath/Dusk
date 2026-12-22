@@ -14,7 +14,7 @@
 //! the one on screen, which makes the change over the connections it has open. It hides itself
 //! 1.5 s after the last press. Nothing runs between key presses.
 
-use dusk_core::ui::{self, Kit};
+use dusk_core::ui::{self, Glide, Kit, FRAME};
 use dusk_core::x::{self, fill_rounded, Res, Xc};
 use dusk_core::{light, pulse, sys, volume, Config, Palette, Rgb};
 use std::os::unix::net::UnixDatagram;
@@ -91,11 +91,19 @@ fn main() {
         return;
     }
     let (what, how) = (args.first().map(String::as_str).unwrap_or(""), args.get(1).map(String::as_str).unwrap_or(""));
+    // the popup is up already: it has everything open, so it makes the change
+    if known(what, how) && tell(&format!("do {what} {how}")) {
+        return;
+    }
+    // where the bar starts from: it glides to the new value
+    let before = match what {
+        "volume" => pulse::level(false).map(|v| v.0),
+        "brightness" => light::get(),
+        _ => None,
+    };
     let state = match what {
         "keyboard" if !how.is_empty() => Some(State::keyboard(how)),
         "caps" => Xc::connect().ok().map(|xc| State { kind: Kind::Caps, pct: 0, muted: !xc.caps_lock(), held: false, code: String::new() }),
-        // the popup is up already: it has everything open, so it makes the change
-        _ if known(what, how) && tell(&format!("do {what} {how}")) => return,
         _ => change(what, how),
     };
     let Some(state) = state else {
@@ -103,13 +111,13 @@ fn main() {
         std::process::exit(2);
     };
     let cfg = Config::load();
-    if !cfg.panels.osd {
-        pulse::finish();
-        return;
+    if cfg.panels.osd {
+        if let Err(e) = show(state, before, &cfg) {
+            eprintln!("dusk-osd: {e}");
+        }
     }
-    if let Err(e) = show(state, &cfg) {
-        eprintln!("dusk-osd: {e}");
-    }
+    light::finish();
+    pulse::finish();
 }
 
 /// Fade the screen to 35 % over ~1.5 s, then wait. xss-lock kills us (SIGTERM) when you
@@ -173,10 +181,10 @@ fn change(what: &str, how: &str) -> Option<State> {
         }
         ("brightness", "up" | "down") => {
             // (never all the way to black: see `light`)
-            let to = (light::get()? + if how == "up" { 5.0 } else { -5.0 }).clamp(0.0, 100.0);
-            light::set(to);
+            let to = (light::goal()? + if how == "up" { 5.0 } else { -5.0 }).clamp(0.0, 100.0);
+            light::fade(to);
             volume::click(to);
-            sys::brightness().map(|v| state(Kind::Brightness, (v, false), false))
+            Some(state(Kind::Brightness, (to.round() as u8, false), false))
         }
         _ => None,
     }
@@ -204,7 +212,7 @@ fn tell(msg: &str) -> bool {
 }
 
 /// Hand the value to a popup that's already up, or become the popup.
-fn show(first: State, cfg: &Config) -> Res<()> {
+fn show(first: State, before: Option<f64>, cfg: &Config) -> Res<()> {
     let path = socket_path();
     let msg = first.encode();
     if tell(&msg) {
@@ -253,15 +261,22 @@ fn show(first: State, cfg: &Config) -> Res<()> {
 
     let mut st = first;
     let mut deadline = Instant::now() + SHOW_FOR;
-    draw(&xc, win, gc, &ui, &st)?;
+    let mut at = Glide::at(before.unwrap_or(st.pct as f64));
+    at.go(st.pct as f64);
+    draw(&xc, win, gc, &ui, &st, at.now())?;
     let mut buf = [0u8; 64];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         let mut got = vec![];
         if !left.is_zero() {
-            server.set_read_timeout(Some(left))?;
+            let gliding = at.moving();
+            server.set_read_timeout(Some(if gliding { FRAME.min(left) } else { left }))?;
             got.extend(server.recv(&mut buf).ok().map(|n| text(&buf[..n])));
+            if gliding && got.is_empty() {
+                draw(&xc, win, gc, &ui, &st, at.now())?;
+                continue;
+            }
         }
         if got.is_empty() {
             // time's up. Stop taking new presses, but do the ones that slipped in meanwhile.
@@ -285,15 +300,21 @@ fn show(first: State, cfg: &Config) -> Res<()> {
             };
         }
         if let Some(s) = got.iter().filter_map(|m| incoming(m)).last() {
+            // the same bar glides on; another one starts where it is
+            if s.kind == st.kind {
+                at.go(s.pct as f64);
+            } else {
+                at = Glide::at(s.pct as f64);
+            }
             st = s;
             deadline = Instant::now() + SHOW_FOR;
             // stay above anything that opened meanwhile (fullscreen video, a picker)
             xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-            draw(&xc, win, gc, &ui, &st)?;
+            draw(&xc, win, gc, &ui, &st, at.now())?;
         }
         while let Some(e) = xc.conn.poll_for_event()? {
             if matches!(e, Event::Expose(_)) {
-                draw(&xc, win, gc, &ui, &st)?;
+                draw(&xc, win, gc, &ui, &st, at.now())?;
             }
         }
     }
@@ -339,8 +360,8 @@ fn colour(p: &Palette, st: &State) -> Rgb {
     }
 }
 
-fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State) -> Res<()> {
-    let surf = render(ui, st)?;
+fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, at: f64) -> Res<()> {
+    let surf = render(ui, st, at)?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
@@ -351,8 +372,8 @@ const BAR: (f64, f64) = (58.0, 160.0);
 const SAFE_AT: f64 = 2.0 / 3.0;
 
 /// How much of the volume's bar `pct` fills (0–1).
-fn filled(pct: u8) -> f64 {
-    let (pct, safe, max) = (pct as f64, volume::SAFE as f64, volume::MAX as f64);
+fn filled(pct: f64) -> f64 {
+    let (safe, max) = (volume::SAFE as f64, volume::MAX as f64);
     if pct <= safe {
         pct / safe * SAFE_AT
     } else {
@@ -360,7 +381,8 @@ fn filled(pct: u8) -> f64 {
     }
 }
 
-fn render(ui: &Ui, st: &State) -> Res<cairo::ImageSurface> {
+/// `at`: how far its bar is, on its way to `st.pct`.
+fn render(ui: &Ui, st: &State, at: f64) -> Res<cairo::ImageSurface> {
     let k = &ui.k;
     let p = &k.p;
     let (w, h) = (W as f64, H as f64);
@@ -384,14 +406,14 @@ fn render(ui: &Ui, st: &State) -> Res<cairo::ImageSurface> {
         let (x0, bw) = BAR;
         let (y, bh) = (cy - 4.0, 8.0);
         fill_rounded(&cr, x0, y, bw, bh, 4.0, p.surface1);
-        let v = if vol { filled(st.pct) } else { st.pct.min(100) as f64 / 100.0 };
+        let v = if vol { filled(at) } else { at.min(100.0) / 100.0 };
         if v > 0.0 {
             fill_rounded(&cr, x0, y, (bw * v).max(bh), bh, 4.0, if st.muted { p.overlay0 } else { c });
         }
         if vol {
             let over = st.pct > volume::SAFE;
             if over && !st.muted {
-                fill_rounded(&cr, x0, y, bw * SAFE_AT, bh, 4.0, p.accent);
+                fill_rounded(&cr, x0, y, bw * v.min(SAFE_AT), bh, 4.0, p.accent);
             }
             fill_rounded(&cr, x0 + bw * SAFE_AT - 1.0, cy - 7.0, 2.0, 14.0, 1.0, if over { p.text } else { p.overlay2 });
         }
@@ -463,10 +485,10 @@ mod tests {
 
     #[test]
     fn the_mark_stays_put() {
-        assert_eq!(filled(0), 0.0);
-        assert!((filled(100) - SAFE_AT).abs() < 1e-9);
-        assert!((filled(200) - 1.0).abs() < 1e-9);
-        assert!(filled(50) < filled(100) && filled(100) < filled(120));
+        assert_eq!(filled(0.0), 0.0);
+        assert!((filled(100.0) - SAFE_AT).abs() < 1e-9);
+        assert!((filled(200.0) - 1.0).abs() < 1e-9);
+        assert!(filled(50.0) < filled(100.0) && filled(100.0) < filled(120.0));
     }
 
     /// DUSK_OSD_PNG=dir cargo test -p dusk-osd pictures
@@ -485,7 +507,7 @@ mod tests {
             ("keyboard", State::keyboard("mv")),
         ];
         for (n, st) in all {
-            render(&ui, &st).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/osd-{n}.png")).unwrap()).unwrap();
+            render(&ui, &st, st.pct as f64).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/osd-{n}.png")).unwrap()).unwrap();
         }
     }
 }
