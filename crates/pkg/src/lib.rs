@@ -257,6 +257,30 @@ impl Drop for Watching {
     }
 }
 
+/// Block, calling `f` each time the job's files change (and when a password prompt's marker comes
+/// or goes, next to their folder), until it returns false.
+pub fn on_change(mut f: impl FnMut() -> bool) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let dir = run_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    // SAFETY: a new inotify fd (or -1).
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return;
+    }
+    // SAFETY: just opened, owned by nobody else.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    for (d, mask) in [(Some(dir.as_path()), libc::IN_MOVED_TO | libc::IN_DELETE), (dir.parent(), libc::IN_CREATE | libc::IN_DELETE)] {
+        if let Some(c) = d.and_then(|d| std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).ok()) {
+            // SAFETY: our fd and a C string.
+            unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask) };
+        }
+    }
+    let mut buf = [0u8; 4096];
+    // SAFETY: reading into our buffer.
+    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 && f() {}
+}
+
 /// Is someone looking at the terminal (the popup, on Activity)?
 pub fn watched() -> bool {
     let Some(pid) = std::fs::read_to_string(run_dir().join("watching")).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };

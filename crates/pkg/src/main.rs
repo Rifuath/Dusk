@@ -20,6 +20,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The most often the job's state is written out (the popup redraws on each write).
+const FRAME: Duration = Duration::from_millis(16);
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
@@ -90,8 +93,9 @@ fn work() {
         let Some(mut job) = next else { break };
         run(&mut job);
         job.items.clear();
-        set_current(None);
+        // history first: the popup looks the moment the current job's file goes
         add_history(&job);
+        set_current(None);
         tell(&job);
     }
 }
@@ -157,12 +161,17 @@ fn open_input() -> Option<OwnedFd> {
 }
 
 fn run(job: &mut Job) {
+    let args = command(job);
+    run_args(job, &args)
+}
+
+/// Run `args` as the job, on a terminal of its own (split from `run` so a test can run a script).
+fn run_args(job: &mut Job, args: &[String]) {
     job.state = "running".into();
     job.started = now_ms();
     job.detail = "Starting".into();
     set_current(Some(job));
     let mut log = std::fs::File::create(log_path(job.id)).ok();
-    let args = command(job);
     if let Some(l) = log.as_mut() {
         let _ = writeln!(l, "$ {}\n", args.join(" "));
     }
@@ -207,10 +216,20 @@ fn run(job: &mut Job) {
     let mut still: Option<(u64, Instant)> = None;
     let mut last_look = Instant::now();
     let sid = child.id() as i32;
+    // every change goes out to the popup at once, at most one write per frame
+    let mut dirty = false;
     loop {
+        let due = FRAME.saturating_sub(last_write.elapsed()).as_millis().max(1) as i32;
+        let timeout = if dirty {
+            due
+        } else if job.question.is_none() && !partial.is_empty() {
+            50 // a half-printed line may be a question: look again soon
+        } else {
+            250
+        };
         let mut pfd = [libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: input.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 }];
         // SAFETY: two pollfds we own (a negative fd is skipped).
-        let ready = unsafe { libc::poll(pfd.as_mut_ptr(), 2, 250) };
+        let ready = unsafe { libc::poll(pfd.as_mut_ptr(), 2, timeout) };
         // what you typed in the popup: on to pacman as it is (its terminal echoes it back)
         if pfd[1].revents & libc::POLLIN != 0 {
             if let Some(f) = &input {
@@ -277,7 +296,11 @@ fn run(job: &mut Job) {
             }
             last_data = Instant::now();
             still = None;
-            job.question = None;
+            dirty = true;
+            // what you type echoes onto the question's own line: still the same question
+            if job.question.as_ref().is_some_and(|q| text.contains('\n') || !parse::strip(&partial).trim_start().starts_with(q.as_str())) {
+                job.question = None;
+            }
         }
         let prompt = parse::strip(&partial);
         // the popup's live line: the prompt, or the progress bar as last redrawn
@@ -294,6 +317,7 @@ fn run(job: &mut Job) {
         let idle = still.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(3));
         if job.question.is_none() {
             job.question = waiting_for(&prompt, &recent, last_data.elapsed(), idle);
+            dirty |= job.question.is_some();
             if let Some(q) = job.question.clone().filter(|q| *q != told) {
                 told = q.clone();
                 if !watched() {
@@ -316,8 +340,9 @@ fn run(job: &mut Job) {
                 set_current(Some(job));
             }
         }
-        if last_write.elapsed() > Duration::from_millis(100) {
+        if dirty && last_write.elapsed() >= FRAME {
             set_current(Some(job));
+            dirty = false;
             last_write = Instant::now();
         }
         if ready == 0 {
@@ -427,7 +452,7 @@ fn waiting_for(prompt: &str, recent: &[String], quiet: Duration, idle: bool) -> 
     let p = prompt.trim();
     let progress = parse::line(prompt).percent.is_some() || p.contains("/s");
     let asks = |l: &str| l.trim_end().ends_with(['?', ':', '>', ']']);
-    if !p.is_empty() && !progress && ((asks(p) && quiet > Duration::from_millis(400)) || idle) {
+    if !p.is_empty() && !progress && ((asks(p) && quiet > Duration::from_millis(100)) || idle) {
         return Some(p.to_string());
     }
     if p.is_empty() && idle {
@@ -529,7 +554,8 @@ mod tests {
     fn waiting() {
         let q = |p: &str, ms: u64, idle: bool| waiting_for(p, &[], Duration::from_millis(ms), idle);
         assert_eq!(q("Enter a number (default=1): ", 500, false).as_deref(), Some("Enter a number (default=1):"));
-        assert_eq!(q(":: Proceed with installation? [Y/n] ", 100, false), None);
+        assert_eq!(q(":: Proceed with installation? [Y/n] ", 50, false), None);
+        assert!(q(":: Proceed with installation? [Y/n] ", 150, false).is_some());
         // a slow download isn't a question, however long it sits
         assert_eq!(q(" foo-1.0-1   1.0 MiB  1.0 MiB/s 00:01 [###---]  40%", 9000, true), None);
         let before = vec!["==> Packages to cleanBuild?".to_string()];
@@ -546,5 +572,48 @@ mod tests {
         // this test's own session uses some CPU
         let me = unsafe { libc::getsid(0) };
         assert!(session_ticks(me) > 0);
+    }
+
+    /// The popup's terminal in real time: a fake pacman asks [Y/n]; how long until the popup
+    /// can know it asks, sees the key you typed, and sees the answer taken. Run with
+    /// `cargo test -p dusk-pkg terminal_latency -- --nocapture` for the numbers.
+    #[test]
+    fn terminal_latency() {
+        let tmp = std::env::temp_dir().join(format!("dusk-pkg-latency-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        // (only this test reads these: the others never touch the job files)
+        std::env::set_var("XDG_RUNTIME_DIR", &tmp);
+        std::env::set_var("XDG_CACHE_HOME", &tmp);
+        // no "waiting for you" notification on the real desktop
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        std::fs::create_dir_all(run_dir()).unwrap();
+        std::fs::create_dir_all(cache_dir()).unwrap();
+        let script = "printf ':: Proceed with installation? [Y/n] '; read a; echo \"got $a\"; sleep 0.5";
+        let mut job = Job::new("install", vec!["x".into()], false);
+        let id = job.id;
+        let worker = std::thread::spawn(move || run_args(&mut job, &["sh".into(), "-c".into(), script.into()]));
+        let shown = || -> Job { std::fs::read_to_string(run_dir().join("current.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() };
+        let until = |what: &str, ok: &dyn Fn(&Job) -> bool| -> Duration {
+            let t = Instant::now();
+            while !ok(&shown()) {
+                assert!(t.elapsed() < Duration::from_secs(5), "never saw: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            t.elapsed()
+        };
+        until("the prompt", &|j| j.line.contains("[Y/n]"));
+        let asks = until("the question", &|j| j.question.is_some());
+        type_keys("y").unwrap();
+        let echo = until("the y", &|j| j.line.ends_with('y'));
+        assert!(shown().question.is_some(), "typing keeps the question up");
+        type_keys("\n").unwrap();
+        let taken = until("the answer taken", &|j| j.line.is_empty() && log_tail(id, 5).iter().any(|l| l == "got y"));
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        eprintln!("prompt -> question {asks:?}, key -> echo {echo:?}, enter -> taken {taken:?}");
+        assert!(asks < Duration::from_millis(250), "question took {asks:?}");
+        assert!(echo < Duration::from_millis(50), "echo took {echo:?}");
+        assert!(taken < Duration::from_millis(50), "enter took {taken:?}");
     }
 }

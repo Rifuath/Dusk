@@ -6,9 +6,9 @@
 //!   Search:     type to search (/ or i to type again, Esc to stop typing), j k move, ⏎ details
 //!   Installed:  / filter, j k move, ⏎ details, x x uninstall
 //!   Details:    ⏎ install (AUR: read the PKGBUILD, ⏎ again), x x uninstall, j k scroll, h back
-//!   Activity:   the running job's terminal: i types into it (pacman's and yay's questions:
-//!               you answer them there; it starts typing by itself when one waits), Esc stops
-//!               typing, Ctrl+C there stops the job. x x stop the job (while downloading or
+//!   Activity:   the running job's terminal. A yes or no question gets two buttons: y, n or ⏎
+//!               answer it. Any other question gets a field (it starts typing by itself); i types
+//!               into the terminal at any time, Esc stops typing, Ctrl+C there stops the job. x x stop the job (while downloading or
 //!               building), l its log, ⏎ an old job's log, r tries a failed one again
 //!   q / Esc     close (jobs keep going); ? lists every key
 //!
@@ -52,7 +52,7 @@ const INFO_KEYS: &[ui::Keys] = &[
 ];
 const JOB_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("Tab", "next view"), ("1-4", "that view")]),
-    ("Activity", &[("i", "type in the terminal"), ("Esc", "stop typing"), ("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)"), ("k", "update the keyring, then retry"), ("c", "clear a left-over lock")]),
+    ("Activity", &[("y/n", "answer a yes or no question"), ("i", "type in the terminal"), ("Esc", "stop typing"), ("⏎", "see its log"), ("r", "try it again"), ("l", "the running one's log"), ("x", "stop it (twice)"), ("k", "update the keyring, then retry"), ("c", "clear a left-over lock")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -149,6 +149,8 @@ struct St {
     term: bool,
     /// The running job's last lines (or the failed one's).
     tail: Vec<String>,
+    /// When y or n last answered a question.
+    answered: Option<Instant>,
     /// It couldn't start (a lock, no network): why, and the job, to try again.
     blocked: Option<(dusk_pkg::Block, Job)>,
     /// The job that just failed: it stays on the card, with its terminal, until you move on.
@@ -183,6 +185,7 @@ impl St {
             hist_sel: 0,
             term: false,
             tail: vec![],
+            answered: None,
             blocked: None,
             failed: None,
             clearing: false,
@@ -401,8 +404,11 @@ fn refresh_jobs(st: &mut St) {
     st.tail = st.job.as_ref().or(st.failed.as_ref()).map(|j| dusk_pkg::log_tail(j.id, TERM_LINES_MAX)).unwrap_or_default();
     match &st.job {
         None => st.term = false,
-        // it just started waiting for you: your keys go to it
-        Some(j) if j.question.is_some() && !was_waiting && st.tab == Tab::Activity => st.term = true,
+        // it just started waiting for you: your keys go to it, and the key line says what ⏎ does
+        Some(j) if j.question.is_some() && !was_waiting => {
+            st.note = None;
+            st.term |= st.tab == Tab::Activity;
+        }
         _ => {}
     }
 }
@@ -460,6 +466,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         xc.conn.flush()?;
         Ok(())
     };
+    // the worker's files and a password prompt's marker: look the moment they change
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || dusk_pkg::on_change(move || tx.send(Msg::Tick).is_ok()));
+    }
     // what to look for, when something else opened this
     if let Some(q) = args.text.as_ref().filter(|q| !q.trim().is_empty()) {
         st.query = q.trim().to_string();
@@ -475,7 +486,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut yielded = false;
     // while Activity shows, a job waiting for you needs no notification
     let mut watch = None;
-    let mut ticked = Instant::now();
     loop {
         if st.tab == Tab::Activity {
             watch.get_or_insert_with(dusk_pkg::watching);
@@ -496,8 +506,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         } else if !asking && yielded && xc.try_grab(win).unwrap_or(false) {
             yielded = false;
         }
-        // a password prompt can come up: notice it (and its going) at once
-        let wait = if yielded || st.clearing || st.job.is_some() || !st.queue.is_empty() { 25 } else { 400 };
+        // the prompt may still hold the keyboard after its marker goes: try again soon
+        let wait = if yielded || st.clearing { 25 } else { 400 };
         let msg = match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => Msg::Tick,
@@ -512,11 +522,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         match msg {
             Msg::Tick => {
-                // a running job's terminal follows closely; its files aren't read more often
-                if ticked.elapsed() < Duration::from_millis(150) {
-                    continue;
-                }
-                ticked = Instant::now();
                 let before = (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone());
                 refresh_jobs(&mut st);
                 // something finished: the installed list changed
@@ -568,7 +573,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::X(Event::KeyPress(e)) => {
                 let (c, ctrl) = keymap.lookup(e.detail, e.state);
                 let in_term = st.term && st.tab == Tab::Activity;
-                if c == Key::Char('?') && !in_term && (st.details.is_some() || !st.tab.field() || !st.typing) {
+                if c == Key::Char('?') && (!in_term || asked(&st).and_then(yes_no).is_some()) && (st.details.is_some() || !st.tab.field() || !st.typing) {
                     let (name, keys) = match (&st.details, st.tab) {
                         (Some(_), _) => ("Package", INFO_KEYS),
                         (_, Tab::Activity) => ("Activity", JOB_KEYS),
@@ -812,6 +817,22 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
         }
         return Then::Stay;
     }
+    // ---- a yes or no question waits: y, n and ⏎ answer it, no `i` needed
+    let answered = st.answered.take();
+    if st.tab == Tab::Activity && !ctrl {
+        // the ⏎ pressed after y out of habit isn't for the next question
+        if k == Key::Enter && answered.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return Then::Stay;
+        }
+        if asked(st).and_then(yes_no).is_some() {
+            match k {
+                Key::Char('y' | 'Y') => return answer(st, "y\n"),
+                Key::Char('n' | 'N') => return answer(st, "n\n"),
+                Key::Enter => return answer(st, "\n"),
+                _ => {}
+            }
+        }
+    }
     // ---- typing into the running job's terminal
     if st.term && st.tab == Tab::Activity {
         let Some(j) = st.job.clone() else {
@@ -836,17 +857,12 @@ fn key(st: &mut St, k: Key, ctrl: bool, tx: &Sender<Msg>) -> Then {
             Key::Enter => "\n",
             Key::Backspace => "\x7f",
             Key::Char(c) if !ctrl => {
-                let mut b = [0u8; 4];
-                if dusk_pkg::type_keys(c.encode_utf8(&mut b)).is_err() {
-                    st.note = Some(("Couldn't reach the job's terminal".into(), true));
-                }
+                type_in(st, c.encode_utf8(&mut [0u8; 4]));
                 return Then::Stay;
             }
             _ => return Then::Stay,
         };
-        if dusk_pkg::type_keys(keys).is_err() {
-            st.note = Some(("Couldn't reach the job's terminal".into(), true));
-        }
+        type_in(st, keys);
         return Then::Stay;
     }
     // ---- typing in the search / filter field
@@ -1055,11 +1071,20 @@ fn click(st: &mut St, x: f64, y: f64, button: u8, tx: &Sender<Msg>) -> Then {
                 return Then::Stay;
             }
         }
-        // a click on the terminal types into it
-        if let Some(j) = &st.job {
-            let (_, ty, _, th) = term_rect(j);
-            if button == 1 && (ty..ty + th).contains(&y) {
-                st.term = true;
+        // a click on an answer's button gives it; elsewhere on the terminal types into it
+        if let Some(j) = st.job.clone() {
+            let (_, ty, _, th) = term_rect(&j);
+            if button == 1 {
+                if asked(st).and_then(yes_no).is_some() {
+                    for ((bx, by, bw, bh), a) in answer_buttons(&j).into_iter().zip(["n\n", "y\n"]) {
+                        if (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y) {
+                            return answer(st, a);
+                        }
+                    }
+                }
+                if (ty..ty + th).contains(&y) {
+                    st.term = true;
+                }
             }
             return Then::Stay;
         }
@@ -1289,7 +1314,11 @@ fn paint_details(cr: &cairo::Context, k: &Kit, mono: &Font, st: &St, h: &Hit) ->
 fn bar(cr: &cairo::Context, p: &Palette, (x0, y, w): (f64, f64, f64), frac: Option<f32>, c: Rgb, tick: u64) {
     fill_rounded(cr, x0, y, w, 8.0, 4.0, p.surface1);
     match frac {
-        Some(f) => fill_rounded(cr, x0, y, (w * (f as f64 / 100.0)).clamp(8.0, w), 8.0, 4.0, c),
+        Some(f) => {
+            if f > 0.0 {
+                fill_rounded(cr, x0, y, (w * (f as f64 / 100.0)).clamp(8.0, w), 8.0, 4.0, c)
+            }
+        }
         // no percent (building): a small block sliding along
         None => {
             let pos = (tick % 40) as f64 / 40.0;
@@ -1307,6 +1336,9 @@ const ITEMS_MAX: usize = 2;
 /// The terminal: its lines, and the most it ever shows (the log is read that far back).
 const TERM_LINE: f64 = 16.0;
 const TERM_LINES_MAX: usize = 40;
+/// The answer card and the pinned progress line, at the terminal's bottom.
+const ASK_H: f64 = 100.0;
+const LIVE_H: f64 = 40.0;
 
 /// Rows under the bar: the packages in progress, then "and N more" if they don't all fit.
 fn item_rows(j: &Job) -> usize {
@@ -1361,43 +1393,257 @@ fn term_colour(k: &Kit, l: &str) -> Rgb {
     }
 }
 
-/// The running job's terminal: its last lines, the line it's printing now, and a cursor while
-/// you type. A peach edge while it waits for you.
+/// Send keys to the job's terminal.
+fn type_in(st: &mut St, keys: &str) {
+    if dusk_pkg::type_keys(keys).is_err() {
+        st.note = Some(("Couldn't reach the job's terminal".into(), true));
+    }
+}
+
+/// Answer a yes or no question.
+fn answer(st: &mut St, keys: &str) -> Then {
+    type_in(st, keys);
+    st.answered = Some(Instant::now());
+    Then::Stay
+}
+
+/// The question the running job is waiting on.
+fn asked(st: &St) -> Option<&str> {
+    st.job.as_ref()?.question.as_deref()
+}
+
+/// A question without pacman's and yay's leading marks.
+fn words_of(q: &str) -> &str {
+    q.trim().trim_start_matches([':', '=', '>', ' '])
+}
+
+/// A [Y/n] or [y/N] question: its words, and whether ⏎ means yes.
+fn yes_no(q: &str) -> Option<(&str, bool)> {
+    let q = q.trim_end();
+    let (words, yes) = q.strip_suffix("[Y/n]").map(|w| (w, true)).or_else(|| q.strip_suffix("[y/N]").map(|w| (w, false)))?;
+    Some((words_of(words), yes))
+}
+
+/// "(default=1)" → "1": what ⏎ alone takes.
+fn default_of(q: &str) -> Option<&str> {
+    q.split_once("(default=")?.1.split(')').next()
+}
+
+/// What you've typed after the question.
+fn typed<'a>(j: &'a Job, q: &str) -> &'a str {
+    j.line.trim_start().strip_prefix(q).unwrap_or("").trim()
+}
+
+/// What answering `n` picks, from the numbered list pacman or yay printed above the question.
+fn choice(tail: &[String], n: &str) -> Option<String> {
+    let want = format!("{n})");
+    let (mut repo, mut found) = ("", None);
+    for l in tail {
+        if l.trim().starts_with(":: There are") {
+            (repo, found) = ("", None);
+        }
+        if let Some(r) = l.trim().strip_prefix(":: Repository ") {
+            repo = r.trim();
+        }
+        let mut words = l.split_whitespace();
+        while let Some(w) = words.next() {
+            if w == want {
+                if let Some(name) = words.next() {
+                    let from = match repo {
+                        "" => String::new(),
+                        r if r.eq_ignore_ascii_case("aur") => " · from the AUR".into(),
+                        r => format!(" · from {r}"),
+                    };
+                    found = Some(format!("{n}) {name}{from}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Under a question: who asks, and what it's about.
+fn about(j: &Job, tail: &[String]) -> String {
+    let who = if j.aur && j.kind != "remove" { "yay" } else { "pacman" };
+    let q = j.question.as_deref().unwrap_or_default();
+    let last = |p: &str| tail.iter().rev().find_map(|l| l.trim().strip_prefix(p));
+    let Some((words, _)) = yes_no(q) else {
+        let which = last(":: There are ").and_then(|l| l.rsplit_once("available for ")).map(|(_, x)| format!(" which {} to use", x.trim_end_matches(':')));
+        let d = default_of(q).map(|d| format!(" · ⏎ alone takes {d}"));
+        return format!("{who} asks{}{}", which.unwrap_or_default(), d.unwrap_or_default());
+    };
+    let mut parts = vec![];
+    if words.starts_with("Proceed with install") || words.contains("remove these") {
+        if let Some(n) = last("Packages (").and_then(|l| l.split_once(')')).and_then(|(n, _)| n.parse::<usize>().ok()) {
+            parts.push(format!("{n} package{}", if n == 1 { "" } else { "s" }));
+        }
+        if let Some(s) = last("Total Download Size:") {
+            parts.push(format!("{} to download", s.trim()));
+        } else if let Some(s) = last("Total Removed Size:") {
+            parts.push(format!("{} to free", s.trim()));
+        }
+    }
+    if parts.is_empty() {
+        format!("{who} asks")
+    } else {
+        format!("{who} asks · {}", parts.join(", "))
+    }
+}
+
+/// A yes or no question's two buttons, and what ⏎ does.
+fn yes_no_words(j: &Job, words: &str, yes: bool) -> (&'static str, &'static str, String) {
+    let what = match j.pkgs.as_slice() {
+        [one] => one.clone(),
+        many => format!("{} packages", many.len()),
+    };
+    let (no, go, does) = if words.starts_with("Proceed with install") {
+        ("No, stop", "Yes, install", format!("⏎ installs {what}"))
+    } else if words.contains("remove these") {
+        ("No, stop", "Yes, remove", format!("⏎ removes {what}"))
+    } else {
+        ("No", "Yes", "⏎ answers yes".to_string())
+    };
+    (no, go, if yes { does } else { "⏎ answers no".into() })
+}
+
+/// How far the line being printed is, if it's a progress bar: a file's own figure first (its
+/// bar), else the step's or the build's.
+fn live_percent(line: &str) -> Option<f32> {
+    let u = dusk_pkg::parse::line(line);
+    u.item.and_then(|(_, p)| p).or(u.percent)
+}
+
+/// The answer card, at the bottom of the terminal.
+fn ask_rect(j: &Job) -> (f64, f64, f64, f64) {
+    let (x, y, w, h) = term_rect(j);
+    (x + 8.0, y + h - 8.0 - ASK_H, w - 16.0, ASK_H)
+}
+
+/// Its buttons: no, yes.
+fn answer_buttons(j: &Job) -> [(f64, f64, f64, f64); 2] {
+    let (x, y, w, _) = ask_rect(j);
+    let bw = (w - 32.0) / 2.0;
+    [(x + 12.0, y + 54.0, bw, BTN), (x + 20.0 + bw, y + 54.0, bw, BTN)]
+}
+
+/// A button with its key on it; the one ⏎ takes is solid.
+fn answer_button(cr: &cairo::Context, k: &Kit, r: (f64, f64, f64, f64), key: &str, label: &str, solid: bool) {
+    let p = &k.p;
+    k.btn(cr, r, "", if solid { BtnKind::Careful } else { BtnKind::Plain }, false, false);
+    let (x, y, w, h) = r;
+    let (bg, fg) = if solid { (p.peach.mix(p.crust, 0.2), p.crust) } else { (p.surface1, p.text) };
+    let f = if solid { &k.b } else { &k.f };
+    let (lw, _) = f.measure(cr, label);
+    let chip = k.s.measure(cr, key).0 + 12.0;
+    let (x0, cy) = (x + (w - chip - 8.0 - lw) / 2.0, y + h / 2.0);
+    fill_rounded(cr, x0, cy - 9.0, chip, 18.0, 5.0, bg);
+    k.s.draw(cr, key, x0 + 6.0, cy, fg);
+    f.draw(cr, label, x0 + chip + 8.0, cy, fg);
+}
+
+/// The question as a card: two buttons for yes or no, else a field for your answer.
+fn paint_ask(cr: &cairo::Context, k: &Kit, st: &St, j: &Job, q: &str) {
+    let p = &k.p;
+    let (x, y, w, h) = ask_rect(j);
+    fill_rounded(cr, x, y, w, h, 8.0, p.peach.mix(p.base, 0.9));
+    k.edge(cr, x, y, w, h, 8.0, p.peach.mix(p.base, 0.55), 1.0);
+    let asked = yes_no(q);
+    let title = asked.map(|(words, _)| words).unwrap_or_else(|| words_of(q).trim_end_matches(':'));
+    let tw = w - 24.0;
+    if k.t.measure(cr, title).0 <= tw {
+        k.t.draw(cr, title, x + 12.0, y + 19.0, p.text);
+        k.s.draw_clipped(cr, &about(j, &st.tail), x + 12.0, y + 39.0, tw, p.subtext0);
+    } else {
+        // too long for one line: you must be able to read all you're answering
+        k.sb.draw_wrapped(cr, title, (x + 12.0, y + 8.0), (tw, 44.0), p.text);
+    }
+    if let Some((words, yes)) = asked {
+        let (no, go, _) = yes_no_words(j, words, yes);
+        let [nr, yr] = answer_buttons(j);
+        answer_button(cr, k, nr, if yes { "n" } else { "N" }, no, !yes);
+        answer_button(cr, k, yr, if yes { "Y" } else { "y" }, go, yes);
+        return;
+    }
+    let (fx, fy, fw) = (x + 12.0, y + 54.0, w - 24.0);
+    let cy = fy + FIELD / 2.0;
+    fill_rounded(cr, fx, fy, fw, FIELD, FIELD / 2.0, p.crust);
+    k.edge(cr, fx, fy, fw, FIELD, FIELD / 2.0, p.peach, 2.0);
+    k.b.draw(cr, "›", fx + 16.0, cy, p.peach);
+    let text = typed(j, q);
+    let used = if text.is_empty() { 0.0 } else { k.f.draw_clipped(cr, text, fx + 32.0, cy, fw / 2.0, p.text) };
+    if st.term {
+        fill_rounded(cr, fx + 33.0 + used, cy - 7.0, 7.0, 14.0, 1.0, p.peach);
+    }
+    if let Some(c) = choice(&st.tail, text) {
+        k.right(cr, &c, fx + fw - 16.0, cy, k.quiet);
+    }
+}
+
+/// The running job's terminal: its last lines and the line it's printing now. A progress line
+/// stays pinned at the bottom with its own bar; a question waiting on you gets a card there.
 fn paint_terminal(cr: &cairo::Context, k: &Kit, st: &St, j: &Job) {
     let p = &k.p;
     let (x, y, w, h) = term_rect(j);
     fill_rounded(cr, x, y, w, h, 8.0, p.crust);
-    let waiting = j.question.is_some();
+    let running = st.job.is_some();
+    let question = j.question.as_deref().filter(|_| running);
+    let waiting = question.is_some();
     if waiting {
         k.edge(cr, x, y, w, h, 8.0, p.peach, 2.0);
     } else {
         k.edge(cr, x, y, w, h, 8.0, p.surface1, 1.0);
     }
-    k.caption(cr, x + 12.0, y + 16.0, "Terminal");
-    k.right(cr, &j.command(), x + w - 12.0, y + 16.0, k.quiet);
-    let rows = ((h - 40.0) / TERM_LINE).floor().max(1.0) as usize;
+    // ---- its header: whether it's alive, what runs, and what it wants from you
+    let dot = if !running { p.red } else if waiting { p.peach } else { p.green };
+    fill_rounded(cr, x + 12.0, y + 13.0, 7.0, 7.0, 3.5, dot);
+    let (state, sc) = if waiting && (question.and_then(yes_no).is_some() || !st.term) {
+        ("WAITING FOR YOU", p.peach)
+    } else if st.term {
+        ("TYPING", if waiting { p.peach } else { p.accent })
+    } else {
+        ("TERMINAL", k.quiet)
+    };
+    let sw = k.sb.measure(cr, state).0;
+    k.sb.draw(cr, state, x + w - 12.0 - sw, y + 17.0, sc);
+    k.s.draw_clipped(cr, &j.command(), x + 26.0, y + 17.0, w - 50.0 - sw, p.subtext1);
+    fill_rounded(cr, x + 2.0, y + 32.0, w - 4.0, 1.0, 0.0, k.card);
+    // ---- the lines
+    let progress = live_percent(&j.line).filter(|_| running && !waiting);
+    let below = if waiting { ASK_H + 16.0 } else if progress.is_some() { LIVE_H + 16.0 } else { 8.0 };
+    let rows = ((h - 40.0 - below) / TERM_LINE).floor().max(1.0) as usize;
     // shortcut: long lines are cut at the right edge, not wrapped; wrap them if that hides errors
     let mut lines: Vec<(&str, bool)> = st.tail.iter().map(|l| (l.as_str(), false)).collect();
     // (a finished job's last line is in its log already)
-    if st.job.is_some() && (!j.line.trim().is_empty() || st.term) {
+    if running && !waiting && progress.is_none() && (!j.line.trim().is_empty() || st.term) {
         lines.push((j.line.as_str(), true));
     }
     let skip = lines.len().saturating_sub(rows);
     if lines.is_empty() {
-        k.f.draw(cr, "Starting…", x + 12.0, y + 32.0 + TERM_LINE / 2.0, k.quiet);
+        k.f.draw(cr, "Starting…", x + 12.0, y + 40.0 + TERM_LINE / 2.0, k.quiet);
     }
     for (i, (l, live)) in lines[skip..].iter().enumerate() {
-        let cy = y + 32.0 + i as f64 * TERM_LINE + TERM_LINE / 2.0;
-        let (f, c) = match (live, waiting) {
-            (true, true) => (&k.b, p.text),
-            (true, false) => (&k.f, p.text),
-            _ => (&k.f, term_colour(k, l)),
-        };
-        let lw = f.draw_clipped(cr, l, x + 12.0, cy, w - 24.0, c);
+        let cy = y + 40.0 + i as f64 * TERM_LINE + TERM_LINE / 2.0;
+        let c = if *live { p.text } else { term_colour(k, l) };
+        let lw = k.f.draw_clipped(cr, l, x + 12.0, cy, w - 24.0, c);
         if *live && st.term {
             let cx = (x + 12.0 + lw + if l.ends_with(' ') { 0.0 } else { 1.0 }).min(x + w - 19.0);
-            fill_rounded(cr, cx, cy - 7.0, 7.0, 14.0, 1.0, if waiting { p.peach } else { p.accent });
+            fill_rounded(cr, cx, cy - 7.0, 7.0, 14.0, 1.0, p.accent);
         }
+    }
+    if let Some(q) = question {
+        paint_ask(cr, k, st, j, q);
+    } else if let Some(pc) = progress {
+        let (sx, sy, sw) = (x + 8.0, y + h - 8.0 - LIVE_H, w - 16.0);
+        k.card(cr, sx, sy, sw, LIVE_H);
+        // the line without its "[####--]" bar: ours is under it
+        let text = match j.line.rfind('[') {
+            Some(i) if i > 0 => &j.line[..i],
+            _ => &j.line,
+        };
+        let rw = k.right(cr, &format!("{pc:.0} %"), sx + sw - 12.0, sy + 15.0, k.quiet);
+        k.f.draw_clipped(cr, text.trim(), sx + 12.0, sy + 15.0, sw - 32.0 - rw, p.text);
+        fill_rounded(cr, sx + 12.0, sy + 29.0, sw - 24.0, 3.0, 1.5, p.surface1);
+        fill_rounded(cr, sx + 12.0, sy + 29.0, (sw - 24.0) * (pc as f64 / 100.0).clamp(0.0, 1.0), 3.0, 1.5, p.accent);
     }
 }
 
@@ -1426,16 +1672,33 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     if let Some(j) = st.job.as_ref().or(st.failed.as_ref()).filter(|_| st.blocked.is_none()) {
         k.card(cr, INSET, y, W - INSET * 2.0, job_h(j));
         let c = if failed { p.red } else if j.question.is_some() { p.peach } else { p.accent };
-        let pc = if failed { String::new() } else { j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default() };
-        let nw = k.n.measure(cr, &pc).0;
-        k.n.draw(cr, &pc, W - EDGE - nw, y + 25.0, p.text);
+        // the steps it goes through
+        let steps: Vec<(&str, &str)> = if j.kind == "remove" { vec![("remove", "Remove"), ("hooks", "Finish")] } else if j.aur { vec![("sync", "Lists"), ("download", "Download"), ("build", "Build"), ("install", "Install"), ("hooks", "Finish")] } else { vec![("sync", "Lists"), ("download", "Download"), ("install", "Install"), ("hooks", "Finish")] };
+        let order = |s: &str| match s {
+            "sync" => 0,
+            "download" => 1,
+            "source" | "build" => 2,
+            "check" | "install" | "remove" => 3,
+            "hooks" => 4,
+            _ => 0,
+        };
+        let waiting = !failed && j.question.is_some();
+        // how far: a percent, or while it waits for you, the step it's at
+        let (pc, pf, pcol) = if waiting {
+            let at = steps.iter().position(|(key, _)| order(key) >= order(&j.stage)).unwrap_or(0) + 1;
+            (format!("step {at} of {}", steps.len()), &k.s, k.quiet)
+        } else {
+            (if failed { String::new() } else { j.percent.map(|p| format!("{p:.0} %")).unwrap_or_default() }, &k.n, p.text)
+        };
+        let nw = pf.measure(cr, &pc).0;
+        pf.draw(cr, &pc, W - EDGE - nw, y + if waiting { 22.0 } else { 25.0 }, pcol);
         let title = if failed { j.title().replacen("Installing", "Couldn't install", 1).replacen("Removing", "Couldn't remove", 1) } else { j.title() };
         k.t.draw_clipped(cr, &title, EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
         let (msg, mc) = if failed {
             k.i.draw_centered(cr, ui::G_ALERT, EDGE + 6.0, y + 44.0, p.red);
             (j.error.clone().unwrap_or_else(|| "It stopped with an error".into()), p.red)
         } else if j.question.is_some() {
-            ("Waiting for you · answer in the terminal".to_string(), p.peach)
+            ("Waiting for your answer, below".to_string(), p.peach)
         } else if !j.note.is_empty() {
             (j.note.clone(), p.peach)
         } else {
@@ -1450,7 +1713,8 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         };
         let mx = if failed { EDGE + 18.0 } else { EDGE };
         k.s.draw_clipped(cr, &msg, mx, y + 44.0, W - mx - EDGE - nw - 12.0, mc);
-        bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), if failed { j.percent.or(Some(100.0)) } else { j.percent }, c, tick);
+        let level = if failed { j.percent.or(Some(100.0)) } else if waiting { j.percent.or(Some(0.0)) } else { j.percent };
+        bar(cr, p, (EDGE, y + 64.0, W - EDGE * 2.0), level, c, tick);
         // each package in progress: name, its own bar, its percent
         let (name_w, pc_w) = (180.0, 44.0);
         for (i, (name, pc)) in j.items.iter().take(ITEMS_MAX).enumerate() {
@@ -1465,16 +1729,6 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             k.s.draw(cr, &format!("and {} more", j.items.len() - ITEMS_MAX), EDGE, cy, k.quiet);
         }
         let below = job_h(j) - JOB_H;
-        // the steps it goes through
-        let steps: Vec<(&str, &str)> = if j.kind == "remove" { vec![("remove", "Remove"), ("hooks", "Finish")] } else if j.aur { vec![("sync", "Lists"), ("download", "Download"), ("build", "Build"), ("install", "Install"), ("hooks", "Finish")] } else { vec![("sync", "Lists"), ("download", "Download"), ("install", "Install"), ("hooks", "Finish")] };
-        let order = |s: &str| match s {
-            "sync" => 0,
-            "download" => 1,
-            "source" | "build" => 2,
-            "check" | "install" | "remove" => 3,
-            "hooks" => 4,
-            _ => 0,
-        };
         let (mut sx, sy) = (EDGE, y + 96.0 + below);
         for (key, label) in &steps {
             let (done, now) = (order(key) < order(&j.stage), order(key) == order(&j.stage));
@@ -1505,30 +1759,38 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
             return Ok(());
         }
         // the terminal takes the rest: what waits and what ran show again when it's done
-        let left = if st.term {
-            match j.question {
-                Some(_) => ("Type your answer, then ⏎".to_string(), p.peach),
-                None => ("Typing into the terminal".to_string(), p.accent),
+        let q = j.question.as_deref();
+        let (left, lc, keys): (String, Rgb, Vec<(&str, &str)>) = if st.armed == Some("stop") {
+            ("Press again to stop it".into(), p.red, vec![("x", "stop it"), ("Esc", "let it run")])
+        } else if let Some((words, yes)) = q.and_then(yes_no) {
+            (yes_no_words(j, words, yes).2, p.peach, vec![("y", "yes"), ("n", "no"), ("?", "all keys")])
+        } else if st.term {
+            match q {
+                Some(q) => {
+                    let text = typed(j, q);
+                    let left = if !text.is_empty() {
+                        format!("⏎ sends {text}")
+                    } else if let Some(d) = default_of(q) {
+                        format!("⏎ takes {d}")
+                    } else {
+                        "Type your answer, then ⏎".into()
+                    };
+                    (left, p.peach, vec![("⏎", "send"), ("Ctrl+U", "clear"), ("Esc", "stop typing")])
+                }
+                None => ("Typing into the terminal".into(), p.accent, vec![("⏎", "send"), ("Esc", "stop typing")]),
             }
-        } else if j.question.is_some() {
-            ("Waiting for you: i to answer".to_string(), p.peach)
-        } else {
-            (j.stage_label(), p.accent)
-        };
-        let keys: Vec<(&str, &str)> = if st.term {
-            vec![("⏎", "send"), ("Esc", "stop typing")]
-        } else if st.armed == Some("stop") {
-            vec![("x", "stop it"), ("Esc", "let it run")]
         } else {
             let mut v = vec![("i", "type")];
             if j.can_stop() {
                 v.push(("x", "stop"));
             }
             v.extend([("l", "log"), ("?", "all keys")]);
-            v
+            match q {
+                Some(_) => ("Waiting for you: i to answer".into(), p.peach, v),
+                None => (j.stage_label(), p.accent, v),
+            }
         };
-        let left = if st.armed == Some("stop") { ("Press again to stop it".to_string(), p.red) } else { left };
-        foot(cr, k, st, &left.0, left.1, &keys);
+        foot(cr, k, st, &left, lc, &keys);
         return Ok(());
     }
     // ---- waiting
@@ -1648,6 +1910,28 @@ mod tests {
         assert!(st.note.is_some());
     }
 
+    #[test]
+    fn questions_are_read() {
+        assert_eq!(yes_no(":: Proceed with installation? [Y/n]"), Some(("Proceed with installation?", true)));
+        assert_eq!(yes_no("==> Remove make dependencies? [y/N]"), Some(("Remove make dependencies?", false)));
+        assert_eq!(yes_no("Enter a number (default=1):"), None);
+        assert_eq!(default_of("Enter a number (default=1):"), Some("1"));
+        let list: Vec<String> = [":: There are 3 providers available for jack:", ":: Repository extra", "   1) jack2  2) pipewire-jack", ":: Repository AUR", "   3) jack1", ""].map(String::from).into();
+        assert_eq!(choice(&list, "2").as_deref(), Some("2) pipewire-jack · from extra"));
+        assert_eq!(choice(&list, "3").as_deref(), Some("3) jack1 · from the AUR"));
+        assert_eq!(choice(&list, ""), None);
+        let mut j = Job { question: Some("Enter a number (default=1):".into()), line: "Enter a number (default=1): 3".into(), ..Job::new("install", vec!["x".into()], true) };
+        assert_eq!(typed(&j, "Enter a number (default=1):"), "3");
+        assert_eq!(about(&j, &list), "yay asks which jack to use · ⏎ alone takes 1");
+        j.question = Some(":: Proceed with installation? [Y/n]".into());
+        let sizes: Vec<String> = ["Packages (2) a-1  b-2", "Total Download Size:    28.41 MiB"].map(String::from).into();
+        assert_eq!(about(&j, &sizes), "yay asks · 2 packages, 28.41 MiB to download");
+        assert_eq!(yes_no_words(&j, "Proceed with installation?", true).2, "⏎ installs x");
+        assert_eq!(yes_no_words(&j, "Remove it?", false).2, "⏎ answers no");
+        assert_eq!(live_percent(" obs-studio-31.0.0-2   17.6 MiB 14.2 MiB/s 00:01 [######----]  62%"), Some(62.0));
+        assert_eq!(live_percent("resolving dependencies..."), None);
+    }
+
     /// The Updates view, full and empty: DUSK_PKG_PNG=dir cargo test -p dusk-pick packages::tests::pictures
     #[test]
     fn pictures() {
@@ -1672,10 +1956,13 @@ mod tests {
         let log = ":: Synchronizing package databases...\n core is up to date\n extra is up to date\n:: Starting full system upgrade...\nresolving dependencies...\nlooking for conflicting packages...\n\nPackages (2) qt6-svg-6.8.1-1  obs-studio-31.0.0-2\n\nTotal Download Size:    28.41 MiB\n:: Proceed with installation? [Y/n] y\n:: Retrieving packages...\nwarning: a mirror was slow\nerror: one thing failed";
         let job = Job { state: "running".into(), stage: "download".into(), percent: Some(62.0), speed: "14.2 MiB/s".into(), started: dusk_pkg::now_ms(), line: " obs-studio-31.0.0-2   17.6 MiB 14.2 MiB/s 00:01 [######----]  62%".into(), ..Job::new("install", vec!["obs-studio".into()], false) };
         let ask = Job { question: Some("Enter a number (default=1):".into()), stage: "sync".into(), percent: None, line: "Enter a number (default=1): ".into(), ..job.clone() };
-        for (name, j, term) in [("running", job.clone(), false), ("waiting", ask.clone(), false), ("typing", Job { line: "Enter a number (default=1): 3".into(), ..ask }, true)] {
+        let yn = Job { question: Some(":: Proceed with installation? [Y/n]".into()), line: ":: Proceed with installation? [Y/n] ".into(), ..ask.clone() };
+        let picks = ":: Resolving dependencies...\n:: There are 3 providers available for jack:\n:: Repository extra\n    1) jack2  2) pipewire-jack\n:: Repository AUR\n    3) jack1\n";
+        let proceed = "resolving dependencies...\nPackages (2) qt6-svg-6.8.1-1  obs-studio-31.0.0-2\nTotal Download Size:    28.41 MiB";
+        for (name, j, term, out) in [("running", job.clone(), false, log), ("asks", yn, true, proceed), ("waiting", ask.clone(), false, picks), ("typing", Job { line: "Enter a number (default=1): 3".into(), ..ask }, true, picks)] {
             let mut st = St::new(vec![], HashSet::new(), updates::View::new(Report::default()));
             st.view(Tab::Activity);
-            st.tail = log.lines().map(String::from).collect();
+            st.tail = out.lines().map(String::from).collect();
             st.job = Some(j);
             st.term = term;
             let surf = x::new_surface(W as u16, H as u16);

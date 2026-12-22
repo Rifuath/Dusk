@@ -231,20 +231,19 @@ Activity (Tab, or `1` to `4`).
   shows what uninstalling takes along (the dependencies only it needed), `x` again does it.
   What Dusk itself needs (i3, kitty, NetworkManager, …) can't be uninstalled here.
 - **Activity** follows the job: the steps (package lists, download with its speed, build,
-  install, finish) with a progress bar, what's waiting, and earlier jobs (`⏎` opens a log).
-  `x` twice stops a job while it's still downloading or building (nothing has changed yet);
-  once pacman is installing it finishes, so nothing is left half-done.
+  install, finish) with a progress bar, and the job's terminal under them, with the file being
+  fetched or built pinned at its foot. What's waiting and earlier jobs (`⏎` opens a log) show
+  when nothing runs. `x` twice stops a job while it's still downloading or building (nothing
+  has changed yet); once pacman is installing it finishes, so nothing is left half-done.
 - **The bar** shows the running job ("obs-studio · downloading 42%"), peach when it needs
   you; a notification says when it's done (or why not, with **Show log**).
-- **Questions** pacman or yay ask on the way come up as a Dusk popup wherever you are, and
-  **nothing is answered for you**: which provider, import a key, a conflict, whether to remove
-  the build tools afterwards, and pacman's "go ahead?", with what it's about to do ("Install
-  10 packages? enchant, woff2 and 8 more. 38.64 MiB to download."). An AUR package with
-  dependencies asks that twice: for them, then for the package. No (or Esc) stops the job.
-  A question Dusk doesn't know comes up too: when the job prints nothing and uses no CPU for a
-  few seconds, you get what it last said and a box to type the answer in (Enter alone takes its
-  default; Esc stops the job). yay's menus for editing or comparing build scripts, rebuilding
-  from scratch and leaving updates out are off: they need a terminal, or break a system.
+- **Questions** pacman or yay ask on the way show on the terminal, and **nothing is answered
+  for you**. A yes or no gets two buttons: `y`, `n` or `⏎` (the solid one) answer it, and the
+  key line says what `⏎` does. Anything else (which provider, a number) gets a field showing
+  your answer and what that number picks. `i` types into the terminal at any time, `Esc` stops
+  typing, `Ctrl+C` there stops the job. With the popup closed, a notification says it's waiting.
+  yay's menus for editing or comparing build scripts, rebuilding from scratch and leaving
+  updates out are off.
 - **Your password** comes from the admin prompt (pkexec). A rule `dusk install` adds keeps it
   for the job that asked for a few minutes, so an AUR install asks once.
 - Installs are `-Syu` with the package: on Arch, installing onto an out-of-date system is
