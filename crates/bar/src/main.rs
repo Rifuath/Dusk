@@ -1238,6 +1238,7 @@ struct Bar {
 }
 
 /// What a module looks like.
+#[derive(Clone)]
 enum Look {
     /// Two-tone pill: coloured icon cell + value cell.
     Pill { icon: String, color: Rgb, text: String },
@@ -1258,7 +1259,8 @@ enum Look {
     Now(now::Thing, Vec<now::Thing>),
     Workspaces,
     Windows,
-    Media,
+    /// The music's buttons, then its title in at most this much room (0: only the buttons).
+    Media(f64),
 }
 
 const GAP: f64 = 8.0;
@@ -1455,7 +1457,7 @@ impl Bar {
             }
             "media" => {
                 st.media.as_ref()?;
-                (Look::Media, None)
+                (Look::Media(f64::MAX), None)
             }
             // a package installing in the background: what it's doing; peach when it's
             // waiting for an answer
@@ -1662,9 +1664,9 @@ impl Bar {
                 cells + 4.0 * (st.ws.len() as f64 - 1.0) + 8.0
             }
             Look::Windows => st.wins.len().min(16) as f64 * (ph + 2.0) + 6.0,
-            Look::Media => {
-                let m = st.media.as_ref().unwrap();
-                3.0 * (ph - 2.0) + 16.0 + 10.0 + self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0
+            Look::Media(room) => {
+                let title = self.title_width(cr, st).min(*room);
+                3.0 * (ph - 2.0) + 16.0 + if title > 0.0 { 10.0 + title } else { 0.0 }
             }
         }
     }
@@ -1673,7 +1675,7 @@ impl Bar {
     /// (0: none), each chip's (two at most) and the room for "+n".
     fn now_widths(&self, cr: &cairo::Context, t: &now::Thing, rest: &[now::Thing]) -> (f64, f64, Vec<f64>, f64) {
         let loud = matches!(t.what, now::What::Rang | now::What::Drop);
-        let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + 7.0 };
+        let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + if t.text.is_empty() { 0.0 } else { 7.0 } };
         let text = (if loud { &self.bold } else { &self.font }).measure(cr, &truncate(&t.text, 48)).0;
         let button = if t.snooze.is_some() { self.bold.measure(cr, SNOOZE).0 + 14.0 } else { 0.0 };
         let first = PILL_TEXT + value + text + if button > 0.0 { 10.0 + button + 3.0 } else { 11.0 };
@@ -1875,7 +1877,7 @@ impl Bar {
                 }
                 return;
             }
-            Look::Media => {
+            Look::Media(room) => {
                 let m = st.media.as_ref().unwrap();
                 let bw = ph - 2.0;
                 let box_w = 3.0 * bw + 16.0;
@@ -1893,15 +1895,14 @@ impl Bar {
                     hits.push(Hit { x0: bx, x1: bx + bw, action: Action::Media(cmd) });
                 }
                 let tx = x + box_w + 10.0;
-                let long = m.label.chars().count() > TITLE_CHARS;
-                // a long title scrolls round in the room of TITLE_CHARS, while it plays
-                if long && m.playing {
-                    let room = self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0;
+                let room = self.title_width(cr, st).min(*room);
+                // a title longer than its room scrolls round in it, while it plays
+                if room > 0.0 && m.playing && self.bold.measure(cr, &m.label).0 > room {
                     self.title.set(Some((tx, room)));
                     self.scrolled_title(cr, st, tx, room);
                     scroll_on();
-                } else {
-                    self.bold.draw(cr, &truncate(&m.label, TITLE_CHARS), tx, cy, p.text);
+                } else if room > 0.0 {
+                    self.bold.draw_clipped(cr, &m.label, tx, cy, room.ceil(), p.text);
                 }
                 return;
             }
@@ -1909,6 +1910,11 @@ impl Bar {
         if let Some(a) = action {
             hits.push(Hit { x0: x, x1: x + w, action: a });
         }
+    }
+
+    /// The room the song's title would like: all of it, up to TITLE_CHARS.
+    fn title_width(&self, cr: &cairo::Context, st: &State) -> f64 {
+        st.media.as_ref().map_or(0.0, |m| self.bold.measure(cr, &truncate(&m.label, TITLE_CHARS)).0)
     }
 
     /// The long title at its place in the scroll, clipped to `room` from `tx`.
@@ -1954,6 +1960,14 @@ impl Bar {
     }
 
     fn draw(&mut self, st: &State) -> Res<()> {
+        let surf = self.compose(st)?;
+        self.xc.put_surface_depth(self.win, self.gc, &surf, 0, 0, self.depth)?;
+        self.xc.conn.flush()?;
+        Ok(())
+    }
+
+    /// The whole bar as a picture, with where everything is for the mouse.
+    fn compose(&mut self, st: &State) -> Res<cairo::ImageSurface> {
         self.title.set(None);
         self.scroll_due = false;
         let see_through = self.depth == 32;
@@ -1998,42 +2012,45 @@ impl Bar {
             };
             let mut spans = vec![];
 
-            // left
-            let (left, _) = lay(collect(&left));
-            let mut x = GAP;
-            for (l, a, mw, g) in &left {
-                x += g;
-                self.paint(&cr, x, l, a.clone(), st, &mut hits);
-                spans.push((x, x + mw));
-                x += mw;
-            }
-            let left_end = x + GAP;
-
             let (right, total_r) = lay(collect(&right));
-            let mut rx = w - GAP - total_r;
-            let right_start = rx;
-            for (l, a, mw, g) in &right {
-                rx += g;
-                self.paint(&cr, rx, l, a.clone(), st, &mut hits);
-                spans.push((rx, rx + mw));
-                rx += mw;
-            }
+            let right_start = w - GAP - total_r;
 
-            // centre: centred, but never over the sides
+            // the workspaces sit in the middle of the screen, with the rest of the centre
+            // around them; never over the right side
             let (center, total) = lay(collect(&center));
-            let mut cx = ((w - total) / 2.0).max(left_end).min((right_start - GAP - total).max(left_end));
-            for (l, a, mw, g) in &center {
-                cx += g;
-                self.paint(&cr, cx, l, a.clone(), st, &mut hits);
-                spans.push((cx, cx + mw));
-                cx += mw;
+            let mut before = 0.0;
+            let (mut from, mut len) = (0.0, total);
+            for (l, _, mw, g) in &center {
+                if matches!(l, Look::Workspaces) {
+                    (from, len) = (before + g, *mw);
+                }
+                before += g + mw;
+            }
+            let mid = if center.is_empty() { right_start } else { ((w - len) / 2.0 - from).round().min(right_start - GAP - total) };
+
+            // the left side gives way to them before they move
+            let mut mods = collect(&left);
+            let (_, total_l) = lay(mods.clone());
+            let over = total_l - (mid - 2.0 * GAP);
+            if over > 0.0 {
+                let title = self.title_width(&cr, st);
+                squeeze(&mut mods, over, (title, title.min(self.bold.measure(&cr, &"0".repeat(TITLE_LEAST)).0)), |l| self.width(&cr, l, st));
+            }
+            let (left, total_l) = lay(mods);
+
+            for (mods, start) in [(left, GAP), (right, right_start), (center, mid.max(total_l + 2.0 * GAP))] {
+                let mut x = start;
+                for (l, a, mw, g) in mods {
+                    x += g;
+                    self.paint(&cr, x, &l, a, st, &mut hits);
+                    spans.push((x, x + mw));
+                    x += mw;
+                }
             }
             self.spans = spans;
         }
         self.hits = hits;
-        self.xc.put_surface_depth(self.win, self.gc, &surf, 0, 0, self.depth)?;
-        self.xc.conn.flush()?;
-        Ok(())
+        Ok(surf)
     }
 
     /// The pointer moved to `x` (None = left the bar). True if another module is now under it.
@@ -2203,8 +2220,12 @@ fn i3_cmd(c: &str) {
     }
 }
 
-/// Titles longer than this scroll round (while playing) instead of ending in "…".
-const TITLE_CHARS: usize = 32;
+/// A song's title takes up to this much room, and scrolls round (while playing) in less than
+/// it needs. With no room for TITLE_LEAST it isn't shown.
+const TITLE_CHARS: usize = 48;
+const TITLE_LEAST: usize = 12;
+/// A name is never cut shorter than this.
+const NAME_LEAST: usize = 12;
 const TITLE_GAP: &str = "     ";
 /// pixels a second, and seconds it rests at the start of each round
 const TITLE_SPEED: f64 = 30.0;
@@ -2233,6 +2254,41 @@ fn scroll_on() {
     SCROLLING.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(t) = SCROLLER.get() {
         t.unpark();
+    }
+}
+
+/// The left side is `over` pixels too long: what gives way, each only if the one before wasn't
+/// enough. The song's title (its width, the least worth showing) gets shorter, then goes; then
+/// the words of what's running, where a figure says enough (never of what rang: it has none);
+/// then the longest names end in "…".
+fn squeeze(mods: &mut [(Look, Option<Action>)], over: f64, (title, least): (f64, f64), width: impl Fn(&Look) -> f64) {
+    let total = |mods: &[(Look, Option<Action>)]| mods.iter().map(|(l, _)| width(l)).sum::<f64>();
+    let goal = total(mods) - over + 0.01;
+    for (l, _) in mods.iter_mut() {
+        if let Look::Media(room) = l {
+            *room = if title - over >= least { title - over } else { 0.0 };
+        }
+    }
+    if total(mods) <= goal {
+        return;
+    }
+    for (l, _) in mods.iter_mut() {
+        match l {
+            Look::Now(t, _) if !t.value.is_empty() => t.text.clear(),
+            _ => {}
+        }
+    }
+    for n in (NAME_LEAST..48).rev() {
+        if total(mods) <= goal {
+            return;
+        }
+        for (l, _) in mods.iter_mut() {
+            match l {
+                Look::Context { name, quiet, .. } => (*name, *quiet) = (truncate(name, n), truncate(quiet, n)),
+                Look::Now(t, _) => t.text = truncate(&t.text, n),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -2285,19 +2341,14 @@ mod tests {
         assert!(!with_newer_modules(&cfg, &cfg.bar.right).contains(&"tray".to_string()));
     }
 
-    /// DUSK_PILL_PNG=file cargo test -p dusk-bar pill_picture
-    #[test]
-    fn pill_picture() {
-        let Ok(out) = std::env::var("DUSK_PILL_PNG") else { return };
-        let cfg = Config::load();
+    fn test_bar(cfg: Config, w: u16) -> Bar {
         let f = Font::new(&cfg.font);
-        let (w, h) = (760u16, cfg.bar.height as u16);
-        let bar = Bar {
+        Bar {
             xc: Arc::new(Xc::connect().unwrap()),
             win: 0,
             gc: 0,
             w,
-            h,
+            h: cfg.bar.height,
             pal: cfg.palette(),
             bold: f.bold(),
             icon: f.sized(1.2),
@@ -2317,7 +2368,113 @@ mod tests {
             dnd: None,
             title: Default::default(),
             scroll_due: false,
+        }
+    }
+
+    #[test]
+    fn the_left_side_gives_way_in_order() {
+        use now::{Thing, What};
+        // 7 px a letter, as on the bar: buttons and their title, a name, a figure and its words
+        let width = |l: &Look| match l {
+            Look::Media(room) => 85.0 + room.min(280.0),
+            Look::Context { name, .. } => 7.0 * name.chars().count() as f64,
+            Look::Now(t, _) => 7.0 * (t.value.chars().count() + t.text.chars().count()) as f64,
+            _ => 0.0,
         };
+        let after = |over: f64, what: What, value: &str, words: &str| {
+            let name = Look::Context { icon: String::new(), color: Config::default().palette().text, name: "Foundational Mathematics 1".into(), quiet: String::new() };
+            let mut mods = vec![(name, None), (Look::Now(Thing { value: value.into(), ..Thing::new(what, words) }, vec![]), None), (Look::Media(f64::MAX), None)];
+            let was: f64 = mods.iter().map(|m| width(&m.0)).sum();
+            squeeze(&mut mods, over, (280.0, 84.0), width);
+            let saved = was - mods.iter().map(|m| width(&m.0)).sum::<f64>();
+            match &mods[..] {
+                [(Look::Context { name, .. }, _), (Look::Now(t, _), _), (Look::Media(title), _)] => (name.clone(), t.text.clone(), *title, saved >= over - 0.1),
+                _ => unreachable!(),
+            }
+        };
+        let timer = |over| after(over, What::Timer, "6:13", "Wake her up");
+        let all = "Foundational Mathematics 1".to_string();
+        assert_eq!(timer(100.0), (all.clone(), "Wake her up".into(), 180.0, true));
+        assert_eq!(timer(196.0), (all.clone(), "Wake her up".into(), 84.0, true));
+        assert_eq!(timer(197.0), (all.clone(), "Wake her up".into(), 0.0, true));
+        assert_eq!(timer(281.0), (all.clone(), String::new(), 0.0, true));
+        assert_eq!(timer(280.0 + 77.0 + 7.0), ("Foundational Mathematics…"[..].into(), String::new(), 0.0, true));
+        // as short as it gets, and it says when that wasn't enough by staying too long
+        assert_eq!(timer(900.0), ("Foundationa…".into(), String::new(), 0.0, false));
+        // what rang keeps its words until names are cut
+        assert_eq!(after(280.0, What::Rang, "", "Tea: time is up"), (all, "Tea: time is up".into(), 0.0, true));
+    }
+
+    /// DUSK_BAR_PNG=dir cargo test -p dusk-bar bar_picture: the whole bar on two screens
+    #[test]
+    fn bar_picture() {
+        let Ok(out) = std::env::var("DUSK_BAR_PNG") else { return };
+        use now::{Thing, What};
+        let thing = |what, text: &str, value: &str, percent| Thing { value: value.into(), percent, ..Thing::new(what, text) };
+        let session = |name: &str| CtxShow::Running(icons::SCHOOL.into(), format!("College › {name} · 42 min"));
+        let timer = thing(What::Timer, "Wake her up", "6:13", Some(45));
+        let more = [thing(What::Transfer, "3 photos", "62%", Some(62)), thing(What::Pkg, "obs-studio", "42%", Some(42)), thing(What::Paused, "Focus", "9:00", Some(30))];
+        let rang = |text: &str| Thing { snooze: Some(1), ..thing(What::Rang, text, "", None) };
+        let song = |label: &str| Some(Media { playing: true, label: label.into() });
+        let long = "Ghibli Music Ensemble - Tranquil Melodies";
+        let all = [
+            (CtxShow::Next("Writing 7:30 PM".into(), false), vec![], None),
+            (CtxShow::Idle, vec![], song("Nujabes - Feather")),
+            (session("Foundational Mathematics 1"), vec![timer.clone()], song(long)),
+            (session("Foundational Mathematics 1"), [&[timer.clone()], &more[..2]].concat(), song(long)),
+            (session("Foundational Mathematics 1"), [&[rang("Wake her up: time is up")], &more[..2]].concat(), song(long)),
+            (session("Introduction to Academic Writing"), [&[rang("Submit the statistics assignment")], &more[..]].concat(), song(long)),
+        ];
+        for (theme, w) in [("manhattan", 1920u16), ("manhattan", 1366), ("mocha", 1920), ("mocha", 1366)] {
+            let mut cfg = Config::load();
+            cfg.theme = theme.into();
+            let mut bar = test_bar(cfg, w);
+            let step = bar.h as f64 + 12.0;
+            let page = x::new_surface(w, (step * all.len() as f64) as u16);
+            let cr = cairo::Context::new(&page).unwrap();
+            for (i, (ctx, plans, media)) in all.clone().into_iter().enumerate() {
+                let ws = |name: &str, focused| Workspace { num: 0, name: name.into(), visible: focused, focused, urgent: false, output: String::new(), rect: Default::default() };
+                let st = State {
+                    ctx,
+                    plans,
+                    media,
+                    ws: vec![ws("1", false), ws("2", true)],
+                    clock: "08:09 PM".into(),
+                    cpu: 5,
+                    mem: "2.6G".into(),
+                    disk: "118G".into(),
+                    wifi: Some(WifiStatus { enabled: true, ssid: Some("Home".into()), signal: 80, wired: false }),
+                    bt: Some((true, None, None)),
+                    vol: Some((200, false)),
+                    bat: Some(Battery { percent: 100, charging: true }),
+                    kb: "us".into(),
+                    ..State::default()
+                };
+                let surf = bar.compose(&st).unwrap();
+                cr.set_source_surface(&surf, 0.0, 0.0).unwrap();
+                cr.paint().unwrap();
+                cr.translate(0.0, step);
+                // nothing on top of anything else (the last one is too much for a small screen),
+                // and the workspaces in the middle
+                let mut spans = bar.spans.clone();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                assert!(w < 1920 && i == all.len() - 1 || spans.windows(2).all(|p| p[0].1 <= p[1].0), "{w}: {spans:?}");
+                let ws: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Workspace(_))).collect();
+                if w == 1920 {
+                    assert!(((ws[0].x0 + ws[ws.len() - 1].x1) / 2.0 - w as f64 / 2.0).abs() <= 1.0);
+                }
+            }
+            drop(cr);
+            page.write_to_png(&mut std::fs::File::create(format!("{out}/bar-{theme}-{w}.png")).unwrap()).unwrap();
+        }
+    }
+
+    /// DUSK_PILL_PNG=file cargo test -p dusk-bar pill_picture
+    #[test]
+    fn pill_picture() {
+        let Ok(out) = std::env::var("DUSK_PILL_PNG") else { return };
+        let bar = test_bar(Config::load(), 760);
+        let (w, h) = (bar.w, bar.h);
         use now::What;
         let thing = |what, text: &str, value: &str, percent| now::Thing { value: value.into(), percent, ..now::Thing::new(what, text) };
         let tea = thing(What::Timer, "Tea", "4:12", Some(62));
