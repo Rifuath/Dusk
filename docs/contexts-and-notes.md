@@ -61,8 +61,10 @@ the left of the bar) opens the menu.
   *Delete for good* (press twice). The running session can't be removed; end it first.
 
 Keys: `j` `k` move · Enter or `l` open / start · `h` back · `n` new · `e` edit · `x` remove ·
-`w` this week · `1`–`9` · Esc / `q`. While a session runs the menu opens on it: `e` end,
-`n` today's notes, `c` ask Claude to sum it up, `o` today's folder, `s` switch. In the forms: `j` `k` move, Enter or `i` to type (`c` clears
+`w` this week · `1`–`9` · Esc / `q`. While a session runs its card is at the top, with the time
+left (or how long it's been) and buttons for today's folder, switching and ending: `⏎` or `e`
+ends it, `o` opens the folder, `s` switches, `n` opens today's notes, `c` asks Claude to sum it
+up. Below are your contexts and the next classes of the week. In the forms: `j` `k` move, Enter or `i` to type (`c` clears
 first), `h` `l` change a switch or choice, Ctrl+V pastes, Ctrl+S saves.
 
 From a terminal or another key: `dusk-pick ctx --mode start --cmd "College/Mathematics"`,

@@ -1,9 +1,10 @@
 //! Contexts and sessions (`dusk-pick ctx`; the bar's context module, mod+x).
 //!
-//! The menu: Normal (no session: your usual folders), your contexts (College, Work) → their
-//! sessions (Mathematics) → start one; or, while one runs: End, Open today's folder, Switch. Contexts and sessions are made, edited
-//! and removed here too, and "This week" lists the scheduled classes. The work (folders,
-//! downloads, the PDF) is in dusk_core::ctx.
+//! The menu, on one screen: the running session's card (Folder, Switch, End) with today's notes
+//! and Claude; Normal (no session: your usual folders) and your contexts (College, Work) → their
+//! sessions (Mathematics) → start one; and the next classes of the week. Contexts and sessions
+//! are made, edited and removed here too. The work (folders, downloads, the PDF) is in
+//! dusk_core::ctx.
 //!
 //!   dusk-pick ctx                                  the menu
 //!   dusk-pick ctx --mode start --cmd "College/Mathematics"
@@ -11,7 +12,8 @@
 //!   dusk-pick ctx --mode login                     ends a session left running (i3 runs it)
 //!
 //! Keys: j k move · ⏎ / l open or start · h back · n new · e edit · x remove · w this week ·
-//! 1–9 jump · Esc / q back or close. In a form: j k move · ⏎ / i type (⏎ on Schedule opens the
+//! 1–9 jump · Esc / q back or close. While a session runs: ⏎ / e on its card end it, o today's
+//! folder, s switch, n today's notes (on its rows), c ask Claude. In a form: j k move · ⏎ / i type (⏎ on Schedule opens the
 //! picker: h l days and times, space a day, w a e weekdays / all / weekend, n x add / remove) · h l change ·
 //! Ctrl+S save · ? every key · Esc cancel; while typing ⏎ done, Ctrl+V paste, Ctrl+U clear.
 
@@ -20,7 +22,7 @@ use dusk_core::ctx::{self as c, Active, CtxSettings, SessSettings, Upcoming};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, TOP};
+use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, BTN, EDGE, FOOT, HERO, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::path::Path;
@@ -37,11 +39,7 @@ const TRI: [f64; 3] = [132.0, 64.0, 64.0];
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("h", "back"), ("1-9", "that one")]),
     ("Contexts", &[("⏎", "open or start"), ("n", "a new one"), ("e", "edit it"), ("x", "remove it"), ("w", "this week")]),
-    ("Anywhere", ui::ANYWHERE),
-];
-const RUN_KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("⏎", "choose"), ("1-9", "that one")]),
-    ("This session", &[("e", "end it"), ("n", "today's notes"), ("c", "ask Claude"), ("o", "today's folder"), ("s", "switch")]),
+    ("This session", &[("e", "end it"), ("o", "today's folder"), ("s", "switch"), ("n", "today's notes"), ("c", "ask Claude")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 const FORM_KEYS: &[ui::Keys] = &[
@@ -55,15 +53,15 @@ const SCHED_KEYS: &[ui::Keys] = &[
     ("Anywhere", &[("j/k", "down, up"), ("C-s", "save"), ("?", "this list"), ("Esc", "done")]),
 ];
 
-const MAX_ROWS: usize = 8;
+/// The most of the list shown before it scrolls, a caption's height, and how far a page goes.
+const LIST: f64 = 520.0;
+const CAP: f64 = 30.0;
+const PAGE: usize = 4;
 
 const G_CTX: &str = "\u{f024b}";
 const G_ADD: &str = "\u{f0415}";
 const G_WEEK: &str = "\u{f00ed}";
 const G_BACK: &str = "\u{f0141}";
-const G_STOP: &str = "\u{f04db}";
-const G_FOLDER: &str = "\u{f0770}";
-const G_SWITCH: &str = "\u{f04e1}";
 const G_GEAR: &str = "\u{f0493}";
 const G_ARCHIVE: &str = "\u{f003c}";
 const G_TRASH: &str = "\u{f0a7a}";
@@ -174,13 +172,23 @@ struct Row {
     item: Option<(String, Option<String>)>,
     /// A small tag on the right ("running", "now").
     tag: Option<(String, Rgb)>,
+    shape: Shape,
+    /// The name of the group that starts here.
+    cap: Option<&'static str>,
+}
+
+enum Shape {
+    Plain,
+    /// The running session's card: how far through (None: no end) and the big line.
+    Hero { frac: Option<f64>, big: String },
+    /// A class on the timeline, with its time.
+    Moment(String),
 }
 
 #[derive(Clone)]
 enum View {
     Home,
     Ctx(String),
-    Running,
     Week,
     Form(Form),
     /// The schedule picker of a session form.
@@ -246,8 +254,11 @@ struct Form {
 struct St {
     view: View,
     sel: usize,
-    scroll: usize,
+    /// How far the list is scrolled, in pixels.
+    scroll: f64,
     hover: Option<usize>,
+    /// The card's button under the pointer.
+    hot: Option<usize>,
     editing: bool,
     armed: bool,
     note: Option<(String, Rgb)>,
@@ -265,6 +276,8 @@ enum Chip {
     AddTime,
     Done,
     Drop(usize),
+    /// A button of the running session's card: Folder, Switch, End.
+    Hero(usize),
 }
 
 const COLOURS: usize = 5;
@@ -281,10 +294,72 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
     let today = now.date();
     let active = c::active();
     let mut v = vec![];
-    let row = |icon: &str, color: Rgb, title: String, sub: String, act: Act| Row { icon: icon.into(), color, title, sub, sub_color: None, act, item: None, tag: None };
+    let row = |icon: &str, color: Rgb, title: String, sub: String, act: Act| Row { icon: icon.into(), color, title, sub, sub_color: None, act, item: None, tag: None, shape: Shape::Plain, cap: None };
+    // a class on the timeline
+    let class = |u: &Upcoming, color: Rgb| {
+        use chrono::Timelike;
+        let (day, t) = (u.start.date(), |d: &chrono::NaiveDateTime| c::fmt_time((d.hour() * 60 + d.minute()) as u16));
+        let time = match () {
+            _ if now >= u.start => "now".into(),
+            _ if day == today => t(&u.start),
+            _ => format!("{} {}", day.format("%a"), t(&u.start)),
+        };
+        let sub = if now >= u.start { format!("{} · until {}", u.ctx, t(&u.end)) } else { format!("{} · {}–{}", u.ctx, t(&u.start), t(&u.end)) };
+        let mut r = row(&u.icon, color, u.session.clone(), sub, Act::Start(u.ctx.clone(), u.session.clone()));
+        r.shape = Shape::Moment(time);
+        if active.as_ref().is_some_and(|a| a.context == u.ctx && a.session == u.session) {
+            // its later days don't start it again either, but only today's is running
+            r.tag = c::is_due(u, now).then(|| ("running".into(), p.accent));
+            r.act = Act::Running;
+        } else if c::is_due(u, now) {
+            r.tag = Some(("now".into(), p.peach));
+        }
+        r
+    };
     match &st.view {
         View::Home => {
             let week = c::upcoming(now, 7);
+            let ctxs = c::contexts();
+            // the running session: its card, and what belongs to today's class
+            if let Some(a) = &active {
+                let due = week.iter().find(|u| u.ctx == a.context && u.session == a.session && c::is_due(u, now));
+                let (frac, big) = match due {
+                    Some(u) => {
+                        let total = (u.end - u.start).num_seconds().max(1);
+                        let gone = (now - u.start).num_seconds().clamp(0, total);
+                        (Some(gone as f64 / total as f64), format!("{} left", mins(((u.end - now).num_seconds() + 59) / 60)))
+                    }
+                    None => (None, mins(a.minutes())),
+                };
+                let since = chrono::DateTime::from_timestamp(a.started, 0).map(|t| t.with_timezone(&chrono::Local).format("%-H:%M").to_string()).unwrap_or_default();
+                let mut r = row(&a.icon, p.accent, a.session.clone(), format!("{} · since {since}", a.context), Act::End);
+                r.shape = Shape::Hero { frac, big };
+                v.push(r);
+                v.push(row(G_NOTES, p.lavender, "Today's notes".into(), "Write about this class (Markdown, vim keys)".into(), Act::Notes));
+                // Claude: working (its step, live), just done, or ready to ask
+                match dusk_core::notebook::progress() {
+                    Some(pr) if pr.working() => {
+                        let mut r = row(G_CLAUDE, p.peach, "Claude is writing its notes".to_string(), format!("{}… · {} file{} read", pr.now(), pr.files, if pr.files == 1 { "" } else { "s" }), Act::Notes);
+                        r.sub_color = Some(p.peach);
+                        r.tag = Some((pr.clock(), p.peach));
+                        v.push(r);
+                    }
+                    Some(pr) if pr.error.is_empty() => {
+                        let mut r = row(G_CLAUDE, p.green, "Claude's notes are ready".into(), format!("{} · took {} · ⏎ opens them", pr.label, pr.clock()), Act::OpenNote(pr.note.clone()));
+                        r.tag = Some(("done".into(), p.green));
+                        v.push(r);
+                    }
+                    Some(pr) if Config::load().notes.claude_ready() => {
+                        let mut r = row(G_CLAUDE, p.red, "Ask Claude to sum it up".into(), format!("Last time: {} · ⏎ tries again", pr.error), Act::Claude);
+                        r.sub_color = Some(p.red);
+                        v.push(r);
+                    }
+                    _ if Config::load().notes.claude_ready() => {
+                        v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
+                    }
+                    _ => {}
+                }
+            }
             // Normal: no session, your usual folders
             let mut r = match &active {
                 Some(a) => row(G_NORMAL, p.green, "Normal".into(), format!("Ends {} · your usual folders", a.session), Act::Normal),
@@ -293,13 +368,9 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             if active.is_none() {
                 r.tag = Some(("now".into(), p.green));
             }
+            r.cap = Some("Contexts");
             v.push(r);
-            if let Some(a) = &active {
-                let mut r = row(&a.icon, p.accent, format!("{} › {}", a.context, a.session), format!("Running · {}", mins(a.minutes())), Act::Running);
-                r.tag = Some(("running".into(), p.accent));
-                v.push(r);
-            }
-            for (i, cx) in c::contexts().iter().enumerate() {
+            for (i, cx) in ctxs.iter().enumerate() {
                 let ss = c::sessions(cx);
                 let next = week.iter().find(|u| u.ctx == cx.name);
                 let mut sub = if ss.is_empty() { "No sessions yet".to_string() } else { plural(ss.len(), "session", "sessions") };
@@ -317,9 +388,21 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
                 v.push(r);
             }
             v.push(row(G_ADD, p.overlay2, "New context".into(), "College, Work, a hobby…".into(), Act::NewCtx));
-            let n = week.len();
-            v.push(row(G_NOTES, p.lavender, "Notes".into(), "Every note, #tags and what's coming up".into(), Act::Notes));
-            v.push(row(G_WEEK, p.blue, "This week".into(), if n == 0 { "Nothing scheduled".into() } else { plural(n, "class", "classes") }, Act::Week));
+            // while a session runs, "Today's notes" above is this row
+            if active.is_none() {
+                v.push(row(G_NOTES, p.lavender, "Notes".into(), "Every note, #tags and what's coming up".into(), Act::Notes));
+            }
+            // the next classes (the one on the card isn't said twice)
+            let coming: Vec<&Upcoming> = week.iter().filter(|u| !active.as_ref().is_some_and(|a| a.context == u.ctx && a.session == u.session && c::is_due(u, now))).collect();
+            for (n, u) in coming.iter().take(3).enumerate() {
+                let i = ctxs.iter().position(|x| x.name == u.ctx).unwrap_or(0);
+                let mut r = class(u, colour(p, i));
+                r.cap = (n == 0).then_some("This week");
+                v.push(r);
+            }
+            if coming.len() > 3 {
+                v.push(row(G_WEEK, p.blue, format!("All {}", plural(week.len(), "class", "classes")), "The next seven days".into(), Act::Week));
+            }
         }
         View::Ctx(name) => {
             let Some(cx) = c::context(name) else { return v };
@@ -348,48 +431,11 @@ fn rows(st: &St, p: &Palette) -> Vec<Row> {
             v.push(row(G_ADD, p.overlay2, "New session".into(), "Mathematics, a weekly meeting…".into(), Act::NewSession(cx.name.clone())));
             v.push(row(G_GEAR, p.overlay2, format!("{} settings", cx.name), "Icon, downloads, screenshots, reminders".into(), Act::EditCtx(cx.name.clone())));
         }
-        View::Running => {
-            let Some(a) = &active else { return v };
-            v.push(row(G_STOP, p.red, "End session".into(), if a.pdf { "Back to Normal · makes the PDF of the screenshots".into() } else { "Back to Normal".into() }, Act::End));
-            v.push(row(G_NOTES, p.lavender, "Today's notes".into(), "Write about this class (Markdown, vim keys)".into(), Act::Notes));
-            // Claude: working (its step, live), just done, or ready to ask
-            match dusk_core::notebook::progress() {
-                Some(pr) if pr.working() => {
-                    let mut r = row(G_CLAUDE, p.peach, "Claude is writing its notes".to_string(), format!("{}… · {} file{} read", pr.now(), pr.files, if pr.files == 1 { "" } else { "s" }), Act::Notes);
-                    r.sub_color = Some(p.peach);
-                    r.tag = Some((pr.clock(), p.peach));
-                    v.push(r);
-                }
-                Some(pr) if pr.error.is_empty() => {
-                    let mut r = row(G_CLAUDE, p.green, "Claude's notes are ready".into(), format!("{} · took {} · ⏎ opens them", pr.label, pr.clock()), Act::OpenNote(pr.note.clone()));
-                    r.tag = Some(("done".into(), p.green));
-                    v.push(r);
-                }
-                Some(pr) if Config::load().notes.claude_ready() => {
-                    let mut r = row(G_CLAUDE, p.red, "Ask Claude to sum it up".into(), format!("Last time: {} · ⏎ tries again", pr.error), Act::Claude);
-                    r.sub_color = Some(p.red);
-                    v.push(r);
-                }
-                _ if Config::load().notes.claude_ready() => {
-                    v.push(row(G_CLAUDE, p.peach, "Ask Claude to sum it up".into(), "Reads today's files and notes, writes Claude.md".into(), Act::Claude));
-                }
-                _ => {}
-            }
-            v.push(row(G_FOLDER, p.yellow, "Open today's folder".into(), tilde(&a.day), Act::OpenFolder));
-            v.push(row(G_SWITCH, p.sky, "Switch session".into(), "This one ends when you start another".into(), Act::Switch));
-        }
         View::Week => {
             let ctxs = c::contexts();
             for u in c::upcoming(now, 7) {
                 let i = ctxs.iter().position(|x| x.name == u.ctx).unwrap_or(0);
-                let mut r = row(&u.icon, colour(p, i), u.session.clone(), format!("{} · {}", when_slot(&u, now), u.ctx), Act::Start(u.ctx.clone(), u.session.clone()));
-                if active.as_ref().is_some_and(|a| a.context == u.ctx && a.session == u.session) {
-                    r.tag = Some(("running".into(), p.accent));
-                    r.act = Act::Running;
-                } else if c::is_due(&u, now) {
-                    r.tag = Some(("now".into(), p.peach));
-                }
-                v.push(r);
+                v.push(class(&u, colour(p, i)));
             }
         }
         View::Remove { files, .. } => {
@@ -522,8 +568,51 @@ fn save(f: &Form) -> Result<View, String> {
 
 // ------------------------------------------------------------------ drawing
 
-fn list_h(n: usize) -> f64 {
-    TOP + n.clamp(1, MAX_ROWS) as f64 * ROW + 8.0 + FOOT
+fn cap_h(r: &Row) -> f64 {
+    r.cap.map_or(0.0, |_| CAP)
+}
+
+/// Where each row starts (from the list's top) and how tall it is, its caption included.
+fn spans(rs: &[Row]) -> Vec<(f64, f64)> {
+    let mut y = 0.0;
+    rs.iter()
+        .map(|r| {
+            let h = cap_h(r)
+                + match r.shape {
+                    Shape::Hero { .. } => HERO + 8.0,
+                    Shape::Moment(_) => ROW + 4.0,
+                    Shape::Plain => ROW,
+                };
+            y += h;
+            (y - h, h)
+        })
+        .collect()
+}
+
+/// The whole list's height.
+fn content(rs: &[Row]) -> f64 {
+    spans(rs).last().map_or(0.0, |(y, h)| y + h)
+}
+
+/// The list's height on screen (empty: room to say there is nothing).
+fn body(rs: &[Row]) -> f64 {
+    if rs.is_empty() {
+        4.0 * ROW
+    } else {
+        content(rs).min(LIST)
+    }
+}
+
+/// The rows that get a digit: the first nine plain ones wholly in view.
+fn numbered(rs: &[Row], scroll: f64) -> Vec<usize> {
+    spans(rs)
+        .iter()
+        .zip(rs)
+        .enumerate()
+        .filter(|(_, ((y, h), r))| matches!(r.shape, Shape::Plain) && y + cap_h(r) >= scroll && y + h <= scroll + LIST)
+        .map(|(i, _)| i)
+        .take(9)
+        .collect()
 }
 
 fn form_btn_y(n: usize) -> f64 {
@@ -538,11 +627,7 @@ fn height(st: &St, p: &Palette) -> f64 {
     match &st.view {
         View::Form(f) => form_h(f.fields.len()),
         View::Sched(sc) => sched_h(sc.times.len()),
-        // room to say there is nothing
-        _ => list_h(match rows(st, p).len() {
-            0 => 4,
-            n => n,
-        }),
+        _ => TOP + body(&rows(st, p)) + 8.0 + FOOT,
     }
 }
 
@@ -552,7 +637,10 @@ fn head_of(st: &St, p: &Palette) -> (String, Rgb, String, String) {
         View::Home => {
             let n = c::contexts().len();
             let sub = match c::active() {
-                Some(a) => format!("{} running · {}", a.session, mins(a.minutes())),
+                Some(a) => {
+                    let (d, s) = counts(&a);
+                    format!("{} · {} so far", plural(d, "download", "downloads"), plural(s, "screenshot", "screenshots"))
+                }
                 None if n == 0 => "In Normal · make a context for each part of your day".into(),
                 None => format!("In Normal · {}", plural(n, "context", "contexts")),
             };
@@ -565,14 +653,6 @@ fn head_of(st: &St, p: &Palette) -> (String, Rgb, String, String) {
             let c = c::contexts().iter().position(|x| x.name == *name).map_or(p.accent, |i| colour(p, i));
             (icon, c, name.clone(), format!("{}", plural(n, "session", "sessions")))
         }
-        View::Running => match c::active() {
-            Some(a) => {
-                let (d, s) = counts(&a);
-                let since = chrono::DateTime::from_timestamp(a.started, 0).map(|t| t.with_timezone(&chrono::Local).format("%-H:%M").to_string()).unwrap_or_default();
-                (a.icon.clone(), p.accent, format!("{} › {}", a.context, a.session), format!("since {since} · {} · {}", plural(d, "download", "downloads"), plural(s, "screenshot", "screenshots")))
-            }
-            None => (G_CTX.into(), p.accent, "No session".into(), String::new()),
-        },
         View::Week => {
             let n = c::upcoming(now, 7).len();
             (G_WEEK.into(), p.blue, "This week".into(), if n == 0 { "The next seven days".into() } else { format!("{} in the next seven days", plural(n, "class", "classes")) })
@@ -636,7 +716,8 @@ fn render(st: &mut St, k: &Kit, h: f64) -> Res<cairo::ImageSurface> {
     let danger = matches!(st.view, View::Remove { .. });
     k.frame_in(&cr, W, h, if danger { k.p.red.mix(k.p.base, 0.35) } else { k.p.lavender.mix(k.p.base, 0.35) });
     let (icon, c, title, sub) = head_of(st, &k.p);
-    k.head(&cr, W, &icon, c, &title, &sub, "");
+    let date = if matches!(st.view, View::Home) { c::now().format("%a %-d").to_string() } else { String::new() };
+    k.head(&cr, W, &icon, c, &title, &sub, &date);
     let (left, c, keys) = if let View::Form(f) = &st.view {
         let f = f.clone();
         draw_form(&cr, st, &f, k)
@@ -663,45 +744,89 @@ fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], k: &Kit) -> Foot {
     if rs.is_empty() {
         k.empty(cr, W, TOP + 2.0 * ROW + 8.0, G_WEEK, "Nothing scheduled", "Give a session its days and times,\nand its classes show up here.");
     }
-    for (vi, (i, r)) in rs.iter().enumerate().skip(st.scroll).take(MAX_ROWS).enumerate() {
-        let y = TOP + vi as f64 * ROW;
-        let cy = y + ROW / 2.0;
+    let (list, digits) = (body(rs), numbered(rs, st.scroll));
+    let _ = cr.save();
+    cr.rectangle(0.0, TOP, W, list);
+    cr.clip();
+    for (i, (r, (at, rh))) in rs.iter().zip(spans(rs)).enumerate() {
+        if at + rh <= st.scroll || at >= st.scroll + list {
+            continue;
+        }
+        let top = TOP + at - st.scroll;
+        if let Some(cap) = r.cap {
+            k.caption(cr, EDGE, top + CAP / 2.0, cap);
+        }
+        let y = top + cap_h(r);
         let s = RowState::of(i == st.sel, st.hover == Some(i));
-        let armed = r.act == Act::Forever && st.armed && s.lit();
-        let bg = if armed {
-            let c = p.red.mix(p.base, 0.75);
-            fill_rounded(cr, INSET, y, W - INSET * 2.0, ROW, 8.0, c);
-            fill_rounded(cr, INSET, cy - 9.0, 3.0, 18.0, 1.5, p.red);
-            c
-        } else {
-            k.row(cr, INSET, y, W - INSET * 2.0, ROW, s)
-        };
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), &r.icon, r.color, bg);
-        // what it is now, or the number that picks it
-        let rw = match &r.tag {
-            Some((t, c)) => k.right(cr, t, W - EDGE, cy, *c),
-            None if vi < 9 => k.right(cr, &(vi + 1).to_string(), W - EDGE, cy, k.quiet_on(s)),
-            None => 0.0,
-        };
-        let room = W - EDGE - rw - 12.0 - 64.0;
-        k.b.draw_clipped(cr, if armed { "Delete it for good?" } else { &r.title }, 64.0, cy - 8.0, room, p.text);
-        k.s.draw_clipped(cr, &r.sub, 64.0, cy + 9.0, room, r.sub_color.unwrap_or(k.quiet_on(s)));
+        match &r.shape {
+            Shape::Hero { frac, big } => {
+                k.hero(cr, W, y, &r.icon, r.color, *frac, &r.title, big, &r.sub, s.lit());
+                for (n, (label, kind)) in [("Folder", BtnKind::Plain), ("Switch", BtnKind::Plain), ("End", BtnKind::Main)].into_iter().enumerate() {
+                    let b = Kit::hero_btn(W, y, n, 3);
+                    k.btn(cr, b, label, kind, st.hot == Some(n), false);
+                    // one scrolled out of the list can't be clicked
+                    if (TOP..TOP + list).contains(&(b.1 + b.3 / 2.0)) {
+                        st.chips.push((b.0, b.1, b.2, b.3, Chip::Hero(n)));
+                    }
+                }
+            }
+            Shape::Moment(time) => {
+                let moment = |i: usize| rs.get(i).is_some_and(|r| matches!(r.shape, Shape::Moment(_)));
+                let value = r.tag.as_ref().map_or(("", p.text), |(t, c)| (t.as_str(), *c));
+                let m = Moment { time, icon: &r.icon, c: r.color, frac: None, title: &r.title, sub: &r.sub, value };
+                k.moment(cr, W, y, &m, s, (i == 0 || !moment(i - 1), !moment(i + 1)));
+            }
+            Shape::Plain => {
+                let cy = y + ROW / 2.0;
+                let armed = r.act == Act::Forever && st.armed && s.lit();
+                let bg = if armed {
+                    let c = p.red.mix(p.base, 0.75);
+                    fill_rounded(cr, INSET, y, W - INSET * 2.0, ROW, 8.0, c);
+                    fill_rounded(cr, INSET, cy - 9.0, 3.0, 18.0, 1.5, p.red);
+                    c
+                } else {
+                    k.row(cr, INSET, y, W - INSET * 2.0, ROW, s)
+                };
+                k.circle(cr, (EDGE + 16.0, cy, 16.0), &r.icon, r.color, bg);
+                // what it is now, or the number that picks it
+                let rw = match (&r.tag, digits.iter().position(|d| *d == i)) {
+                    (Some((t, c)), _) => k.right(cr, t, W - EDGE, cy, *c),
+                    (None, Some(n)) => k.right(cr, &(n + 1).to_string(), W - EDGE, cy, k.quiet_on(s)),
+                    _ => 0.0,
+                };
+                let room = W - EDGE - rw - 12.0 - 64.0;
+                k.b.draw_clipped(cr, if armed { "Delete it for good?" } else { &r.title }, 64.0, cy - 8.0, room, p.text);
+                k.s.draw_clipped(cr, &r.sub, 64.0, cy + 9.0, room, r.sub_color.unwrap_or(k.quiet_on(s)));
+            }
+        }
     }
-    k.scroll(cr, W, TOP, MAX_ROWS as f64 * ROW, st.scroll, MAX_ROWS, rs.len());
+    let _ = cr.restore();
+    k.scroll_px(cr, W, TOP, list, st.scroll, content(rs));
     let sel = rs.get(st.sel);
     let name = sel.map(|r| r.title.clone()).unwrap_or_default();
     let mut keys: Vec<(&'static str, &'static str)> = vec![];
     let mut c = sel.and_then(|r| r.tag.as_ref()).map_or(p.subtext0, |t| t.1);
     let left = match &st.view {
-        View::Home => {
-            keys.push(("⏎", "open"));
-            if sel.is_some_and(|r| r.item.is_some()) {
-                keys.extend([("e", "edit"), ("x", "remove")]);
-            } else {
-                keys.extend([("n", "new"), ("w", "week")]);
+        View::Home => match sel {
+            Some(r) if matches!(r.shape, Shape::Hero { .. }) => {
+                keys.extend([("⏎", "end"), ("o", "folder"), ("s", "switch")]);
+                c = p.accent;
+                format!("End {name}")
             }
-            if sel.is_some_and(|r| r.act == Act::Normal && r.tag.is_some()) { "You are here".into() } else { name }
-        }
+            Some(r) if matches!(r.shape, Shape::Moment(_)) => {
+                keys.extend([("⏎", "start"), ("w", "week")]);
+                name
+            }
+            _ => {
+                keys.push(("⏎", "open"));
+                if sel.is_some_and(|r| r.item.is_some()) {
+                    keys.extend([("e", "edit"), ("x", "remove")]);
+                } else {
+                    keys.extend([("n", "new"), ("w", "week")]);
+                }
+                if sel.is_some_and(|r| r.act == Act::Normal && r.tag.is_some()) { "You are here".into() } else { name }
+            }
+        },
         View::Ctx(_) => {
             match sel.map(|r| &r.act) {
                 Some(Act::Start(..)) => keys.extend([("⏎", "start"), ("e", "edit"), ("x", "remove")]),
@@ -709,10 +834,6 @@ fn draw_rows(cr: &cairo::Context, st: &mut St, rs: &[Row], k: &Kit) -> Foot {
             }
             keys.push(("h", "back"));
             return (name, c, keys);
-        }
-        View::Running => {
-            keys.extend([("⏎", "choose"), ("e", "end"), ("n", "notes")]);
-            name
         }
         View::Week => {
             if sel.is_some() {
@@ -827,7 +948,7 @@ enum Out {
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let kit = Kit::new(cfg);
     let p = kit.p.clone();
-    let mut st = St { view: if c::active().is_some() { View::Running } else { View::Home }, sel: 0, scroll: 0, hover: None, editing: false, armed: false, note: None, chips: vec![] };
+    let mut st = St { view: View::Home, sel: 0, scroll: 0.0, hover: None, hot: None, editing: false, armed: false, note: None, chips: vec![] };
     let _ = std::fs::create_dir_all(c::root());
     let mut h = height(&st, &p);
     let mut rect = crate::place(&xc, args, W as u16, h as u16);
@@ -837,7 +958,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut then: Option<Box<dyn FnOnce()>> = None;
     loop {
         // while Claude works, the menu shows its steps: look again every second
-        let busy = matches!(st.view, View::Running) && dusk_core::notebook::progress().is_some_and(|p| p.working());
+        let busy = matches!(st.view, View::Home) && c::active().is_some() && dusk_core::notebook::progress().is_some_and(|p| p.working());
         let ev = if busy {
             let t = std::time::Instant::now();
             loop {
@@ -865,7 +986,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     let (name, keys) = match &st.view {
                         View::Form(_) => ("Settings", FORM_KEYS),
                         View::Sched(_) => ("the schedule", SCHED_KEYS),
-                        View::Running => ("this session", RUN_KEYS),
                         _ => ("Contexts", KEYS),
                     };
                     kit.open_help(&xc, win, name, keys)?;
@@ -884,7 +1004,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 }
             }
             Event::MotionNotify(e) => {
-                let hv = hit(&st, &p, e.event_x as f64, e.event_y as f64);
+                let (x, y) = (e.event_x as f64, e.event_y as f64);
+                st.hot = st.chips.iter().find_map(|&(cx, cy, cw, ch, c)| match c {
+                    Chip::Hero(n) if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch => Some(n),
+                    _ => None,
+                });
+                let hv = hit(&st, &p, x, y);
                 if hv != st.hover {
                     st.hover = hv;
                     // in lists the pointer moves the selection, so keys and mouse agree
@@ -937,9 +1062,12 @@ fn hit(st: &St, p: &Palette, x: f64, y: f64) -> Option<usize> {
             (i < f.fields.len()).then_some(i)
         }
         _ => {
-            let i = ((y - TOP) / ROW).floor() as usize;
-            let n = rows(st, p).len();
-            (i < MAX_ROWS && st.scroll + i < n).then_some(st.scroll + i)
+            let rs = rows(st, p);
+            if y - TOP >= body(&rs) {
+                return None;
+            }
+            let at = y - TOP + st.scroll;
+            spans(&rs).iter().zip(&rs).position(|(&(ry, h), r)| at >= ry + cap_h(r) && at < ry + h)
         }
     }
 }
@@ -947,17 +1075,17 @@ fn hit(st: &St, p: &Palette, x: f64, y: f64) -> Option<usize> {
 fn go(st: &mut St, v: View) {
     st.view = v;
     st.sel = 0;
-    st.scroll = 0;
+    st.scroll = 0.0;
     st.hover = None;
+    st.hot = None;
     st.editing = false;
     st.armed = false;
 }
 
 /// One level up.
-fn back(st: &mut St) -> Out {
+fn back(st: &mut St, p: &Palette) -> Out {
     let up = match &st.view {
-        View::Home if c::active().is_some() => Some(View::Running),
-        View::Home | View::Running => None,
+        View::Home => None,
         View::Ctx(_) | View::Week => Some(View::Home),
         View::Form(f) => Some((*f.back).clone()),
         View::Sched(_) => return sched_close(st),
@@ -972,7 +1100,9 @@ fn back(st: &mut St) -> Out {
             };
             go(st, v);
             if let Some(n) = from {
-                st.sel = c::contexts().iter().position(|x| x.name == n).map_or(0, |i| i + 1 + c::active().is_some() as usize);
+                let rs = rows(st, p);
+                st.sel = rs.iter().position(|r| matches!(&r.act, Act::OpenCtx(x) if *x == n)).unwrap_or(0);
+                clamp(st, &rs);
             }
             Out::Stay
         }
@@ -980,12 +1110,11 @@ fn back(st: &mut St) -> Out {
     }
 }
 
-fn clamp(st: &mut St, n: usize) {
-    st.sel = st.sel.min(n.saturating_sub(1));
-    if st.sel < st.scroll {
-        st.scroll = st.sel;
-    } else if st.sel >= st.scroll + MAX_ROWS {
-        st.scroll = st.sel + 1 - MAX_ROWS;
+/// Keep the lit row, and its caption, in view.
+fn clamp(st: &mut St, rs: &[Row]) {
+    st.sel = st.sel.min(rs.len().saturating_sub(1));
+    if let Some(&(y, h)) = spans(rs).get(st.sel) {
+        st.scroll = st.scroll.min((content(rs) - LIST).max(0.0)).min(y).max(y + h - LIST).max(0.0);
     }
 }
 
@@ -1000,9 +1129,16 @@ fn act(st: &mut St, p: &Palette, a: Act) -> Out {
         Act::EditCtx(n) => go(st, View::Form(ctx_form(Some(&n), here))),
         Act::NewSession(cx) => go(st, View::Form(session_form(&cx, None, here))),
         Act::Week => go(st, View::Week),
-        Act::Back => return back(st),
-        Act::Running => go(st, View::Running),
-        Act::Switch => go(st, View::Home),
+        Act::Back => return back(st, p),
+        // the running session's card is at the top
+        Act::Running => go(st, View::Home),
+        // on to the contexts, to start another
+        Act::Switch => {
+            let rs = rows(st, p);
+            st.sel = rs.iter().position(|r| matches!(r.act, Act::OpenCtx(_))).unwrap_or(st.sel);
+            clamp(st, &rs);
+            st.note = Some(("Start another and this one ends".into(), p.sky));
+        }
         Act::Start(cx, s) => return Out::Then(Box::new(move || start_and_tell(&cx, &s))),
         Act::End => return Out::Then(Box::new(end_and_tell)),
         Act::Notes => return Out::Then(Box::new(|| dusk_core::sys::spawn("dusk-notes --show"))),
@@ -1081,6 +1217,9 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
     let rs = rows(st, p);
     let n = rs.len();
     let in_list = matches!(st.view, View::Home | View::Ctx(_));
+    let running = matches!(st.view, View::Home) && c::active().is_some();
+    // on the card or one of today's rows under it
+    let today = running && rs.get(st.sel).is_some_and(|r| matches!(r.act, Act::End | Act::Notes | Act::Claude | Act::OpenNote(_)));
     let asking = st.armed;
     if !matches!(k, Key::Enter | Key::Char(' ' | 'l') | Key::Right) {
         st.armed = false;
@@ -1088,32 +1227,32 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
     match k {
         // asked to delete: Esc keeps it
         Key::Escape if asking => return Out::Stay,
-        Key::Escape | Key::Char('q') => return back(st),
+        Key::Escape | Key::Char('q') => return back(st, p),
         Key::Char('h') | Key::Left | Key::Backspace => {
-            if !matches!(st.view, View::Home | View::Running) {
-                return back(st);
+            if !matches!(st.view, View::Home) {
+                return back(st, p);
             }
         }
         Key::Char('j') | Key::Down | Key::Tab => st.sel = (st.sel + 1) % n.max(1),
         Key::Char('k') | Key::Up => st.sel = (st.sel + n.max(1) - 1) % n.max(1),
         Key::Char('g') | Key::Home => st.sel = 0,
         Key::Char('G') | Key::End => st.sel = n.saturating_sub(1),
-        Key::Char('d') if ctrl => st.sel = (st.sel + MAX_ROWS / 2).min(n.saturating_sub(1)),
-        Key::Char('u') if ctrl => st.sel = st.sel.saturating_sub(MAX_ROWS / 2),
-        Key::PageDown => st.sel = (st.sel + MAX_ROWS / 2).min(n.saturating_sub(1)),
-        Key::PageUp => st.sel = st.sel.saturating_sub(MAX_ROWS / 2),
+        Key::Char('d') if ctrl => st.sel = (st.sel + PAGE).min(n.saturating_sub(1)),
+        Key::Char('u') if ctrl => st.sel = st.sel.saturating_sub(PAGE),
+        Key::PageDown => st.sel = (st.sel + PAGE).min(n.saturating_sub(1)),
+        Key::PageUp => st.sel = st.sel.saturating_sub(PAGE),
         Key::Enter | Key::Char(' ' | 'l') | Key::Right => {
             if let Some(r) = rs.get(st.sel) {
                 return act(st, p, r.act.clone());
             }
         }
         Key::Char(d @ '1'..='9') => {
-            let i = st.scroll + (d as usize - '1' as usize);
-            if let Some(r) = rs.get(i) {
+            if let Some(&i) = numbered(&rs, st.scroll).get(d as usize - '1' as usize) {
                 st.sel = i;
-                return act(st, p, r.act.clone());
+                return act(st, p, rs[i].act.clone());
             }
         }
+        Key::Char('n') if today => return act(st, p, Act::Notes),
         Key::Char('n') if in_list => {
             let a = match &st.view {
                 View::Ctx(cx) => Act::NewSession(cx.clone()),
@@ -1122,17 +1261,16 @@ fn key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
             return act(st, p, a);
         }
         Key::Char('w') if matches!(st.view, View::Home) => return act(st, p, Act::Week),
+        // the running session's own letters
+        Key::Char('e') if today => return act(st, p, Act::End),
+        Key::Char('o') if running => return act(st, p, Act::OpenFolder),
+        Key::Char('s') if running => return act(st, p, Act::Switch),
+        Key::Char('c') if running && Config::load().notes.claude_ready() => return act(st, p, Act::Claude),
         Key::Char('e') if in_list => return edit_or_remove(st, p, true),
         Key::Char('x') if in_list => return edit_or_remove(st, p, false),
-        // the running session's own letters
-        Key::Char('e') if matches!(st.view, View::Running) => return act(st, p, Act::End),
-        Key::Char('o') if matches!(st.view, View::Running) => return act(st, p, Act::OpenFolder),
-        Key::Char('s') if matches!(st.view, View::Running) => return act(st, p, Act::Switch),
-        Key::Char('n') if matches!(st.view, View::Running) => return act(st, p, Act::Notes),
-        Key::Char('c') if matches!(st.view, View::Running) && Config::load().notes.claude_ready() => return act(st, p, Act::Claude),
         _ => return Out::Stay,
     }
-    clamp(st, n);
+    clamp(st, &rs);
     Out::Stay
 }
 
@@ -1144,10 +1282,17 @@ fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
     }
     if button == 1 {
         match chip {
-            Some(Chip::Cancel) => return back(st),
+            Some(Chip::Cancel) => return back(st, p),
             Some(Chip::Save) => return form_save(st, p),
+            Some(Chip::Hero(n)) => return act(st, p, [Act::OpenFolder, Act::Switch, Act::End][n].clone()),
             _ => {}
         }
+    }
+    // the wheel scrolls a long list
+    if matches!(button, 4 | 5) && !matches!(st.view, View::Form(_)) {
+        let most = (content(&rows(st, p)) - LIST).max(0.0);
+        st.scroll = (st.scroll + if button == 4 { -ROW } else { ROW }).clamp(0.0, most);
+        return Out::Stay;
     }
     let Some(i) = hit(st, p, x, y) else { return Out::Stay };
     if let View::Form(_) = st.view {
@@ -1180,6 +1325,10 @@ fn click(st: &mut St, p: &Palette, x: f64, y: f64, button: u8) -> Out {
     }
     st.sel = i;
     let rs = rows(st, p);
+    // the card's buttons act; the card itself is only lit
+    if rs.get(i).is_some_and(|r| matches!(r.shape, Shape::Hero { .. })) {
+        return Out::Stay;
+    }
     match button {
         1 => rs.get(i).map(|r| r.act.clone()).map_or(Out::Stay, |a| act(st, p, a)),
         // right-click: edit it
@@ -1211,7 +1360,7 @@ fn form_change(st: &mut St, p: &Palette, fwd: bool) -> Out {
     let View::Form(f) = &mut st.view else { return Out::Stay };
     let n = f.fields.len();
     if sel == n {
-        return back(st);
+        return back(st, p);
     }
     if sel == n + 1 {
         return form_save(st, p);
@@ -1279,7 +1428,7 @@ fn form_key(st: &mut St, p: &Palette, k: Key, ctrl: bool) -> Out {
         return Out::Stay;
     }
     match k {
-        Key::Escape | Key::Char('q') => return back(st),
+        Key::Escape | Key::Char('q') => return back(st, p),
         Key::Char('s') if ctrl => return form_save(st, p),
         Key::Char('j') | Key::Down | Key::Tab => st.sel = (sel + 1).min(n + 1),
         Key::Char('k') | Key::Up => st.sel = sel.saturating_sub(1),
@@ -1690,7 +1839,7 @@ mod tests {
         let cfg = Config::load();
         let kit = Kit::new(&cfg);
         let p = kit.p.clone();
-        let mut st = St { view: View::Home, sel: 0, scroll: 0, hover: None, editing: false, armed: false, note: None, chips: vec![] };
+        let mut st = St { view: View::Home, sel: 0, scroll: 0.0, hover: None, hot: None, editing: false, armed: false, note: None, chips: vec![] };
         let snap = |st: &mut St, name: &str| {
             let h = height(st, &p);
             let s = render(st, &kit, h).unwrap();
@@ -1719,8 +1868,15 @@ mod tests {
         key(&mut st, &p, Key::Enter, false);
         snap(&mut st, "8-remove-armed");
         if c::active().is_some() {
-            go(&mut st, View::Running);
+            go(&mut st, View::Home);
             snap(&mut st, "9-running");
+            // the card's three buttons can be clicked, and the last row can be reached
+            assert_eq!(st.chips.iter().filter(|c| matches!(c.4, Chip::Hero(_))).count(), 3);
+            key(&mut st, &p, Key::Char('G'), false);
+            let (rs, at) = (rows(&st, &p), st.sel);
+            let (y, h) = spans(&rs)[at];
+            assert!(at + 1 == rs.len() && y >= st.scroll && y + h <= st.scroll + LIST);
+            snap(&mut st, "a-running-end");
         }
         // the schedule picker: a new session, Mon + Wed 9:00–10:30, then Fri 14:15–15:45
         go(&mut st, View::Form(session_form("College", None, View::Home)));
@@ -1759,7 +1915,7 @@ mod tests {
 
     #[test]
     fn tri_cycles_both_ways() {
-        let mut st = St { view: View::Form(Form { ctx: Some("C".into()), old: None, fields: vec![Field { label: "x", hint: "", kind: FKind::Tri { value: None, inherited: false } }], back: Box::new(View::Home) }), sel: 0, scroll: 0, hover: None, editing: false, armed: false, note: None, chips: vec![] };
+        let mut st = St { view: View::Form(Form { ctx: Some("C".into()), old: None, fields: vec![Field { label: "x", hint: "", kind: FKind::Tri { value: None, inherited: false } }], back: Box::new(View::Home) }), sel: 0, scroll: 0.0, hover: None, hot: None, editing: false, armed: false, note: None, chips: vec![] };
         let p = Config::default().palette();
         let get = |st: &St| match &st.view {
             View::Form(f) => match f.fields[0].kind {
