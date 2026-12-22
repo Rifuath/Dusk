@@ -5,6 +5,7 @@
 //!
 //!   1-4 h l Tab   choose what to look at (and sort by)      j k g G   move between the apps
 //!   x x           end the lit app (asks it to quit; the desktop's own programs can't be)
+//!   x             once more when it's still there after 3 seconds: force it
 //!   b ⏎           open btop in the terminal                 q Esc     close
 //!
 //! `dusk-pick monitor memory` opens it on memory.
@@ -44,7 +45,7 @@ const COL_W: f64 = 76.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("h/l", "what to look at"), ("Tab", "the next of the four"), ("g/G", "first, last")]),
-    ("System", &[("1", "CPU"), ("2", "memory"), ("3", "graphics"), ("4", "network"), ("x", "quit the app (twice)"), ("b", "open btop")]),
+    ("System", &[("1", "CPU"), ("2", "memory"), ("3", "graphics"), ("4", "network"), ("x", "quit it (twice), force"), ("b", "open btop")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -87,10 +88,23 @@ struct St {
     moved: Option<Instant>,
     /// The app asked about with x.
     armed: Option<String>,
+    quitting: Option<Quit>,
     note: Option<(String, bool, Instant)>,
     /// A program's name as its launcher entry has it: "firefox" -> "Firefox".
     names: HashMap<String, String>,
 }
+
+/// An app that was asked to quit.
+struct Quit {
+    name: String,
+    asked: Vec<monitor::Asked>,
+    at: Instant,
+    /// Time's up and it's still there: x forces it.
+    stuck: bool,
+}
+
+/// How long an app gets to quit before we offer to force it.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 fn push<T>(q: &mut VecDeque<T>, v: T) {
     if q.len() == KEEP {
@@ -110,6 +124,23 @@ impl St {
 
     fn called<'a>(&'a self, app: &'a str) -> &'a str {
         self.names.get(app).map_or(app, String::as_str)
+    }
+
+    /// The lit app wouldn't quit.
+    fn stuck(&self) -> Option<&Quit> {
+        self.quitting.as_ref().filter(|q| q.stuck && self.lit().is_some_and(|a| a.name == q.name))
+    }
+
+    /// Has the app that was asked to quit done so?
+    fn check_quit(&mut self, now: Instant, still_there: impl Fn(&[monitor::Asked]) -> bool) {
+        let Some(q) = &mut self.quitting else { return };
+        if still_there(&q.asked) {
+            q.stuck = now.duration_since(q.at) >= PATIENCE;
+        } else {
+            let t = format!("{} has quit", self.names.get(&q.name).unwrap_or(&q.name));
+            self.note = Some((t, false, now));
+            self.quitting = None;
+        }
     }
 
     /// Light row `i`.
@@ -168,7 +199,7 @@ impl St {
         let row = self.at();
         let in_view = (self.top..self.top + SHOWN).contains(&row);
         let old = std::mem::replace(&mut self.apps, apps);
-        if self.armed.is_some() || self.moved.is_some_and(|t| now.duration_since(t) < STILL) {
+        if self.armed.is_some() || self.quitting.is_some() || self.moved.is_some_and(|t| now.duration_since(t) < STILL) {
             // as it was; new ones at the end
             self.sort();
             self.apps.sort_by_key(|a| old.iter().position(|o| o.name == a.name).unwrap_or(usize::MAX));
@@ -353,6 +384,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             Msg::Sample(s) => {
                 let first = st.s.is_none();
                 st.add(*s, Instant::now());
+                st.check_quit(Instant::now(), monitor::still_there);
                 if first && asked.is_none() && st.trouble().is_some() {
                     st.look(MEM);
                 }
@@ -362,8 +394,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 let armed = st.armed.take();
                 let at = st.at();
                 match keymap.lookup(e.detail, e.state) {
-                    // Esc keeps the app that was about to quit
+                    // Esc keeps the app that was about to quit, or didn't
                     (Key::Escape, _) if armed.is_some() => {}
+                    (Key::Escape, _) if st.stuck().is_some() => st.quitting = None,
                     (Key::Escape | Key::Char('q'), _) | (Key::Char('c' | '['), true) => break,
                     (Key::Char('?'), _) => k.open_help(&xc, win, "System", KEYS)?,
                     (Key::Char('b') | Key::Enter, false) => {
@@ -434,23 +467,38 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     Ok(())
 }
 
-/// x on an app: the first press asks, the second asks the app to quit.
+/// x on an app: the first press asks, the second asks the app to quit, and once it had its
+/// time a third forces it.
 fn press_end(st: &mut St, armed: Option<String>) {
     let Some(app) = st.lit().cloned() else { return };
     let name = st.called(&app.name).to_string();
+    let now = Instant::now();
     if monitor::essential(&app.name) {
-        st.note = Some((format!("{name} is part of the desktop: it stays"), true, Instant::now()));
+        st.note = Some((format!("{name} is part of the desktop: it stays"), true, now));
         return;
     }
     // it stays lit, whatever the list does meanwhile
     st.sel = Some(app.name.clone());
+    if let Some(q) = st.quitting.as_mut().filter(|q| q.name == app.name) {
+        if q.stuck {
+            monitor::force(&q.asked);
+        }
+        // forced or not, it gets its time (again): a held-down x never forces anything
+        (q.at, q.stuck) = (now, false);
+        return;
+    }
     if armed.as_ref() != Some(&app.name) {
         st.note = None;
         st.armed = Some(app.name);
         return;
     }
-    let n = monitor::end(&app);
-    st.note = Some(if n > 0 { (format!("Asked {name} to quit"), false, Instant::now()) } else { (format!("Couldn't end {name}: it isn't yours"), true, Instant::now()) });
+    let asked = monitor::end(&app);
+    if asked.is_empty() {
+        st.note = Some((format!("Couldn't end {name}: it isn't yours"), true, now));
+    } else {
+        st.note = None;
+        st.quitting = Some(Quit { name: app.name, asked, at: now, stuck: false });
+    }
 }
 
 // ---------------------------------------------------------------- drawing
@@ -558,7 +606,12 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     if let Some((t, err, _)) = &st.note {
         k.foot(cr, W, H, t, if *err { p.peach } else { p.green }, &[("?", "all keys")]);
     } else if let Some(name) = &st.armed {
-        k.foot(cr, W, H, &format!("Press again to quit {}", st.called(name)), p.red, &[("x", "quit it"), ("Esc", "keep")]);
+        let frees = st.lit().map(|a| amount(MEM, a.uses[MEM])).filter(|t| !t.is_empty()).map(|t| format!(", frees about {t}")).unwrap_or_default();
+        k.foot(cr, W, H, &format!("Press again to quit {}{frees}", st.called(name)), p.red, &[("x", "quit it"), ("Esc", "keep")]);
+    } else if st.stuck().is_some() {
+        k.foot(cr, W, H, "Still running. Forcing it loses unsaved work", p.red, &[("x", "force it"), ("Esc", "leave it")]);
+    } else if let Some(q) = st.quitting.as_ref().filter(|q| st.lit().is_some_and(|a| a.name == q.name)) {
+        k.foot(cr, W, H, &format!("Asked {} to quit…", st.called(&q.name)), p.green, &[("?", "all keys")]);
     } else {
         k.foot(cr, W, H, st.lit().map_or("", |a| st.called(&a.name)), p.accent, &[("x", "quit it"), ("b", "btop"), ("?", "all keys")]);
     }
@@ -708,9 +761,16 @@ fn list(cr: &cairo::Context, k: &Kit, st: &St) {
         k.f.draw_centered(cr, glyphs::app(&a.name, p).0, EDGE + 14.0, cy, if share < 0.01 { k.quiet_on(rs) } else { c });
         let x = EDGE + 40.0;
         k.one(cr, x, cy, COLS[0] - COL_W + 16.0 - x, st.called(&a.name), rs);
-        if st.armed.as_ref() == Some(&a.name) {
-            let w = k.sb.measure(cr, "quit?").0;
-            k.sb.draw(cr, "quit?", W - EDGE - w, cy, p.red);
+        let asks = match (&st.armed, &st.quitting) {
+            (Some(n), _) if *n == a.name && a.pids.len() > 1 => Some((format!("quit {} processes?", a.pids.len()), p.red)),
+            (Some(n), _) if *n == a.name => Some(("quit?".to_string(), p.red)),
+            (_, Some(q)) if q.name == a.name && q.stuck => Some(("still running".to_string(), p.red)),
+            (_, Some(q)) if q.name == a.name => Some(("quitting…".to_string(), k.quiet_on(rs))),
+            _ => None,
+        };
+        if let Some((t, c)) = asks {
+            let w = k.sb.measure(cr, &t).0;
+            k.sb.draw(cr, &t, W - EDGE - w, cy, c);
             continue;
         }
         for (i, v) in a.uses.iter().enumerate() {
@@ -790,6 +850,41 @@ mod tests {
             st.add(sample(5.0, 50, vec![app("a", [1.0, 5.0, 0.0, 0.0])]), moved + STILL);
         }
         assert_eq!((st.part.len(), st.all[CPU].len()), (1, KEEP));
+    }
+
+    #[test]
+    fn quits_then_offers_to_force() {
+        let t = Instant::now();
+        let mut st = St::default();
+        // a number no process has: nothing is ever sent to anyone here
+        let mut a = app("a", [1.0, 5.0, 0.0, 0.0]);
+        a.pids = vec![u32::MAX >> 1];
+        st.add(sample(1.0, 50, vec![a, app("Xorg", [0.5, 1.0, 0.0, 0.0])]), t);
+        press_end(&mut st, None);
+        assert_eq!(st.armed.as_deref(), Some("a"));
+        // it can't be asked: gone, or not ours
+        let armed = st.armed.take();
+        press_end(&mut st, armed);
+        assert!(st.quitting.is_none() && st.note.as_ref().unwrap().1);
+        let quit = |at| Some(Quit { name: "a".into(), asked: vec![], at, stuck: false });
+
+        st.quitting = quit(t);
+        st.check_quit(t + Duration::from_secs(1), |_| true);
+        assert!(st.stuck().is_none() && st.quitting.is_some());
+        st.check_quit(t + PATIENCE, |_| true);
+        assert!(st.stuck().is_some());
+        // only while it's the lit one
+        st.sel = Some("Xorg".into());
+        assert!(st.stuck().is_none());
+        press_end(&mut st, None);
+        assert!(st.armed.is_none(), "the desktop stays");
+        st.sel = Some("a".into());
+        // forcing it gives it its time again, and so does an impatient x
+        press_end(&mut st, None);
+        assert!(st.stuck().is_none() && st.quitting.as_ref().unwrap().at > t);
+        st.check_quit(Instant::now(), |_| false);
+        assert!(st.quitting.is_none());
+        assert_eq!(st.note.as_ref().unwrap().0, "a has quit");
     }
 
     #[test]
@@ -880,7 +975,13 @@ mod tests {
         st.look(MEM);
         save("2-memory", &st);
         st.armed = Some("firefox".into());
+        st.apps[0].pids = (0..14).collect();
         save("2-memory-quit", &st);
+        st.armed = None;
+        st.quitting = Some(Quit { name: "firefox".into(), asked: vec![], at: Instant::now(), stuck: false });
+        save("3-quitting", &st);
+        st.quitting.as_mut().unwrap().stuck = true;
+        save("3-stuck", &st);
         save("4-cpu-hot", &minute("kitty", [84.0, 0.0, 0.0, 0.0], 91));
         let mut st = minute("claude", [0.0, 0.0, 0.0, 1.1e6], 52);
         st.look(NET);

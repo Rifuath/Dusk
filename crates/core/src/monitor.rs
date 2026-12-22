@@ -389,18 +389,38 @@ pub fn essential(name: &str) -> bool {
     matches!(name, "kernel" | "Xorg" | "X" | "i3" | "picom" | "systemd" | "dbus-broker" | "dbus-daemon" | "pipewire" | "wireplumber" | "pipewire-pulse" | "NetworkManager" | "greetd" | "login" | "sudo" | "polkitd") || name.starts_with("dusk")
 }
 
-/// Ask an app to quit (SIGTERM to each of its processes that's yours).
-pub fn end(app: &App) -> usize {
+/// A process and when it started: its number can come back as another program.
+pub type Asked = (u32, u64);
+
+/// When a running process started (field 22), in ticks since the computer did. None: it's gone,
+/// or ended and only waits to be collected.
+fn started(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let f: Vec<&str> = s[s.rfind(')')? + 2..].split_whitespace().collect();
+    if matches!(*f.first()?, "Z" | "X") { None } else { f.get(19)?.parse().ok() }
+}
+
+/// Ask an app to quit (SIGTERM to each of its processes that's yours). Returns those asked.
+pub fn end(app: &App) -> Vec<Asked> {
     let me = unsafe { libc::getuid() };
-    let mut n = 0;
-    for &pid in &app.pids {
-        let mine = std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == me);
-        // SAFETY: kill(2) on a pid we just checked is ours.
-        if mine && unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
-            n += 1;
-        }
+    let mine = |pid: &u32| std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == me);
+    let asked: Vec<Asked> = app.pids.iter().filter(|p| mine(p)).filter_map(|&p| Some((p, started(p)?))).collect();
+    // SAFETY: kill(2) on a pid we just checked is ours.
+    asked.into_iter().filter(|a| unsafe { libc::kill(a.0 as i32, libc::SIGTERM) } == 0).collect()
+}
+
+/// Is any of them still running?
+pub fn still_there(asked: &[Asked]) -> bool {
+    asked.iter().any(|a| started(a.0) == Some(a.1))
+}
+
+/// End those that are still running, ready or not (SIGKILL). Never a program that got the
+/// number of one of them since.
+pub fn force(asked: &[Asked]) {
+    for a in asked.iter().filter(|a| started(a.0) == Some(a.1)) {
+        // SAFETY: kill(2) on a process we asked before, and that's still the same one.
+        unsafe { libc::kill(a.0 as i32, libc::SIGKILL) };
     }
-    n
 }
 
 /// "1.2 MB/s", "40 KB/s", "0 B/s".
@@ -437,6 +457,43 @@ mod tests {
         assert_eq!(pick_name(Some("firefox"), || "Isolated Web Co".into()), "firefox");
         assert_eq!(pick_name(Some("2.1.339"), || "claude".into()), "claude");
         assert_eq!(pick_name(None, || "kworker/0:1".into()), "kworker/0:1");
+    }
+
+    /// With programs of its own: one that quits when asked, one that doesn't.
+    #[test]
+    fn asks_then_forces_the_same_process() {
+        use std::os::unix::process::CommandExt;
+        let run = |deaf: bool| {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("60");
+            if deaf {
+                // SAFETY: signal(2) is allowed between fork and exec; "ignore" outlives the exec
+                unsafe { c.pre_exec(|| { libc::signal(libc::SIGTERM, libc::SIG_IGN); Ok(()) }) };
+            }
+            c.spawn().unwrap()
+        };
+        let gone = |a: &[Asked]| (0..100).any(|_| { std::thread::sleep(Duration::from_millis(10)); !still_there(a) });
+        let app = |pid: u32| App { name: "sleep".into(), pids: vec![pid], ..Default::default() };
+
+        let mut nice = run(false);
+        let asked = end(&app(nice.id()));
+        assert_eq!(asked.len(), 1);
+        assert!(gone(&asked), "gone, though nobody collected it yet");
+        nice.wait().unwrap();
+
+        let mut deaf = run(true);
+        let asked = end(&app(deaf.id()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(still_there(&asked));
+        // the same number, another start: another program
+        force(&[(asked[0].0, asked[0].1 + 1)]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(still_there(&asked));
+        force(&asked);
+        assert!(gone(&asked));
+        deaf.wait().unwrap();
+        // someone else's is never asked
+        assert!(end(&app(1)).is_empty());
     }
 
     #[test]
