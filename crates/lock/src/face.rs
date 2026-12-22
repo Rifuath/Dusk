@@ -268,9 +268,10 @@ pub fn wifi_signal() -> Option<Option<u8>> {
     if !up {
         return Some(None);
     }
-    // /proc/net/wireless: "wlo1: 0000   39.  -71. …", link quality out of 70
+    // /proc/net/wireless: "wlo1: 0000   39.  -71. …", link quality out of 70: 110 + dBm.
+    // Ten more is NetworkManager's percent, which the bar shows.
     let q = std::fs::read_to_string("/proc/net/wireless").ok().and_then(|t| t.lines().nth(2)?.split_whitespace().nth(2)?.trim_end_matches('.').parse::<f64>().ok());
-    Some(Some(q.map(|q| (q / 70.0 * 100.0).clamp(0.0, 100.0) as u8).unwrap_or(100)))
+    Some(Some(q.map(|q| (q + 10.0).clamp(0.0, 100.0) as u8).unwrap_or(100)))
 }
 
 /// How far the field is pushed sideways `t` into a shake: quick swings that settle.
@@ -309,8 +310,9 @@ pub fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
         parts.push((glyphs::battery(b.percent, b.charging).to_string(), &ui.glyph, 5.0));
         parts.push((format!("{} %", b.percent), &ui.bar, 14.0));
     }
-    if let Some(w) = wifi_signal() {
-        parts.push((w.map(glyphs::wifi).unwrap_or(glyphs::WIFI_OFF).to_string(), &ui.glyph, 14.0));
+    let wifi = wifi_signal();
+    if let Some(w) = wifi {
+        parts.push((if w.is_some() { glyphs::WIFI } else { glyphs::WIFI_OFF }.to_string(), &ui.glyph, 14.0));
     }
     parts.push((status_time(&ui.clock_fmt), &ui.bar, 0.0));
     let total: f64 = parts.iter().map(|(t, f, gap)| f.measure(cr, t).0 + gap).sum();
@@ -321,7 +323,12 @@ pub fn draw_status(cr: &cairo::Context, ui: &Ui, mw: f64) {
     let _ = cr.fill();
     let mut x = x0 + 16.0;
     for (t, f, gap) in &parts {
-        x += f.draw(cr, t, x, y0 + h / 2.0, ui.fg) + gap;
+        if t == glyphs::WIFI {
+            dusk_core::ui::wifi(cr, f, (x, y0 + h / 2.0), wifi.flatten().unwrap_or(0), ui.fg, ui.fg.mix(ui.pal.crust, 0.68));
+            x += f.measure(cr, t).0 + gap;
+        } else {
+            x += f.draw(cr, t, x, y0 + h / 2.0, ui.fg) + gap;
+        }
     }
 }
 

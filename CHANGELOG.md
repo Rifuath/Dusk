@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.95.0 | The lock and login screens have the bar's Wi-Fi icon: three arcs that show the signal, crossed out when not connected |
 | 0.94.0 | The bar's Wi-Fi icon has three arcs that show the signal, like bars: one is weak, two is medium, three is strong. It's crossed out when Wi-Fi is off or not connected |
 | 0.93.0 | Notifications have their own volume: a slider first in the audio popup and in Settings → Sound (`notify_volume`). The chime is as loud as that at any main volume, never louder than it, and plays once when you let go |
 | 0.92.0 | The bar makes room: the workspaces stay in the exact middle of the screen, and the song title uses what's left beside them (up to 48 characters). When the left side fills up, the title gets shorter and then goes, then a timer's words (its countdown stays), then long names end in “…” |

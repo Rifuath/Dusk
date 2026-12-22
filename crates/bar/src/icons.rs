@@ -3,10 +3,7 @@
 pub const CPU: &str = "\u{f0128}";
 pub const MEM: &str = "\u{f035b}";
 pub const ETHERNET: &str = "\u{f0200}";
-pub use dusk_core::glyphs::{app, battery};
-/// Drawn, with the signal in its arcs (`ui::wifi`).
-pub const WIFI: &str = "\u{f05a9}";
-pub const WIFI_OFF: &str = "\u{f05aa}";
+pub use dusk_core::glyphs::{app, battery, WIFI, WIFI_OFF};
 pub const VOL_MUTE: &str = "\u{f0581}";
 pub const BT: &str = "\u{f00af}";
 pub const BT_CONNECTED: &str = "\u{f00b1}";

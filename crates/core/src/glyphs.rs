@@ -1,16 +1,8 @@
 //! Nerd Font (v3) glyphs shared by the bar and the lock screen, so both show the same icons.
 
-pub const WIFI_OFF: &str = "\u{f092e}";
-
-/// Wi-Fi by signal strength (0–100).
-pub fn wifi(signal: u8) -> &'static str {
-    match signal {
-        0..=25 => "\u{f091f}",
-        26..=50 => "\u{f0922}",
-        51..=75 => "\u{f0925}",
-        _ => "\u{f0928}",
-    }
-}
+/// Drawn, with the signal in its arcs (`ui::wifi`).
+pub const WIFI: &str = "\u{f05a9}";
+pub const WIFI_OFF: &str = "\u{f05aa}";
 
 /// The battery by charge, or the charging one.
 pub fn battery(p: u8, charging: bool) -> &'static str {
