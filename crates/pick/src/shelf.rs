@@ -3,7 +3,10 @@
 //! They get here by a drop on the bar, "Keep on the shelf" in the file manager, or `y` in the file
 //! picker, and stay where they are until you move them.
 //!
-//!   j k / ↑ ↓   move        Space   mark (the keys below take the marked ones, or the lit one)
+//! A grid of tiles, with a picture of what has one. The × on the tile under the pointer takes
+//! off that one.
+//!
+//!   h j k l     move        Space   mark (the keys below take the marked ones, or the lit one)
 //!   ⏎           move them into the session's folder for today, or ask where
 //!   m           move them somewhere else     s   send with LocalSend     y   copy (the files)
 //!   i           add files   o   open         x   take off the shelf      u   undo
@@ -13,26 +16,36 @@
 use crate::files::{self, Filter, Mode, Opts};
 use crate::{place, Args};
 use dusk_core::shelf::{self, Item};
-use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, TOP};
+use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, now, sys, Config, Palette, Rgb};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
 const W: f64 = 460.0;
-const STEP: f64 = ROW + 4.0;
-const SHOWN: usize = 6;
+/// The grid: tiles 8 apart, four across, three rows before it scrolls.
+const TW: f64 = 99.0;
+const TH: f64 = 112.0;
+const GAP: f64 = 8.0;
+const COLS: usize = 4;
+const SHOWN: usize = 3;
+/// Where files are going, above the grid.
+const CARD_H: f64 = 52.0;
+const GRID: f64 = TOP + CARD_H + 12.0;
+/// The picture, or the icon, at the top of a tile.
+const PIC: (f64, f64) = (TW - 12.0, 66.0);
 const EMPTY_H: f64 = 340.0;
 const G_SHELF: &str = "\u{f0120}";
+const G_CROSS: &str = "\u{f0156}";
 
 const KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Space", "mark it"), ("a", "mark all, none")]),
+    ("Move", &[("h/j/k/l", "around the grid"), ("g/G", "first, last"), ("Space", "mark it"), ("a", "mark all, none")]),
     ("Shelf", &[("⏎", "move them"), ("m", "move elsewhere"), ("s", "send to a device"), ("y", "copy the files"), ("o", "open it"), ("i", "add files"), ("x", "take it off"), ("u", "undo")]),
     ("Anywhere", ui::ANYWHERE),
 ];
@@ -47,6 +60,8 @@ enum Undo {
 
 enum Msg {
     X(Event),
+    /// A picture was read (None: it can't be).
+    Thumb(PathBuf, Option<image::RgbaImage>),
     /// A move (or a move back) is over: what went, and the first problem.
     Moved { back: bool, went: Vec<(Item, PathBuf)>, failed: Option<String>, dir: PathBuf },
 }
@@ -57,7 +72,10 @@ struct St {
     looks: Vec<Option<Look>>,
     marked: BTreeSet<PathBuf>,
     sel: usize,
+    /// The first row of tiles in view.
     top: usize,
+    /// Pictures by file; None: being read, or not readable.
+    thumbs: HashMap<PathBuf, Option<cairo::ImageSurface>>,
     hover: Option<usize>,
     hot: Option<usize>,
     /// The running session: its name and today's folder.
@@ -127,7 +145,17 @@ impl St {
     }
     fn select(&mut self, i: usize) {
         self.sel = i.min(self.items.len().saturating_sub(1));
-        self.top = self.top.min(self.sel).max((self.sel + 1).saturating_sub(SHOWN)).min(self.items.len().saturating_sub(SHOWN));
+        let row = self.sel / COLS;
+        self.top = self.top.min(row).max((row + 1).saturating_sub(SHOWN)).min(self.rows().saturating_sub(SHOWN));
+    }
+    /// A row down; from above a shorter last row, to the last one.
+    fn down(&mut self) {
+        let n = self.items.len();
+        if self.sel + COLS < n {
+            self.select(self.sel + COLS);
+        } else if self.sel / COLS + 1 < self.rows() {
+            self.select(n - 1);
+        }
     }
     /// The marked ones, or the lit one.
     fn targets(&self) -> Vec<Item> {
@@ -145,24 +173,52 @@ impl St {
         }
     }
     fn rows(&self) -> usize {
-        self.items.len().min(SHOWN)
+        self.items.len().div_ceil(COLS)
+    }
+    /// The files whose tiles are in view.
+    fn visible(&self) -> std::ops::Range<usize> {
+        (self.top * COLS).min(self.items.len())..((self.top + SHOWN) * COLS).min(self.items.len())
+    }
+    fn grid_end(&self) -> f64 {
+        GRID + self.rows().min(SHOWN) as f64 * (TH + GAP) - GAP
     }
     fn height(&self) -> f64 {
-        if self.items.is_empty() { EMPTY_H } else { self.btn_y() + BTN + 36.0 + FOOT }
+        if self.items.is_empty() { EMPTY_H } else { self.btn_y() + BTN + 16.0 + FOOT }
     }
     fn btn_y(&self) -> f64 {
-        TOP + self.rows() as f64 * STEP + 8.0
+        self.grid_end() + 52.0
     }
     /// Move, Send.
     fn buttons(&self) -> [(f64, f64, f64, f64); 2] {
         [(EDGE, self.btn_y(), 272.0, BTN), (EDGE + 280.0, self.btn_y(), 140.0, BTN)]
     }
-    fn row_at(&self, px: f64, py: f64) -> Option<usize> {
-        if !(INSET..W - INSET).contains(&px) || py < TOP {
-            return None;
+    /// Where the tile of file `i` (in view) goes.
+    fn tile(&self, i: usize) -> (f64, f64) {
+        (EDGE + (i % COLS) as f64 * (TW + GAP), GRID + (i / COLS - self.top) as f64 * (TH + GAP))
+    }
+    /// The × of a tile.
+    fn cross(&self, i: usize) -> (f64, f64, f64, f64) {
+        let (x, y) = self.tile(i);
+        (x + 9.0, y + 9.0, 18.0, 18.0)
+    }
+    fn tile_at(&self, px: f64, py: f64) -> Option<usize> {
+        self.visible().find(|&i| {
+            let (x, y) = self.tile(i);
+            (x..x + TW).contains(&px) && (y..y + TH).contains(&py)
+        })
+    }
+    /// The pictures in view nobody has asked for yet.
+    fn wanted(&mut self) -> Vec<PathBuf> {
+        let mut v = vec![];
+        for i in self.visible() {
+            let p = &self.items[i].path;
+            let picture = self.looks[i].is_some_and(|l| !l.dir) && files::file_icon(&name(p), false) == files::G_IMAGE;
+            if picture && !self.thumbs.contains_key(p) {
+                self.thumbs.insert(p.clone(), None);
+                v.push(p.clone());
+            }
         }
-        let i = ((py - TOP) / STEP) as usize;
-        (i < self.rows()).then_some(i + self.top)
+        v
     }
     /// How many of `what`, and how big when they're all files.
     fn say(&self, what: &[Item]) -> String {
@@ -193,36 +249,89 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
     }
     let marked = if st.marked.is_empty() { String::new() } else { format!("{} marked", st.marked.len()) };
     k.head(cr, W, G_SHELF, p.accent, "Shelf", &st.say(&st.items), &marked);
-    for (i, (it, l)) in st.items.iter().zip(&st.looks).enumerate().skip(st.top).take(SHOWN) {
-        let y = TOP + (i - st.top) as f64 * STEP;
-        let on = st.marked.contains(&it.path);
-        let row = RowState::of(i == st.sel, st.hover == Some(i));
-        if on && row == RowState::Rest {
-            x::fill_rounded(cr, INSET, y, W - INSET * 2.0, ROW, 8.0, p.accent.mix(p.base, 0.82));
+    // where they're going
+    let (to, path) = match &st.session {
+        Some((s, d)) => (format!("Going to {s}"), folder(d).trim_start_matches("Context/").to_string()),
+        None => ("You choose the folder".into(), "A running session’s folder comes first".into()),
+    };
+    k.card(cr, EDGE, TOP, W - EDGE * 2.0, CARD_H);
+    let cy = TOP + CARD_H / 2.0;
+    k.circle(cr, (EDGE + 28.0, cy, 16.0), files::G_FOLDER, p.accent, k.card);
+    k.two(cr, EDGE + 56.0, cy, W - EDGE * 2.0 - 68.0, &to, &path, RowState::Rest);
+
+    for i in st.visible() {
+        let (it, l) = (&st.items[i], st.looks[i]);
+        let (x, y) = st.tile(i);
+        let (on, lit, hover) = (st.marked.contains(&it.path), i == st.sel, st.hover == Some(i));
+        let bg = if on {
+            p.accent.mix(p.base, 0.82)
+        } else if lit || hover {
+            p.surface0
+        } else {
+            k.card
+        };
+        x::fill_rounded(cr, x, y, TW, TH, 8.0, bg);
+        if lit {
+            k.edge(cr, x, y, TW, TH, 8.0, p.accent, 2.0);
         }
-        let bg = k.row(cr, INSET, y, W - INSET * 2.0, ROW, row);
-        let cy = y + ROW / 2.0;
         let dir = l.is_some_and(|l| l.dir);
         let n = name(&it.path);
         let icon = files::file_icon(&n, dir);
-        let (c, sub) = match l {
+        let c = if l.is_some() { colour(p, icon, dir) } else { p.red };
+        match st.thumbs.get(&it.path).and_then(Option::as_ref).filter(|_| l.is_some()) {
+            Some(pic) => {
+                cr.save()?;
+                x::rounded(cr, x + 6.0, y + 6.0, PIC.0, PIC.1, 6.0);
+                cr.clip();
+                cr.set_source_surface(pic, x + 6.0, y + 6.0)?;
+                cr.paint()?;
+                cr.restore()?;
+            }
+            None => {
+                x::fill_rounded(cr, x + 6.0, y + 6.0, PIC.0, PIC.1, 6.0, c.mix(bg, 0.86));
+                k.f.sized(2.7).draw_centered(cr, icon, x + TW / 2.0, y + 6.0 + PIC.1 / 2.0, c);
+            }
+        }
+        // the name, centred when it fits
+        let f = if lit { &k.sb } else { &k.s };
+        let w = f.measure(cr, &n).0.min(PIC.0);
+        f.draw_clipped(cr, &n, x + (TW - w) / 2.0, y + 85.0, w + 1.0, p.text);
+        let (size, sc) = match l {
+            Some(l) if l.dir => (count(l.size as usize, "thing"), if lit || on { k.quiet_lit } else { k.quiet }),
+            Some(l) => (files::size(l.size), if lit || on { k.quiet_lit } else { k.quiet }),
+            None => ("gone".into(), p.red),
+        };
+        k.centred(cr, &k.s, &size, x + TW / 2.0, y + 101.0, sc);
+        if on {
+            k.tick(cr, x + TW - 25.0, y + 9.0, true);
+        }
+        if hover {
+            let (cx, cy, cw, ch) = st.cross(i);
+            x::fill_rounded(cr, cx, cy, cw, ch, 5.0, p.surface1);
+            k.f.draw_centered(cr, G_CROSS, cx + cw / 2.0, cy + ch / 2.0, p.red);
+        }
+    }
+    k.scroll(cr, W, GRID, st.grid_end() - GRID, st.top, SHOWN, st.rows());
+
+    // the lit one, in full
+    if let Some((it, l)) = st.items.get(st.sel).zip(st.looks.get(st.sel)) {
+        let y = st.grid_end();
+        k.b.draw_clipped(cr, &name(&it.path), EDGE, y + 20.0, W - EDGE * 2.0, p.text);
+        let from = folder(it.path.parent().unwrap_or(Path::new("/")));
+        let (line, c) = match l {
             Some(l) => {
                 let size = if l.dir { count(l.size as usize, "thing") } else { files::size(l.size) };
-                (colour(p, icon, dir), format!("{} · {size}", folder(it.path.parent().unwrap_or(Path::new("/")))))
+                let age = match st.now - it.at {
+                    s if s < 60 => "now".into(),
+                    s if s < 3600 => now::span(s / 60 * 60),
+                    s => now::span(s / 3600 * 3600),
+                };
+                (format!("{from} · {size} · {age}"), k.quiet)
             }
-            None => (p.red, "Not there any more".into()),
+            None => (format!("{from} · Not there any more"), p.red),
         };
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), icon, c, if on && row == RowState::Rest { p.accent.mix(p.base, 0.82) } else { bg });
-        k.tick(cr, W - EDGE - 18.0, cy - 9.0, on);
-        let age = match st.now - it.at {
-            s if s < 60 => "now".into(),
-            s if s < 3600 => now::span(s / 60 * 60),
-            s => now::span(s / 3600 * 3600),
-        };
-        let tw = k.right(cr, &age, W - EDGE - 30.0, cy, k.quiet_on(row));
-        k.two(cr, 64.0, cy, W - EDGE - 30.0 - tw - 12.0 - 64.0, &n, &sub, row);
+        k.s.draw_clipped(cr, &line, EDGE, y + 38.0, W - EDGE * 2.0, c);
     }
-    k.scroll(cr, W, TOP, SHOWN as f64 * STEP, st.top, SHOWN, st.items.len());
 
     let what = st.targets();
     let n = what.len();
@@ -235,11 +344,6 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
     let label = if k.b.measure(cr, &label).0 > mv.2 - 24.0 { format!("Move {n} to today’s folder") } else { label };
     k.btn(cr, mv, &label, if st.busy { BtnKind::Off } else { BtnKind::Main }, st.hot == Some(0), false);
     k.btn(cr, send, &format!("Send {n}…"), if st.busy { BtnKind::Off } else { BtnKind::Plain }, st.hot == Some(1), false);
-    let into = match &st.session {
-        Some((_, d)) => format!("Into {}", folder(d).trim_start_matches("Context/")),
-        None => "You choose the folder; a running session’s folder comes first".into(),
-    };
-    k.s.draw_clipped(cr, &into, EDGE, mv.1 + BTN + 18.0, W - EDGE * 2.0, k.quiet);
 
     let (left, c) = st.note.clone().unwrap_or((st.say(&what), p.accent));
     let keys: &[(&str, &str)] = match (st.busy, &st.undo) {
@@ -318,6 +422,21 @@ fn undo(st: &mut St, k: &Kit, tx: &Sender<Msg>) {
     }
 }
 
+/// Off the shelf (the files stay where they are); u puts them back.
+fn take_off(st: &mut St, k: &Kit, what: Vec<Item>) {
+    let lit = st.items.get(st.sel).map(|i| i.path.clone());
+    let rest: Vec<Item> = shelf::load().into_iter().filter(|i| !what.contains(i)).collect();
+    st.undo = None;
+    st.note = Some((if let [one] = &what[..] { format!("Took off {}", name(&one.path)) } else { format!("Took off {}", what.len()) }, k.p.subtext0));
+    if keep_list(st, k, rest) {
+        st.undo = Some(Undo::Off(what));
+    }
+    // the light stays on its file
+    if let Some(i) = st.items.iter().position(|i| Some(&i.path) == lit.as_ref()) {
+        st.select(i);
+    }
+}
+
 /// Save and show this list. False, and said, when it can't be saved.
 fn keep_list(st: &mut St, k: &Kit, items: Vec<Item>) -> bool {
     let ok = match shelf::save(&items) {
@@ -365,7 +484,7 @@ fn copy(what: &[Item]) -> std::io::Result<()> {
 pub fn run(cfg: &Config, args: &Args) -> Res<()> {
     let k = Kit::new(cfg);
     let session = ctx::active().map(|a| (a.session, a.day));
-    let mut st = St { items: vec![], looks: vec![], marked: BTreeSet::new(), sel: 0, top: 0, hover: None, hot: None, session, undo: None, note: None, busy: false, now: 0 };
+    let mut st = St { items: vec![], looks: vec![], marked: BTreeSet::new(), sel: 0, top: 0, thumbs: HashMap::new(), hover: None, hot: None, session, undo: None, note: None, busy: false, now: 0 };
     let mut go: Option<(Vec<Item>, PathBuf)> = None;
     // the file picker takes over the screen for a moment, then the shelf is back
     loop {
@@ -406,6 +525,21 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
             }
         });
     }
+    // pictures are read one after another, off the screen's thread
+    let (ask, asked) = channel::<PathBuf>();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for p in asked {
+                let pic = files::thumb(&p, (PIC.0 as u32, PIC.1 as u32));
+                if tx.send(Msg::Thumb(p, pic)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    // ones still unread when the file picker opened are asked for again
+    st.thumbs.retain(|_, v| v.is_some());
     if let Some((what, dir)) = go {
         start(st, k, &tx, what, dir);
     }
@@ -416,6 +550,9 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
             let _ = xc.round_corners(win, W as u16, h as u16, 12);
         }
         st.now = now::unix();
+        for p in st.wanted() {
+            let _ = ask.send(p);
+        }
         let surf = x::new_surface(W as u16, h as u16);
         paint(&cairo::Context::new(&surf)?, k, st, h)?;
         xc.put_surface(win, gc, &surf, 0, 0)?;
@@ -426,11 +563,17 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
                 moved(st, k, back, went, failed, &dir);
                 None
             }
+            Ok(Msg::Thumb(p, pic)) => {
+                let pic = pic.and_then(|i| dusk_core::icons::from_rgba_rows(i.as_raw(), i.width(), i.height(), i.width() as usize * 4, 4));
+                st.thumbs.insert(p, pic);
+                None
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break After::Close,
         };
         let Some(ev) = ev else { continue };
         let mut press = None;
+        let mut off = None;
         match ev {
             Event::KeyPress(e) => {
                 let (key, ctrl) = keymap.lookup(e.detail, e.state);
@@ -454,9 +597,13 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
                     1 if on(st.buttons()[0]) => press = Some(Key::Enter),
                     1 if on(st.buttons()[1]) => press = Some(Key::Char('s')),
                     1 => {
-                        if let Some(i) = st.row_at(px, py) {
-                            st.select(i);
-                            press = Some(Key::Char(' '));
+                        if let Some(i) = st.tile_at(px, py) {
+                            if on(st.cross(i)) {
+                                off = st.items.get(i).cloned();
+                            } else {
+                                st.select(i);
+                                press = Some(Key::Char(' '));
+                            }
                         }
                     }
                     _ => {}
@@ -465,9 +612,12 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
             Event::MotionNotify(e) => {
                 let (px, py) = (e.event_x as f64, e.event_y as f64);
                 let on = |b: (f64, f64, f64, f64)| (b.0..b.0 + b.2).contains(&px) && (b.1..b.1 + b.3).contains(&py);
-                (st.hover, st.hot) = if st.items.is_empty() { (None, on(Kit::empty_btn(W, empty_mid(h))).then_some(0)) } else { (st.row_at(px, py), st.buttons().into_iter().position(on)) };
+                (st.hover, st.hot) = if st.items.is_empty() { (None, on(Kit::empty_btn(W, empty_mid(h))).then_some(0)) } else { (st.tile_at(px, py), st.buttons().into_iter().position(on)) };
             }
             _ => {}
+        }
+        if let Some(it) = off.filter(|_| !st.busy) {
+            take_off(st, k, vec![it]);
         }
         let Some(key) = press else { continue };
         if matches!(key, Key::Escape | Key::Char('q')) {
@@ -495,10 +645,12 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
         let what = st.targets();
         let gone = || what.iter().find(|i| i.path.symlink_metadata().is_err()).map(|i| (format!("{} isn’t there any more; x takes it off", name(&i.path)), k.p.peach));
         match key {
-            Key::Down | Key::Char('j') | Key::Tab => st.select(st.sel + 1),
-            Key::Up | Key::Char('k') => st.select(st.sel.saturating_sub(1)),
-            Key::PageDown => st.select(st.sel + SHOWN),
-            Key::PageUp => st.select(st.sel.saturating_sub(SHOWN)),
+            Key::Right | Key::Char('l') | Key::Tab => st.select(st.sel + 1),
+            Key::Left | Key::Char('h') => st.select(st.sel.saturating_sub(1)),
+            Key::Down | Key::Char('j') => st.down(),
+            Key::Up | Key::Char('k') if st.sel >= COLS => st.select(st.sel - COLS),
+            Key::PageDown => st.select(st.sel + COLS * SHOWN),
+            Key::PageUp => st.select(st.sel.saturating_sub(COLS * SHOWN)),
             Key::Char('g') | Key::Home => st.select(0),
             Key::Char('G') | Key::End => st.select(usize::MAX),
             Key::Char(' ') => st.mark(st.sel),
@@ -513,13 +665,7 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
                 let all = st.marked.len() == st.items.len();
                 st.marked = if all { BTreeSet::new() } else { st.items.iter().map(|i| i.path.clone()).collect() };
             }
-            Key::Char('x') | Key::Delete => {
-                let rest: Vec<Item> = shelf::load().into_iter().filter(|i| !what.contains(i)).collect();
-                st.note = Some((if let [one] = &what[..] { format!("Took off {}", name(&one.path)) } else { format!("Took off {}", what.len()) }, k.p.subtext0));
-                if keep_list(st, k, rest) {
-                    st.undo = Some(Undo::Off(what));
-                }
-            }
+            Key::Char('x') | Key::Delete => take_off(st, k, what),
             Key::Enter | Key::Char('m' | 's' | 'y' | 'o') if gone().is_some() => st.note = gone(),
             Key::Enter if st.session.is_some() => {
                 let dir = st.session.as_ref().map(|s| s.1.clone()).unwrap_or_default();
@@ -583,6 +729,7 @@ mod tests {
             marked: BTreeSet::new(),
             sel: 0,
             top: 0,
+            thumbs: HashMap::new(),
             hover: None,
             hot: None,
             session: Some(("Academic Writing".into(), h.join("Context/College/Academic Writing/14_Dec_2026"))),
@@ -605,12 +752,29 @@ mod tests {
         assert_eq!(st.say(&st.targets()), "3 files, 12.4 MB");
         st.mark(1);
         assert_eq!(st.targets().len(), 2);
+        // seven files: two rows, so nothing scrolls
         st.select(99);
-        assert_eq!((st.sel, st.top), (6, 1));
-        assert_eq!(st.row_at(100.0, TOP + 1.0), Some(1));
-        assert_eq!(st.row_at(100.0, st.btn_y() + 5.0), None);
-        // fewer left: the list comes back up
+        assert_eq!((st.sel, st.top), (6, 0));
+        assert_eq!(st.tile_at(EDGE + 1.0, GRID + 1.0), Some(0));
+        assert_eq!(st.tile_at(EDGE + 2.0 * (TW + GAP) + 1.0, GRID + TH + GAP + 1.0), Some(6));
+        // the gap between tiles, the empty place after the last, and the buttons are no tile
+        assert_eq!(st.tile_at(EDGE + TW + 1.0, GRID + 1.0), None);
+        assert_eq!(st.tile_at(EDGE + 3.0 * (TW + GAP) + 1.0, GRID + TH + GAP + 1.0), None);
+        assert_eq!(st.tile_at(100.0, st.btn_y() + 5.0), None);
+        // down from above the shorter last row goes to its end
+        st.select(3);
+        st.down();
+        assert_eq!(st.sel, 6);
+        st.down();
+        assert_eq!(st.sel, 6);
+        // more than three rows: the view follows, and fewer brings it back up
+        let many: Vec<Item> = (0..17).map(|i| Item { path: format!("/f{i}").into(), at: 0 }).collect();
+        (st.items, st.looks) = (many, vec![None; 17]);
+        st.select(usize::MAX);
+        assert_eq!((st.sel, st.top, st.visible()), (16, 2, 8..17));
+        assert_eq!(st.tile(16).1, GRID + 2.0 * (TH + GAP));
         st.items.truncate(3);
+        st.looks.truncate(3);
         st.select(st.sel);
         assert_eq!((st.sel, st.top), (2, 0));
     }
@@ -631,7 +795,23 @@ mod tests {
                 paint(&cairo::Context::new(&surf).unwrap(), &k, st, h).unwrap();
                 surf.write_to_png(&mut std::fs::File::create(out.join(format!("{theme}-{name}.png"))).unwrap()).unwrap();
             };
+            // a real picture, a broken one, and names longer than a tile
             let mut st = sample();
+            let real = out.join("real.png");
+            image::RgbImage::from_fn(640, 420, |x, y| image::Rgb(if (y as f64) > 210.0 + 80.0 * (x as f64 / 90.0).sin() { [60, 120, 70] } else { [120, 170, 220] })).save(&real).unwrap();
+            let broken = out.join("broken.jpg");
+            std::fs::write(&broken, b"not a picture").unwrap();
+            let long = out.join("A very long name for the screenshot of the whole timetable, second try.png");
+            std::fs::copy(&real, &long).unwrap();
+            for (i, path) in [(0, &real), (1, &broken), (2, &long)] {
+                st.items[i].path = path.clone();
+                st.looks[i] = look(path);
+            }
+            for p in st.wanted() {
+                let pic = files::thumb(&p, (PIC.0 as u32, PIC.1 as u32)).and_then(|i| dusk_core::icons::from_rgba_rows(i.as_raw(), i.width(), i.height(), i.width() as usize * 4, 4));
+                st.thumbs.insert(p, pic);
+            }
+            assert!(st.thumbs[&real].is_some() && st.thumbs[&broken].is_none());
             (0..3).for_each(|i| st.mark(i));
             st.select(2);
             save(&st, "1-marked");
@@ -640,7 +820,16 @@ mod tests {
             st.undo = Some(Undo::Off(vec![]));
             st.note = Some(("Took off old.txt".into(), k.p.subtext0));
             st.select(4);
+            st.hover = Some(1);
             save(&st, "2-no-session");
+            st.hover = None;
+            // more than three rows, the last one lit
+            for i in 0..10 {
+                st.items.push(Item { path: dusk_core::config::home().join(format!("Music/song {i}.mp3")), at: 999_000 });
+                st.looks.push(Some(Look { dir: false, size: 3_000_000 }));
+            }
+            st.select(usize::MAX);
+            save(&st, "4-scrolled");
             (st.items, st.looks, st.undo, st.note) = (vec![], vec![], None, None);
             save(&st, "3-empty");
         }

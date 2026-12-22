@@ -9,6 +9,7 @@
 //! x, Delete or dd dismisses one; D twice clears everything; u brings back what went. `/` searches; Enter keeps the
 //! results, Esc drops them. q or Esc closes. Clicks and the wheel work too.
 
+use crate::files;
 use crate::clipdata::ago;
 use dusk_core::i3::{self, I3};
 use dusk_core::filekind;
@@ -284,7 +285,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
             st.pics.insert(f.clone(), None);
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let p = small(&f);
+                let p = files::thumb(&f, (PIC.0 as u32, PIC.1 as u32));
                 let _ = tx.send(Msg::Pic(f, p));
             });
         }
@@ -469,25 +470,6 @@ fn tilde(p: &Path) -> String {
 
 fn kind_of(p: &Path) -> Option<filekind::Kind> {
     filekind::of(&p.file_name()?.to_string_lossy())
-}
-
-/// A picture cut to fill its place on the card, the right way up (phones store photos turned).
-fn small(p: &Path) -> Option<image::RgbaImage> {
-    use image::ImageDecoder;
-    let mut d = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
-    let turn = d.orientation().ok();
-    let mut img = image::DynamicImage::from_decoder(d).ok()?;
-    let (w, h) = (PIC.0 as u32, PIC.1 as u32);
-    // small first, so turning it is cheap
-    let side = img.width().min(img.height()).max(1);
-    let s = (w.max(h) as f64 * 2.0 / side as f64).min(1.0);
-    if s < 1.0 {
-        img = img.thumbnail_exact(((img.width() as f64 * s) as u32).max(1), ((img.height() as f64 * s) as u32).max(1));
-    }
-    if let Some(t) = turn {
-        img.apply_orientation(t);
-    }
-    Some(img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8())
 }
 
 /// The title as it's shown: who sent the files is said next to it.
@@ -817,7 +799,7 @@ mod tests {
         for n in 0..4 {
             st.go(n);
             for f in st.missing_pics() {
-                let p = small(&f).and_then(|p| dusk_core::icons::from_rgba_rows(p.as_raw(), p.width(), p.height(), p.width() as usize * 4, 4));
+                let p = files::thumb(&f, (PIC.0 as u32, PIC.1 as u32)).and_then(|p| dusk_core::icons::from_rgba_rows(p.as_raw(), p.width(), p.height(), p.width() as usize * 4, 4));
                 st.pics.insert(f, p);
             }
             if n == 3 {

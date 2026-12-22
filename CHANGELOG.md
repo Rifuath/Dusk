@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.84.0 | Shelf is a grid with thumbnails of pictures and icons for the rest; the × on the tile under the pointer takes off that one |
 | 0.83.0 | Contexts on one screen: the running session is a card with its time left, Folder, Switch and End; then your contexts and the next classes on a timeline, as This week is |
 | 0.82.0 | Bar: the pill at the left shows where you are and the next class quietly; what runs gets a ring and bold time, up to two more as chips; what rang has a snooze button |
 | 0.81.0 | Now: what rang is snoozed with 1, 2 or 3 (in 5 min, in 1 hour, this time tomorrow), on its card too; e edits a timer or reminder where it is |

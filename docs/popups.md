@@ -161,7 +161,9 @@ Files you're carrying from one place to another. Put them on it in any of these 
 - `y` in Dusk's file picker, or `i` on the shelf itself.
 
 The shelf only remembers where they are: **nothing moves until you say so**. `mod+Shift+f` opens
-it. `Space` marks files, and the keys take the marked ones, or the lit one when none is marked:
+it: a grid with a picture of what has one (png, jpg, webp, gif) and an icon for the rest. The × on
+the tile under the pointer takes off that one. `h` `j` `k` `l` move around, `Space` marks files,
+and the keys take the marked ones, or the lit one when none is marked:
 
 | Key | Does |
 |---|---|

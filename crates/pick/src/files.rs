@@ -34,7 +34,7 @@ const KEYS: &[ui::Keys] = &[
     ("Anywhere", &[("?", "this list"), ("Esc", "cancel"), ("q", "cancel")]),
 ];
 
-const G_FOLDER: &str = "\u{f024b}";
+pub const G_FOLDER: &str = "\u{f024b}";
 const G_FOLDER_OPEN: &str = "\u{f0770}";
 const G_FILE: &str = "\u{f0214}";
 pub const G_IMAGE: &str = "\u{f021f}";
@@ -794,6 +794,29 @@ pub fn file_icon(name: &str, dir: bool) -> &'static str {
         "pdf" | "md" | "txt" | "doc" | "docx" | "odt" => G_DOCS,
         _ => G_FILE,
     }
+}
+
+/// A picture cut to fill `w` × `h`, the right way up (phones store photos turned). None: not one
+/// that can be read.
+pub fn thumb(p: &Path, (w, h): (u32, u32)) -> Option<image::RgbaImage> {
+    use image::ImageDecoder;
+    // a pipe named like a picture would be waited for, for ever
+    if !p.is_file() {
+        return None;
+    }
+    let mut d = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let turn = d.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(d).ok()?;
+    // small first, so turning it is cheap
+    let side = img.width().min(img.height()).max(1);
+    let s = (w.max(h) as f64 * 2.0 / side as f64).min(1.0);
+    if s < 1.0 {
+        img = img.thumbnail_exact(((img.width() as f64 * s) as u32).max(1), ((img.height() as f64 * s) as u32).max(1));
+    }
+    if let Some(t) = turn {
+        img.apply_orientation(t);
+    }
+    Some(img.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgba8())
 }
 
 fn draw(st: &State, k: &Kit, hov: Hover) -> Res<cairo::ImageSurface> {
