@@ -66,11 +66,13 @@ pub struct Thing {
     pub percent: Option<u8>,
     /// What rang: the plan its snooze button puts off.
     pub snooze: Option<u64>,
+    /// The others of its kind it stands for ("+2").
+    pub more: usize,
 }
 
 impl Thing {
     pub fn new(what: What, text: impl Into<String>) -> Thing {
-        Thing { what, text: text.into(), tail: String::new(), value: String::new(), percent: None, snooze: None }
+        Thing { what, text: text.into(), tail: String::new(), value: String::new(), percent: None, snooze: None, more: 0 }
     }
 }
 
@@ -110,9 +112,10 @@ pub fn transfers() -> Vec<Thing> {
         .collect()
 }
 
-/// The plans worth showing at `at`, and how long that stays true (None: until the list changes).
+/// The plans worth showing at `at`: one timer and one reminder, the most urgent, each counting the
+/// others of its kind. And how long that stays true (None: until the list changes).
 fn look(plans: &[Plan], at: i64) -> (Vec<Thing>, Option<i64>) {
-    let mut out = vec![];
+    let (mut timer, mut reminder): (Option<Thing>, Option<Thing>) = (None, None);
     let mut wait: Option<i64> = None;
     for p in plans {
         let left = p.left(at);
@@ -133,13 +136,20 @@ fn look(plans: &[Plan], at: i64) -> (Vec<Thing>, Option<i64>) {
             // a look each minute: the clock doesn't run while the laptop sleeps
             (None, Some((left - SOON).min(60)))
         };
-        out.extend(thing);
+        if let Some(t) = thing {
+            let shown = if p.timer() { &mut timer } else { &mut reminder };
+            // the list is by time, so of two alike the first ends sooner
+            *shown = Some(match shown.take() {
+                Some(s) if s.what <= t.what => Thing { more: s.more + 1, ..s },
+                s => Thing { more: s.map_or(0, |s| s.more + 1), ..t },
+            });
+        }
         wait = match (wait, next) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
     }
-    (out, wait)
+    (timer.into_iter().chain(reminder).collect(), wait)
 }
 
 /// Asleep while there's nothing to count down; the popup pokes the bar when the list changes.
@@ -218,6 +228,17 @@ mod tests {
         rang.id = 4;
         assert_eq!(look(&[rang.clone()], 900).0[0].snooze, Some(4));
         assert_eq!(texts(&[rang], 900), (vec!["Tea: time is up".into()], None));
+
+        // one timer and one reminder, each counting the others: what rang, then what ends first,
+        // then a paused one; a reminder that isn't due soon doesn't count
+        let shown = |v: &[Plan]| look(v, 0).0.into_iter().map(|t| (t.text, t.more)).collect::<Vec<_>>();
+        let paused = Plan { paused: Some(9), ..plan("Focus", Kind::Focus, 10) };
+        let (tea, eggs) = (plan("Tea", Kind::Timer, 60), plan("Eggs", Kind::Timer, 90));
+        let (mum, bins, later) = (plan("Call mum", Kind::Reminder, 100), plan("Bins", Kind::Reminder, 200), plan("Dentist", Kind::Reminder, 9000));
+        let mut v = vec![paused, tea, eggs, mum, bins, later];
+        assert_eq!(shown(&v), [("Tea".into(), 2), ("Call mum".into(), 1)]);
+        v[2].rang = true;
+        assert_eq!(shown(&v), [("Eggs".into(), 2), ("Call mum".into(), 1)]);
 
         let jobs = vec![Thing::new(What::Pkg, "obs"), Thing::new(What::Asking, "gimp")];
         let st = State { plans: look(&[plan("Tea", Kind::Timer, 300)], 0).0, jobs, ..State::default() };

@@ -132,7 +132,8 @@ gives more time, `x` stops it and `u` brings it back. On what rang, `1` `2` `3` 
 its card) set it again: in 5 minutes, in 1 hour, or this time tomorrow.
 
 - **On the bar**, the context (“Normal”) shows the most urgent one while something runs, with a
-  ring for how far it is; up to two more sit beside it as small chips, then “+1”. Click it for the
+  ring for how far it is; the rest sit beside it as small chips. Timers share one pill and so do
+  reminders: “4:12 Tea +2” is the one that ends first and two more. Click it for the
   list, right-click it for contexts. During a session its name stays, to the left of it. Reminders and classes appear five minutes before.
 - **When it's time** there's a sound and a notification with Done and 5 more min, and the bar
   stays peach until you answer; its `snooze` button puts it off 5 minutes. The bar does the ringing, so it needs to be running; what came

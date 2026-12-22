@@ -1635,8 +1635,8 @@ impl Bar {
                 PILL_TEXT + self.bold.measure(cr, name).0 + after + 11.0
             }
             Look::Now(t, rest) => {
-                let (first, _, chips, more) = self.now_widths(cr, t, rest);
-                first + chips.iter().map(|c| CHIP_GAP + c).sum::<f64>() + more
+                let (first, _, chips) = self.now_widths(cr, t, rest);
+                first + chips.iter().map(|c| CHIP_GAP + c).sum::<f64>()
             }
             Look::Logo => ph + 14.0,
             Look::Workspaces => {
@@ -1652,16 +1652,15 @@ impl Bar {
     }
 
     /// The context pill while something runs: the first cell's width, its snooze button's
-    /// (0: none), each chip's (two at most) and the room for "+n".
-    fn now_widths(&self, cr: &cairo::Context, t: &now::Thing, rest: &[now::Thing]) -> (f64, f64, Vec<f64>, f64) {
+    /// (0: none) and each chip's.
+    fn now_widths(&self, cr: &cairo::Context, t: &now::Thing, rest: &[now::Thing]) -> (f64, f64, Vec<f64>) {
         let loud = matches!(t.what, now::What::Rang | now::What::Drop);
-        let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + if t.text.is_empty() { 0.0 } else { 7.0 } };
+        let value = if t.value.is_empty() { 0.0 } else { self.bold.measure(cr, &t.value).0 + if words(t).is_empty() { 0.0 } else { 7.0 } };
         let text = (if loud { &self.bold } else { &self.font }).measure(cr, &words(t)).0;
         let button = if t.snooze.is_some() { self.bold.measure(cr, SNOOZE).0 + 14.0 } else { 0.0 };
         let first = PILL_TEXT + value + text + if button > 0.0 { 10.0 + button + 3.0 } else { 11.0 };
-        let chips = rest.iter().take(2).map(|o| CHIP_TEXT + self.font.measure(cr, &chip_text(o)).0 + 8.0).collect();
-        let more = if rest.len() > 2 { 6.0 + self.font.measure(cr, &format!("+{}", rest.len() - 2)).0 + 4.0 } else { 0.0 };
-        (first, button, chips, more)
+        let chips = rest.iter().map(|o| CHIP_TEXT + self.font.measure(cr, &chip_text(o)).0 + 8.0).collect();
+        (first, button, chips)
     }
 
     /// The soft circle behind the pill's icon.
@@ -1701,7 +1700,7 @@ impl Bar {
                 self.font.draw(cr, quiet, x + PILL_TEXT + tw + 8.0, cy, p.subtext0);
             }
             Look::Now(t, rest) => {
-                let (first, button, chips, _) = self.now_widths(cr, t, rest);
+                let (first, button, chips) = self.now_widths(cr, t, rest);
                 let c = t.what.colour(p);
                 // time is up, or files held over it: the whole cell says so
                 let loud = matches!(t.what, now::What::Rang | now::What::Drop);
@@ -1742,9 +1741,6 @@ impl Bar {
                         fill_rounded(cr, cx + 8.0, pad + ph - 2.0, ((cw - 16.0) * pc.min(100) as f64 / 100.0).max(2.0), 2.0, 1.0, c);
                     }
                     cx += cw;
-                }
-                if rest.len() > chips.len() {
-                    self.font.draw(cr, &format!("+{}", rest.len() - chips.len()), cx + 6.0, cy, p.subtext0);
                 }
             }
             Look::Icon { icon, fg, on } if calm => {
@@ -2138,16 +2134,17 @@ impl Bar {
 
 /// What the pill says after its figure.
 fn words(t: &now::Thing) -> String {
-    truncate(&t.text, 48) + &t.tail
+    truncate(&t.text, 48) + &t.tail + &others(t)
 }
 
 /// What a chip says: the figure, else the start of the name.
 fn chip_text(t: &now::Thing) -> String {
-    if t.value.is_empty() {
-        truncate(&t.text, 14)
-    } else {
-        t.value.clone()
-    }
+    (if t.value.is_empty() { truncate(&t.text, 14) } else { t.value.clone() }) + &others(t)
+}
+
+/// " +2": the others of its kind.
+fn others(t: &now::Thing) -> String {
+    if t.more > 0 { format!(" +{}", t.more) } else { String::new() }
 }
 
 fn drive_icon(d: &drives::Drive) -> &'static str {
@@ -2467,9 +2464,9 @@ mod tests {
             (session("Foundational Mathematics 1"), [&[timer.clone()], &more[..2]].concat(), song(long)),
             (session("Foundational Mathematics 1"), [&[rang("Wake her up")], &more[..2]].concat(), song(long)),
             // the title used to go in these
-            (session("Foundational Mathematics 1"), vec![rang("Remind me to so do that and that and that"), thing(What::Timer, "Tea", "19:34", Some(25))], song(long)),
-            (session("Foundational Mathematics 1"), vec![thing(What::Timer, "Remind me to so do that and that and that", "0:52", Some(10)), thing(What::Timer, "Tea", "20:31", Some(20))], song(long)),
-            (session("Foundational Mathematics 1"), vec![rang("Remind ma asap"), thing(What::Timer, "Eggs", "0:29", Some(80)), thing(What::Timer, "Tea", "22:09", Some(15))], song(long)),
+            (session("Foundational Mathematics 1"), vec![rang("Remind me to so do that and that and that"), Thing { more: 1, ..thing(What::Timer, "Tea", "19:34", Some(25)) }], song(long)),
+            (session("Foundational Mathematics 1"), vec![Thing { more: 1, ..thing(What::Timer, "Remind me to so do that and that and that", "0:52", Some(10)) }], song(long)),
+            (session("Foundational Mathematics 1"), vec![Thing { more: 2, ..rang("Remind ma asap") }], song(long)),
             (session("Introduction to Academic Writing"), [&[rang("Submit the statistics assignment")], &more[..]].concat(), song(long)),
         ];
         for (theme, w) in [("manhattan", 1920u16), ("manhattan", 1366), ("mocha", 1920), ("mocha", 1366)] {
