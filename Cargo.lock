@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-auth"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "async-channel",
  "cairo-rs",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-bar"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-clip"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "dusk-core",
  "x11rb",
@@ -614,11 +614,12 @@ dependencies = [
 
 [[package]]
 name = "dusk-core"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
  "libc",
+ "libpulse-binding",
  "pango",
  "pangocairo",
  "resvg",
@@ -626,11 +627,12 @@ dependencies = [
  "serde_json",
  "toml",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
 name = "dusk-greet"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -644,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-lock"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -688,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-notify"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -702,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-osd"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "dusk-core",
@@ -712,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-pick"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -727,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-pkg"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "dusk-core",
  "libc",
@@ -737,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-send"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "dusk-core",
  "rcgen",
@@ -751,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-setup"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "chrono",
@@ -764,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-tray"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "dusk-core",
@@ -774,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "dusk-wall"
-version = "0.86.1"
+version = "0.87.0"
 dependencies = [
  "cairo-rs",
  "dusk-core",
@@ -1276,6 +1278,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libpulse-binding"
+version = "2.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "909eb3049e16e373680fe65afe6e2a722ace06b671250cc4849557bc57d6a397"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "libpulse-sys",
+ "num-derive",
+ "num-traits",
+ "winapi",
+]
+
+[[package]]
+name = "libpulse-sys"
+version = "1.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d74371848b22e989f829cc1621d2ebd74960711557d8b45cfe740f60d0a05e61"
+dependencies = [
+ "libc",
+ "num-derive",
+ "num-traits",
+ "pkg-config",
+ "winapi",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1373,6 +1402,17 @@ name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+
+[[package]]
+name = "num-derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "num-traits"

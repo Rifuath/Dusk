@@ -230,12 +230,27 @@ pub fn wifi_status() -> WifiStatus {
     st
 }
 
-/// Default sink volume via wpctl: (percent, muted).
+/// Default speaker: (percent, muted).
 pub fn volume() -> Option<(u8, bool)> {
-    let s = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]);
-    // "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+    level(false)
+}
+
+/// Default microphone: (percent, muted).
+pub fn mic() -> Option<(u8, bool)> {
+    level(true)
+}
+
+fn level(mic: bool) -> Option<(u8, bool)> {
+    match crate::pulse::level(mic) {
+        Some((v, muted)) => Some((v.round().min(255.0) as u8, muted)),
+        None => parse_wpctl(&output("wpctl", &["get-volume", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }])),
+    }
+}
+
+/// "Volume: 0.45" / "Volume: 0.45 [MUTED]" → (45, muted)
+fn parse_wpctl(s: &str) -> Option<(u8, bool)> {
     let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.0).round().min(255.0) as u8, s.contains("MUTED")))
+    Some(((v * 100.0).round().clamp(0.0, 255.0) as u8, s.contains("[MUTED]")))
 }
 
 /// Bluetooth: (powered, connected device name).
@@ -318,16 +333,7 @@ pub fn disk_space(path: &str) -> Option<(u64, u64)> {
 
 /// Backlight brightness in percent (laptops), None on machines without one.
 pub fn brightness() -> Option<u8> {
-    let dir = fs::read_dir("/sys/class/backlight").ok()?;
-    for e in dir.flatten() {
-        let p = e.path();
-        let cur: f64 = fs::read_to_string(p.join("brightness")).ok()?.trim().parse().ok()?;
-        let max: f64 = fs::read_to_string(p.join("max_brightness")).ok()?.trim().parse().ok()?;
-        if max > 0.0 {
-            return Some((cur / max * 100.0).round() as u8);
-        }
-    }
-    None
+    crate::light::get().map(|v| v.round() as u8)
 }
 
 /// Short human size: 9.2G, 512M. Powers of 1000, like Storage and file managers, so the
@@ -396,13 +402,6 @@ pub fn set_caffeine(on: bool, cfg: &crate::Config) {
 /// Do-not-disturb flag file (dusk-notify only shows critical notifications while it exists).
 pub fn dnd_file() -> std::path::PathBuf {
     cache_dir().join("dnd")
-}
-
-/// Default microphone: (percent, muted).
-pub fn mic() -> Option<(u8, bool)> {
-    let s = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]);
-    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.0).round().min(255.0) as u8, s.contains("MUTED")))
 }
 
 /// Ask dusk-bar to re-read Wi-Fi, Bluetooth, brightness and keep-awake right now
@@ -484,6 +483,14 @@ pub fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wpctl() {
+        assert_eq!(super::parse_wpctl("Volume: 0.45\n"), Some((45, false)));
+        assert_eq!(super::parse_wpctl("Volume: 0.30 [MUTED]\n"), Some((30, true)));
+        assert_eq!(super::parse_wpctl("Volume: 1.20"), Some((120, false)));
+        assert_eq!(super::parse_wpctl(""), None);
+    }
+
     #[test]
     fn covers_in_the_url() {
         assert_eq!(base64("aGk=").unwrap(), b"hi");

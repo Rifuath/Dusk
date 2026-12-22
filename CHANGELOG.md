@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.87.0 | Volume and brightness change over connections that stay open instead of starting `wpctl`, `brightnessctl` and `pkill` for each step, so sliders keep up with the mouse; the brightness on the bar shows the same popup as the keys and can no longer reach black |
 | 0.86.1 | Bar: the running session stays, by its name, beside a timer or whatever else runs, instead of making way for it |
 | 0.86.0 | Update runs in the Packages popup's own terminal, like an install, not in a terminal window |
 | 0.85.1 | The Packages terminal follows your keys and pacman's questions as they happen; a yes or no is one key or a button, other questions get a field, and the file being fetched stays pinned at the bottom |

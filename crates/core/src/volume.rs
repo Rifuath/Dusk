@@ -7,7 +7,7 @@
 //! - Every change plays a short beep at the new volume, so you hear how loud it is (like
 //!   GNOME / Debian). Off with `panels.volume_sound = false`.
 
-use crate::sys;
+use crate::{pulse, sys};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -20,7 +20,10 @@ pub const STEP: u8 = 5;
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 /// Beeps closer together than this (a held key) are skipped.
 const TICK_GAP: Duration = Duration::from_millis(70);
+
+/// What `wpctl` calls the default devices (it's used when `pulse` can't connect).
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
@@ -53,7 +56,7 @@ pub fn next(cur: u8, up: bool, by: u8, confirmed: bool) -> Option<u8> {
 /// One step up or down (`by` percent), with the stop at 100 % and the beep.
 pub fn step(up: bool, by: u8) -> Option<Step> {
     let (cur, muted) = get()?;
-    if up && muted {
+    if up && muted && !pulse::mute(false, Some(false)) {
         sys::run_ok("wpctl", &["set-mute", SINK, "0"]);
     }
     let muted = muted && !up;
@@ -83,7 +86,16 @@ pub fn set(v: u8) {
 }
 
 fn set_raw(v: u8) {
-    sys::run_ok("wpctl", &["set-volume", SINK, &format!("{v}%")]);
+    if !pulse::set(v as f64) {
+        sys::run_ok("wpctl", &["set-volume", SINK, &format!("{v}%")]);
+    }
+}
+
+/// Mute or unmute the speaker (or the microphone).
+pub fn toggle_mute(mic: bool) {
+    if !pulse::mute(mic, None) {
+        sys::run_ok("wpctl", &["set-mute", if mic { SOURCE } else { SINK }, "toggle"]);
+    }
 }
 
 /// A press at 100 % is waiting for the one that goes above.
@@ -407,6 +419,39 @@ pub fn follow_default() -> usize {
         log(&format!("moved {n} stream(s) to {sink}"));
     }
     n
+}
+
+/// What a step costs, new against old. It sets the volume and brightness to what they are, so
+/// nothing changes: DUSK_TIMING=1 cargo test -p dusk-core timing -- --nocapture
+#[cfg(test)]
+mod timing {
+    use crate::{light, pulse, sys};
+
+    fn time(name: &str, n: u32, mut f: impl FnMut() -> bool) {
+        let t = std::time::Instant::now();
+        assert!((0..n).all(|_| f()), "{name} failed");
+        println!("{:>8.3} ms  {name}", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    }
+
+    #[test]
+    fn timing() {
+        if std::env::var_os("DUSK_TIMING").is_none() {
+            return;
+        }
+        time("volume, first look (connects)", 1, || pulse::level(false).is_some());
+        let (v, _) = pulse::level(false).expect("no speaker");
+        time("volume, over the open connection", 200, || pulse::set(v));
+        let pct = format!("{}%", v.round());
+        time("volume, wpctl (before)", 20, || sys::run_ok("wpctl", &["set-volume", super::SINK, &pct]));
+        assert!(pulse::set(v)); // exactly as it was
+        assert_eq!(pulse::level(false).map(|l| l.0.round()), Some(v.round()));
+        let Some(l) = light::get() else { return };
+        time("brightness, first (connects)", 1, || light::set(l));
+        time("brightness, over the open connection", 200, || light::set(l));
+        let raw = sys::output("brightnessctl", &["get"]);
+        time("brightness, brightnessctl (before)", 20, || sys::run_ok("brightnessctl", &["-q", "set", raw.trim()]));
+        assert_eq!(light::get(), Some(l));
+    }
 }
 
 #[cfg(test)]

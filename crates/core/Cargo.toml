@@ -15,4 +15,6 @@ serde_json.workspace = true
 toml.workspace = true
 chrono.workspace = true
 libc = "0.2"
+libpulse-binding = "2.30"
+zbus = "5"
 resvg = { version = "0.45", default-features = false }

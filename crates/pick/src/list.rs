@@ -415,9 +415,9 @@ fn key(ui: &mut Ui, k: Key, ctrl: bool, tx: &Sender<Msg>, term: &str) -> bool {
         Key::Char('j') if !ui.spec.filterable => move_sel(ui, 1),
         Key::PageUp => move_sel(ui, -(ui.spec.rows as i32)),
         Key::PageDown => move_sel(ui, ui.spec.rows as i32),
-        Key::Left | Key::Char('h') if ui.kind == Kind::Audio => step_volume(ui, false, tx),
-        Key::Right | Key::Char('l') if ui.kind == Kind::Audio => step_volume(ui, true, tx),
-        Key::Char('m') if ui.kind == Kind::Audio => mute(ui, tx),
+        Key::Left | Key::Char('h') if ui.kind == Kind::Audio => sources::volume_step(false),
+        Key::Right | Key::Char('l') if ui.kind == Kind::Audio => sources::volume_step(true),
+        Key::Char('m') if ui.kind == Kind::Audio => dusk_core::volume::toggle_mute(false),
         Key::Enter => return choose(ui, tx, term, false),
         Key::Backspace if ui.spec.filterable => {
             ui.query.pop();
@@ -575,22 +575,6 @@ fn set_query(ui: &mut Ui, f: impl FnOnce(&mut String)) {
     clamp_scroll(ui);
 }
 
-fn step_volume(ui: &mut Ui, up: bool, tx: &Sender<Msg>) {
-    let (tx, kind, pal) = (tx.clone(), ui.kind, ui.pal.clone());
-    std::thread::spawn(move || {
-        sources::volume_step(up);
-        let _ = tx.send(Msg::Items(sources::load(kind, &pal)));
-    });
-}
-
-fn mute(ui: &mut Ui, tx: &Sender<Msg>) {
-    let (tx, kind, pal) = (tx.clone(), ui.kind, ui.pal.clone());
-    std::thread::spawn(move || {
-        dusk_core::sys::run_ok("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
-        let _ = tx.send(Msg::Items(sources::load(kind, &pal)));
-    });
-}
-
 /// Is the first word of `cmd` a program?
 fn is_program(cmd: &str) -> bool {
     let Some(p) = cmd.split_whitespace().next() else { return false };
@@ -708,7 +692,7 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
     match button {
         4 => {
             if ui.kind == Kind::Audio && y < rows_top(ui) {
-                step_volume(ui, true, tx);
+                sources::volume_step(true);
             } else {
                 ui.scroll = ui.scroll.saturating_sub(1);
             }
@@ -716,7 +700,7 @@ fn click(ui: &mut Ui, x: f64, y: f64, button: u8, tx: &Sender<Msg>, term: &str) 
         }
         5 => {
             if ui.kind == Kind::Audio && y < rows_top(ui) {
-                step_volume(ui, false, tx);
+                sources::volume_step(false);
             } else {
                 let max = ui.shown.len().saturating_sub(ui.spec.rows);
                 ui.scroll = (ui.scroll + 1).min(max);

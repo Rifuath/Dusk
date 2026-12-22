@@ -8,14 +8,15 @@
 //!   dusk-osd dim          fade the screen out until killed (xss-lock's notifier before locking)
 //!
 //! Volume goes up to 200 %, stopping once at 100 % with a warning, and beeps at the new level
-//! (`dusk_core::volume`). Each call changes the value (wpctl / brightnessctl), then shows it: a small card at the
-//! bottom centre with an icon, a bar (the 100 % mark is always there for volume) and the percent. Holding a key doesn't stack popups —
-//! later calls hand their value to the one already on screen over a unix socket, and it hides
-//! itself 1.5 s after the last press. Nothing runs between key presses.
+//! (`dusk_core::volume`). The first call changes the value, then shows it: a small card at the
+//! bottom centre with an icon, a bar (the 100 % mark is always there for volume) and the percent.
+//! Holding a key doesn't stack popups: later calls only pass the press on, over a unix socket, to
+//! the one on screen, which makes the change over the connections it has open. It hides itself
+//! 1.5 s after the last press. Nothing runs between key presses.
 
 use dusk_core::ui::{self, Kit};
 use dusk_core::x::{self, fill_rounded, Res, Xc};
-use dusk_core::{sys, volume, Config, Palette, Rgb};
+use dusk_core::{light, sys, volume, Config, Palette, Rgb};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -93,6 +94,8 @@ fn main() {
     let state = match what {
         "keyboard" if !how.is_empty() => Some(State::keyboard(how)),
         "caps" => Xc::connect().ok().map(|xc| State { kind: Kind::Caps, pct: 0, muted: !xc.caps_lock(), held: false, code: String::new() }),
+        // the popup is up already: it has everything open, so it makes the change
+        _ if known(what, how) && tell(&format!("do {what} {how}")) => return,
         _ => change(what, how),
     };
     let Some(state) = state else {
@@ -145,52 +148,46 @@ fn dim() {
     let _ = gamma::set(gamma::current_temp(&cfg.night), 1.0);
 }
 
+/// Is this a key press `change` knows?
+fn known(what: &str, how: &str) -> bool {
+    matches!((what, how), ("volume", "up" | "down" | "mute") | ("mic", "mute") | ("brightness", "up" | "down"))
+}
+
 /// Apply the key press, then read back the value to show. None for bad arguments or when
 /// the device isn't there (no backlight in a VM, no PipeWire).
 fn change(what: &str, how: &str) -> Option<State> {
-    const SINK: &str = "@DEFAULT_AUDIO_SINK@";
-    const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
+    let state = |kind, (pct, muted), held| State { kind, pct, muted, held, code: String::new() };
     match (what, how) {
-        ("volume", "up" | "down") => {
-            return volume::step(how == "up", volume::STEP).map(|s| match s {
-                volume::Step::Level(pct, muted) => State { kind: Kind::Volume, pct, muted, held: false, code: String::new() },
-                volume::Step::Held(pct, muted) => State { kind: Kind::Volume, pct, muted, held: true, code: String::new() },
-            });
-        }
+        ("volume", "up" | "down") => volume::step(how == "up", volume::STEP).map(|s| match s {
+            volume::Step::Level(pct, muted) => state(Kind::Volume, (pct, muted), false),
+            volume::Step::Held(pct, muted) => state(Kind::Volume, (pct, muted), true),
+        }),
         ("volume", "mute") => {
-            sys::run_ok("wpctl", &["set-mute", SINK, "toggle"]);
+            volume::toggle_mute(false);
+            volume::get().map(|v| state(Kind::Volume, v, false))
         }
         ("mic", "mute") => {
-            sys::run_ok("wpctl", &["set-mute", SOURCE, "toggle"]);
+            volume::toggle_mute(true);
+            sys::mic().map(|v| state(Kind::Mic, v, false))
         }
-        ("brightness", "up") => {
-            sys::run_ok("brightnessctl", &["-q", "set", "5%+"]);
+        ("brightness", "up" | "down") => {
+            // (never all the way to black: see `light`)
+            let to = (light::get()? + if how == "up" { 5.0 } else { -5.0 }).clamp(0.0, 100.0);
+            light::set(to);
             volume::click();
+            sys::brightness().map(|v| state(Kind::Brightness, (v, false), false))
         }
-        // never all the way to black: a 0 backlight looks like a dead screen
-        ("brightness", "down") => {
-            sys::run_ok("brightnessctl", &["-q", "--min-value=1", "set", "5%-"]);
-            volume::click();
-        }
-        _ => return None,
-    }
-    match what {
-        "volume" => parse_wpctl(&sys::output("wpctl", &["get-volume", SINK])).map(|(pct, muted)| State { kind: Kind::Volume, pct, muted, held: false, code: String::new() }),
-        "mic" => parse_wpctl(&sys::output("wpctl", &["get-volume", SOURCE])).map(|(pct, muted)| State { kind: Kind::Mic, pct, muted, held: false, code: String::new() }),
-        _ => parse_brightnessctl(&sys::output("brightnessctl", &["-m"])).map(|pct| State { kind: Kind::Brightness, pct, muted: false, held: false, code: String::new() }),
+        _ => None,
     }
 }
 
-/// "Volume: 0.45" / "Volume: 0.45 [MUTED]" → (45, muted)
-fn parse_wpctl(s: &str) -> Option<(u8, bool)> {
-    let v: f64 = s.split_whitespace().nth(1)?.parse().ok()?;
-    Some(((v * 100.0).round().clamp(0.0, 255.0) as u8, s.contains("[MUTED]")))
-}
-
-/// "intel_backlight,backlight,1200,50%,2400" → 50
-fn parse_brightnessctl(s: &str) -> Option<u8> {
-    let line = s.lines().next()?;
-    line.split(',').nth(3)?.trim().trim_end_matches('%').parse().ok()
+/// What a message to the popup asks to show: a key press ("do volume up"), which it does
+/// first, or a value to show as it is.
+fn incoming(msg: &str) -> Option<State> {
+    match msg.strip_prefix("do ") {
+        Some(press) => press.split_once(' ').and_then(|(what, how)| change(what, how)),
+        None => State::decode(msg),
+    }
 }
 
 fn socket_path() -> PathBuf {
@@ -200,12 +197,16 @@ fn socket_path() -> PathBuf {
     }
 }
 
+/// Send `msg` to the popup that's on screen; false when there's none.
+fn tell(msg: &str) -> bool {
+    UnixDatagram::unbound().and_then(|s| s.send_to(msg.as_bytes(), socket_path())).is_ok()
+}
+
 /// Hand the value to a popup that's already up, or become the popup.
 fn show(first: State, cfg: &Config) -> Res<()> {
     let path = socket_path();
     let msg = first.encode();
-    let client = UnixDatagram::unbound()?;
-    if client.send_to(msg.as_bytes(), &path).is_ok() {
+    if tell(&msg) {
         return Ok(());
     }
     let _ = std::fs::remove_file(&path); // stale, from a popup that was killed
@@ -213,7 +214,7 @@ fn show(first: State, cfg: &Config) -> Res<()> {
         Ok(s) => s,
         // another key press won the race to become the popup: hand it our value instead
         Err(_) => {
-            let _ = client.send_to(msg.as_bytes(), &path);
+            tell(&msg);
             return Ok(());
         }
     };
@@ -255,31 +256,34 @@ fn show(first: State, cfg: &Config) -> Res<()> {
     let mut buf = [0u8; 64];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let got = if left.is_zero() {
-            None
-        } else {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let mut got = vec![];
+        if !left.is_zero() {
             server.set_read_timeout(Some(left))?;
-            server.recv(&mut buf).ok()
-        };
-        let got = match got {
-            Some(n) => Some(n),
-            None => {
-                // time's up. Stop taking new presses, but catch one that slipped in meanwhile.
-                let _ = std::fs::remove_file(&path);
-                server.set_nonblocking(true)?;
-                match server.recv(&mut buf) {
-                    Ok(n) => match UnixDatagram::bind(&path) {
-                        Ok(s) => {
-                            server = s;
-                            Some(n)
-                        }
-                        Err(_) => break,
-                    },
-                    Err(_) => break,
-                }
+            got.extend(server.recv(&mut buf).ok().map(|n| text(&buf[..n])));
+        }
+        if got.is_empty() {
+            // time's up. Stop taking new presses, but do the ones that slipped in meanwhile.
+            let _ = std::fs::remove_file(&path);
+            server.set_nonblocking(true)?;
+            while let Ok(n) = server.recv(&mut buf) {
+                got.push(text(&buf[..n]));
             }
-        };
-        if let Some(s) = got.and_then(|n| State::decode(std::str::from_utf8(&buf[..n]).unwrap_or(""))) {
+            if got.is_empty() {
+                break;
+            }
+            server = match UnixDatagram::bind(&path) {
+                Ok(s) => s,
+                // a newer popup is up already: it shows them
+                Err(_) => {
+                    got.iter().for_each(|m| {
+                        tell(m);
+                    });
+                    break;
+                }
+            };
+        }
+        if let Some(s) = got.iter().filter_map(|m| incoming(m)).last() {
             st = s;
             deadline = Instant::now() + SHOW_FOR;
             // stay above anything that opened meanwhile (fullscreen video, a picker)
@@ -438,17 +442,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wpctl() {
-        assert_eq!(parse_wpctl("Volume: 0.45\n"), Some((45, false)));
-        assert_eq!(parse_wpctl("Volume: 0.30 [MUTED]\n"), Some((30, true)));
-        assert_eq!(parse_wpctl("Volume: 1.20"), Some((120, false)));
-        assert_eq!(parse_wpctl(""), None);
-    }
-
-    #[test]
-    fn brightnessctl() {
-        assert_eq!(parse_brightnessctl("intel_backlight,backlight,1200,50%,2400\n"), Some(50));
-        assert_eq!(parse_brightnessctl(""), None);
+    fn only_real_presses() {
+        assert!(known("volume", "up") && known("mic", "mute") && known("brightness", "down"));
+        assert!(!known("brightness", "mute") && !known("mic", "up") && !known("", ""));
+        // a value is only shown; a press it doesn't know does nothing
+        assert_eq!(incoming("volume 45 0 0").map(|s| s.pct), Some(45));
+        assert_eq!(incoming("do nonsense now"), None);
     }
 
     #[test]

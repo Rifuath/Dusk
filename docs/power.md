@@ -28,7 +28,10 @@
 - **Pickers are short-lived processes.** They exit when you close them, so they cost nothing.
   The clipboard recorder sleeps until X reports a new copy, and night light / battery checks ride
   on the bar's once-a-minute wake-up.
-  The volume/brightness popup is the same: it only exists for 1.5 s after a key press.
+  The volume/brightness popup is the same: it only exists for 1.5 s after a key press. While
+  it's up it makes the changes itself, over one connection to PipeWire and one to logind; so do
+  the sliders while their popup is open. No program is started for a step (`wpctl` alone took
+  ~9 ms each time).
 - **The GIF wallpaper does all its work up front.** Every frame is scaled once at start-up and
   stored on the X server, so showing a frame is just a background swap. Frames are merged to
   stay under `max_fps`, which keeps the animation's speed. The animation stops completely

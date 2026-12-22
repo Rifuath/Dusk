@@ -49,6 +49,8 @@ enum Msg {
     Sys(u8, String, String, u8, u8),
     Slow(Option<WifiStatus>, Option<Battery>, Option<(bool, Option<String>, Option<u8>)>, Option<u8>),
     Volume(Option<(u8, bool)>),
+    /// The screen's brightness changed (percent).
+    Light(Option<u8>),
     Media(Option<Media>),
     /// A frame of a long title scrolling by.
     Scroll,
@@ -266,7 +268,7 @@ fn run() -> Res<()> {
         });
     }
     // the charger in or out (the kernel says at once): the bar and the power thread look now
-    spawn_power_events(poke_tx.clone(), power_tx2);
+    spawn_power_events(tx.clone(), poke_tx.clone(), power_tx2);
     // Bluetooth devices connecting and going: the bar at once, and a notification
     sysbus::watch_bluetooth(poke_tx.clone());
     // Wi-Fi or wired connecting and going (after a wake it reconnects ~10 s later): at once
@@ -409,6 +411,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
             replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe) | replace(&mut st.kb, kb)
         }
         Msg::Volume(v) => replace(&mut st.vol, v),
+        Msg::Light(l) => replace(&mut st.light, l),
         Msg::Media(m) => {
             if m.as_ref().map(|m| &m.label) != st.media.as_ref().map(|m| &m.label) {
                 st.media_since = Some(std::time::Instant::now());
@@ -899,10 +902,10 @@ fn eco_on_battery(battery: bool) {
 }
 
 /// The kernel's device events (netlink uevents): when one is about a power supply (the charger
-/// going in or out, the battery's state), poke the bar and the power thread; a backlight
-/// change pokes the bar. Blocks in the
+/// going in or out, the battery's state), poke the bar and the power thread; when it's the
+/// backlight (keys, a slider, another program), the bar shows the new brightness. Blocks in the
 /// kernel between events: no polling.
-fn spawn_power_events(poke: Sender<()>, power: Sender<()>) {
+fn spawn_power_events(tx: Sender<Msg>, poke: Sender<()>, power: Sender<()>) {
     std::thread::spawn(move || {
         // SAFETY: plain socket calls on a socket we own; the buffer outlives each recv.
         let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::NETLINK_KOBJECT_UEVENT) };
@@ -926,12 +929,14 @@ fn spawn_power_events(poke: Sender<()>, power: Sender<()>) {
                 break;
             }
             let msg = &buf[..n as usize];
-            let power_event = is_event(msg, b"power_supply");
-            if power_event {
+            if is_event(msg, b"power_supply") {
                 let _ = power.send(());
+                if poke.send(()).is_err() {
+                    break;
+                }
             }
-            // brightness changed (keys, a slider, another program): the bar shows it too
-            if (power_event || is_event(msg, b"backlight")) && poke.send(()).is_err() {
+            // only the brightness: a slider sends many of these
+            if is_event(msg, b"backlight") && tx.send(Msg::Light(sys::brightness())).is_err() {
                 break;
             }
         }
@@ -1149,7 +1154,8 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
                         }
                         default = now;
                     }
-                    if (line.contains("sink") || line.contains("server")) && tx.send(Msg::Volume(sys::volume())).is_err() {
+                    // (not "sink-input": that's any app starting or stopping a sound)
+                    if (line.contains("on sink #") || line.contains("on server")) && tx.send(Msg::Volume(sys::volume())).is_err() {
                         return;
                     }
                 }
@@ -2062,21 +2068,15 @@ impl Bar {
             // ask first (a popup under the drive), then eject
             (Action::Drive(dev), 3) => self.ask_eject(st, dev, hit),
             (Action::Status, 1) => self.picker("quick", hit),
-            (Action::Status | Action::Volume, 3) => sys::spawn("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),
+            (Action::Status | Action::Volume, 3) => dusk_core::volume::toggle_mute(false),
             (Action::Status, 4) => sys::spawn("dusk-osd volume up"),
             (Action::Status, 5) => sys::spawn("dusk-osd volume down"),
             (Action::Volume, 1) => self.picker("audio", hit),
             // through dusk-osd: the same stop at 100 %, beep and popup as the keys
             (Action::Volume, 4) => sys::spawn("dusk-osd volume up"),
             (Action::Volume, 5) => sys::spawn("dusk-osd volume down"),
-            (Action::Brightness, 4) | (Action::Brightness, 1) => {
-                sys::spawn("brightnessctl -q set 5%+");
-                let _ = poke.send(());
-            }
-            (Action::Brightness, 5) | (Action::Brightness, 3) => {
-                sys::spawn("brightnessctl -q set 5%-");
-                let _ = poke.send(());
-            }
+            (Action::Brightness, 1 | 4) => sys::spawn("dusk-osd brightness up"),
+            (Action::Brightness, 3 | 5) => sys::spawn("dusk-osd brightness down"),
             (Action::Keyboard, 1 | 3) => {
                 if let Ok(k) = dusk_core::keyboard::next(&self.cfg.keyboard.layouts) {
                     st.kb = k;

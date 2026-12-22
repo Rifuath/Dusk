@@ -1102,12 +1102,12 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
 fn toggle_mute(st: &mut State, it: Item) -> bool {
     match it {
         Item::Vol => {
-            sys::run_ok("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+            dusk_core::volume::toggle_mute(false);
             st.vol = dusk_core::volume::get();
             true
         }
         Item::Mic => {
-            sys::run_ok("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]);
+            dusk_core::volume::toggle_mute(true);
             st.mic = sys::mic();
             true
         }
@@ -1158,10 +1158,10 @@ fn set_level(st: &mut State, it: Item, v: u8) -> bool {
             if st.light == Some(v) {
                 return false;
             }
-            sys::run_ok("brightnessctl", &["-q", "set", &format!("{v}%")]);
+            // (the bar hears of it from the kernel)
+            dusk_core::light::set(v as f64);
             dusk_core::volume::click();
             st.light = Some(v);
-            sys::poke_bar();
             true
         }
         _ => false,
