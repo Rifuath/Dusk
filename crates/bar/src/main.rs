@@ -1555,7 +1555,7 @@ impl Bar {
                 } else if !w.enabled {
                     pill(icons::WIFI_OFF, p.overlay1, "off".into())
                 } else if let Some(s) = &w.ssid {
-                    pill(icons::wifi(w.signal), tint(p.peach, None), truncate(s, 14))
+                    pill(icons::WIFI, tint(p.peach, None), truncate(s, 14))
                 } else {
                     pill(icons::WIFI_OFF, p.overlay1, "offline".into())
                 };
@@ -1606,7 +1606,7 @@ impl Bar {
             } else if !w.enabled || w.ssid.is_none() {
                 (icons::WIFI_OFF, p.overlay1)
             } else {
-                (icons::wifi(w.signal), own(p.peach))
+                (icons::WIFI, own(p.peach))
             };
             v.push((g.to_string(), c, String::new(), Action::Picker("wifi")));
         }
@@ -1785,7 +1785,14 @@ impl Bar {
                 let mut cx = x + 12.0;
                 for (g, c, t, a) in items {
                     let start = cx;
-                    cx += self.icon.draw(cr, g, cx, cy, *c);
+                    if g == icons::WIFI {
+                        // (as wide as the glyph, with the signal in its arcs)
+                        let (w, signal) = (self.icon.measure(cr, g).0, st.wifi.as_ref().map_or(0, |w| w.signal));
+                        ui::wifi(cr, &self.icon, (cx, cy), signal, *c, c.mix(cell, 0.68));
+                        cx += w;
+                    } else {
+                        cx += self.icon.draw(cr, g, cx, cy, *c);
+                    }
                     if !t.is_empty() {
                         cx += 5.0 + self.font.draw(cr, t, cx + 5.0, cy, p.text);
                     }
@@ -2417,6 +2424,8 @@ mod tests {
         let rang = |text: &str| Thing { snooze: Some(1), ..thing(What::Rang, text, "", None) };
         let song = |label: &str| Some(Media { playing: true, label: label.into() });
         let long = "Ghibli Music Ensemble - Tranquil Melodies";
+        // weak, fair, strong, not connected, off
+        let wifi = |i: usize| WifiStatus { enabled: i % 5 != 4, ssid: (i % 5 < 3).then(|| "Home".into()), signal: [35, 47, 73, 0, 0][i % 5], wired: false };
         let all = [
             (CtxShow::Next("Writing 7:30 PM".into(), false), vec![], None),
             (CtxShow::Idle, vec![], song("Nujabes - Feather")),
@@ -2443,7 +2452,7 @@ mod tests {
                     cpu: 5,
                     mem: "2.6G".into(),
                     disk: "118G".into(),
-                    wifi: Some(WifiStatus { enabled: true, ssid: Some("Home".into()), signal: 80, wired: false }),
+                    wifi: Some(wifi(i)),
                     bt: Some((true, None, None)),
                     vol: Some((200, false)),
                     bat: Some(Battery { percent: 100, charging: true }),

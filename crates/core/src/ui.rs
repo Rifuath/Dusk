@@ -243,6 +243,32 @@ pub fn speaker(cr: &Context, (cx, cy, r): (f64, f64, f64), pct: f64, mute: f64, 
     let _ = cr.restore();
 }
 
+/// Wi-Fi's three arcs from `x` on, as `font` draws its Wi-Fi glyph: one is a weak
+/// signal (0–100), two a fair one, three a strong one, and the others are `dim`.
+pub fn wifi(cr: &Context, font: &Font, (x, cy): (f64, f64), signal: u8, c: Rgb, dim: Rgb) {
+    let _ = cr.save();
+    // the glyph's own grid: 24 to the font's size (points, at 96 dpi), the arcs around its tip
+    let unit = font.desc.size() as f64 / pango::SCALE as f64 * 96.0 / 72.0 / 24.0;
+    cr.translate(x.round() + 10.8 * unit, cy + 9.0 * unit);
+    cr.scale(unit, unit);
+    // up to -80 dBm is weak, from -67 dBm strong (NetworkManager's percent is 120 + dBm)
+    let lit = match signal {
+        0..=40 => 1,
+        41..=52 => 2,
+        _ => 3,
+    };
+    let (from, to) = (-PI / 2.0 - 0.6435, -PI / 2.0 + 0.6435);
+    for (i, (inner, outer)) in [(0.0, 6.0), (9.0, 12.0), (15.0, 18.0)].into_iter().enumerate() {
+        x::set(cr, if i < lit { c } else { dim });
+        cr.new_path();
+        cr.arc(0.0, 0.0, outer, from, to);
+        cr.arc_negative(0.0, 0.0, inner, to, from);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+    let _ = cr.restore();
+}
+
 /// A sun, `r` to each side: its rays grow with the brightness (`pct`), and it turns with it like
 /// a gear, half a tooth for every 5 %.
 pub fn sun(cr: &Context, (cx, cy, r): (f64, f64, f64), pct: f64, c: Rgb) {
