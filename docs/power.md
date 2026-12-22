@@ -72,7 +72,7 @@ full speed, nothing else changes) and off (the fans go back to Auto), and its �
 
 - CPU and GPU temperature and fan speed, live
 - **Performance:** Eco, Comfort, Sport, Turbo, and **Eco on battery** (switches to Eco when
-  the charger comes out, back to your mode when it goes in)
+  the charger comes out, back to your mode when it goes in; the “On battery” notification says so)
 - **Fans:** Auto, Silent, Basic, and **Cooler Boost** (full speed)
 - **Battery:** charge to full, or stop at 80 % or 60 % (kinder to a battery that's
   always plugged in)

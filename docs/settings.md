@@ -148,7 +148,8 @@ Older configs don't have the bar button yet: add **Quick settings** in Settings 
 - **Night light** makes the screen warmer by changing the screen's colour ramps (no extra
   program runs). Switch it from quick settings, or let it follow a schedule (Settings → Night &
   power: from / until and how warm). Switching it by hand lasts until the schedule flips next.
-- **Battery warnings** at 20 %, 10 % and 5 % while unplugged (the last two are urgent).
+- **Battery warnings** at 20 %, 10 % and 5 % while unplugged (the last two are urgent). A notification also says
+  when the charger comes out or goes in.
 - **Power saver** turns the compositor off, dims the screen to 40 % and picks the power-saver
   profile (if `power-profiles-daemon` is installed). It switches on by itself below 20 % (you
   choose the level) and off again when you plug in; switch it by hand from quick settings.

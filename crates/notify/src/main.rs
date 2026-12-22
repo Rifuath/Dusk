@@ -1114,7 +1114,7 @@ mod tests {
         };
         let all = [
             ("7-charging", power("Charging", "Battery at 64%", 1, "battery-good-charging"), false, Some(0.6)),
-            ("8-eco", power("Eco mode", "On battery: cooler and longer-lasting.", 1, "power-profile-power-saver"), false, Some(0.6)),
+            ("8-unplugged", power("On battery", "Battery at 84% · Eco mode", 1, "battery-good"), false, Some(0.6)),
             ("9-low", power("Battery at 20%", "Consider plugging in.", 1, "battery-caution"), false, Some(0.6)),
             ("10-critical", power("Battery at 5%", "Plug in now.", 2, "battery-caution"), false, None),
             ("1-ask", note("Pixel 8 wants to send 3 photos", "12.4 MB", 1, &ask), false, Some(0.6)),

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.98.0 | A notification when the charger comes out: “On battery” with the level, and that Eco mode came on when your laptop switches to it (one notification instead of the separate Eco one). It has the sound for things that are wrong |
 | 0.97.0 | Notifications: two falling notes instead of the chime when something's wrong: an error, a low battery (the laptop's or your earbuds'), Bluetooth disconnecting, anything urgent, and apps that ask for it (`sound-name`). Same switch and volume as the chime |
 | 0.96.2 | Timers and reminders ring no louder than at 100 %, also when the main volume is higher |
 | 0.96.1 | The song title stays on the bar beside a long reminder: the reminder gets shorter first, then the title (down to 12 letters, scrolling), then previous and next go. The pause button always stays. A timer that rang drops “: time is up” when it's tight, and a long name can't push “in 5 min” out any more |

@@ -622,10 +622,15 @@ fn spawn_power(cfg: Config, wake: Receiver<()>) {
             // MSI laptops: Eco on battery, the earlier mode back on AC
             let batt = sys::on_battery();
             if on_battery != Some(batt) {
-                eco_on_battery(batt);
-                // plugged in (not at start-up): say so, with the level
+                let eco = eco_on_battery(batt);
+                let pc = sys::battery().map(|b| format!("Battery at {}%", b.percent)).unwrap_or_default();
+                // unplugged, or in Eco mode since start-up: say so, with the level
+                if batt && (eco || on_battery == Some(false)) {
+                    let eco = if eco { " · Eco mode" } else { "" };
+                    sys::spawn(&format!("notify-send -a Power -i battery-good -t 3000 -h boolean:transient:true -h string:sound-name:power-unplug 'On battery' '{pc}{eco}'"));
+                }
+                // plugged in (not at start-up)
                 if on_battery == Some(true) && !batt {
-                    let pc = sys::battery().map(|b| format!("Battery at {}%", b.percent)).unwrap_or_default();
                     sys::spawn(&format!("notify-send -a Power -i battery-good-charging -t 3000 -h boolean:transient:true 'Charging' '{pc}'"));
                 }
                 on_battery = Some(batt);
@@ -879,10 +884,11 @@ fn spawn_updates_follow(tx: Sender<Msg>) {
 /// MSI laptops with msi-ec ("Eco on battery" in Fans & power): switch to Eco when the
 /// charger comes out (remembering the mode), and back when it goes in. Quietly does nothing
 /// until the Fans page has set up its helper (the first change there asks for the password).
-fn eco_on_battery(battery: bool) {
+/// True when it switched to Eco.
+fn eco_on_battery(battery: bool) -> bool {
     use dusk_core::msi;
     if !Config::load().power.eco_on_battery || !msi::driver_loaded() {
-        return;
+        return false;
     }
     let saved = sys::cache_dir().join("msi-mode-on-ac");
     let mode = msi::state().map(|s| s.mode).unwrap_or_default();
@@ -890,7 +896,7 @@ fn eco_on_battery(battery: bool) {
         if !mode.is_empty() && mode != "eco" && msi::set("mode", "eco", None).is_ok() {
             let _ = std::fs::create_dir_all(sys::cache_dir());
             let _ = std::fs::write(&saved, &mode);
-            sys::spawn("notify-send -a 'Fans & power' -t 3000 -h boolean:transient:true -i power-profile-power-saver 'Eco mode' 'On battery: cooler and longer-lasting.'");
+            return true;
         }
     } else if let Ok(prev) = std::fs::read_to_string(&saved) {
         let _ = std::fs::remove_file(&saved);
@@ -899,6 +905,7 @@ fn eco_on_battery(battery: bool) {
             let _ = msi::set("mode", prev, None);
         }
     }
+    false
 }
 
 /// The kernel's device events (netlink uevents): when one is about a power supply (the charger
