@@ -464,7 +464,7 @@ fn popup() -> Res<()> {
     let _ = xc.conn.flush();
     a.apply();
     if let Some((t, true)) = a.note {
-        sys::run_ok("notify-send", &["-a", "Music", "Music", &t]);
+        sys::run_ok("notify-send", &["-a", "Music", "-h", dusk_core::volume::ERROR_HINT, "Music", &t]);
     }
     Ok(())
 }
@@ -555,7 +555,7 @@ fn main() {
     };
     if let Err(e) = r {
         eprintln!("dusk-music: {e}");
-        sys::run_ok("notify-send", &["-a", "Music", "Music", &e]);
+        sys::run_ok("notify-send", &["-a", "Music", "-h", dusk_core::volume::ERROR_HINT, "Music", &e]);
         std::process::exit(1);
     }
 }
