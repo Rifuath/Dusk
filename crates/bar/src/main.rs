@@ -1562,7 +1562,8 @@ impl Bar {
         let mon = Action::Picker("monitor");
         let mut v = vec![];
         if names("cpu") {
-            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{}%", st.cpu), mon.clone()));
+            // always room for two digits: the pill is centred, so it would move with each one
+            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{:<3}", format!("{}%", st.cpu)), mon.clone()));
         }
         if names("mem") {
             v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), mon.clone()));
@@ -1999,13 +2000,15 @@ impl Bar {
             let (right, total_r) = lay(collect(&right));
             let right_start = w - GAP - total_r;
 
-            // the workspaces sit in the middle of the screen, with the rest of the centre
-            // around them; never over the right side
+            // CPU, memory and disk sit in the middle of the screen (without them, the workspaces),
+            // with the rest of the centre around them; never over the right side
+            let middle = ["sys", "workspaces"].iter().find_map(|m| center.iter().position(|n| n == m));
+            let middle = middle.map(|i| collect(&center[..i].to_vec()).len());
             let (center, total) = lay(collect(&center));
             let mut before = 0.0;
             let (mut from, mut len) = (0.0, total);
-            for (l, _, mw, g) in &center {
-                if matches!(l, Look::Workspaces) {
+            for (i, (_, _, mw, g)) in center.iter().enumerate() {
+                if Some(i) == middle {
                     (from, len) = (before + g, *mw);
                 }
                 before += g + mw;
@@ -2482,9 +2485,9 @@ mod tests {
                     ctx,
                     plans,
                     media,
-                    ws: vec![ws("1", false), ws("2", true)],
+                    ws: (1..=2 + i % 4).map(|n| ws(&n.to_string(), n == 2)).collect(),
                     clock: "08:09 PM".into(),
-                    cpu: 5,
+                    cpu: [5, 42][i % 2],
                     mem: "2.6G".into(),
                     disk: "118G".into(),
                     wifi: Some(wifi(i)),
@@ -2499,16 +2502,16 @@ mod tests {
                 cr.paint().unwrap();
                 cr.translate(0.0, step);
                 // nothing on top of anything else (the last one is too much for a small screen),
-                // and the workspaces in the middle
+                // and CPU, memory and disk in the middle
                 let mut spans = bar.spans.clone();
                 spans.sort_by(|a, b| a.0.total_cmp(&b.0));
                 assert!(w < 1920 && i == all.len() - 1 || spans.windows(2).all(|p| p[0].1 <= p[1].0), "{w}: {spans:?}");
-                let ws: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Workspace(_))).collect();
+                let sys: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Picker("monitor" | "storage"))).collect();
                 if w == 1920 {
                     // pause and part of the title are always there
                     let pause = bar.hits.iter().find(|h| matches!(h.action, Action::Media("play-pause")));
                     assert!(pause.is_none_or(|h| bar.spans.iter().any(|s| s.0 < h.x0 && s.1 >= h.x1 + 90.0)), "{i}: no title");
-                    assert!(((ws[0].x0 + ws[ws.len() - 1].x1) / 2.0 - w as f64 / 2.0).abs() <= 1.0);
+                    assert!(((sys[0].x0 + sys[sys.len() - 1].x1) / 2.0 - w as f64 / 2.0).abs() <= 1.0);
                 }
             }
             drop(cr);

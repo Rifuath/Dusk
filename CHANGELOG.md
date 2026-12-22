@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.0.2 | CPU, memory and disk are in the exact middle of the bar, with the workspaces to their left; before, the workspaces were in the middle. Without them in the centre the workspaces take the middle again |
 | 1.0.1 | The bar shows one timer and one reminder at most, the one that rang or ends first, with a number for the others: “4:12 Tea +2”. Files on their way and package jobs always keep their own chip; before, they could disappear behind the timers |
 | 1.0.0 | Music and a browser never play together, also with several tabs playing: a browser shows only one of its tabs to other programs, so Dusk now listens whether a paused one can still be heard and pauses its other tabs too, in any browser. Tabs of one browser may still play together. The play key brings back the last one |
 | 0.100.0 | The now-playing card has a line for what was paused when this one started, “Paused · Weightless”, with a button that plays it again: the two swap. With the keyboard (mod+g) h and l reach it too |
