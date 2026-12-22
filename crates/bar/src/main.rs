@@ -1386,7 +1386,14 @@ impl Bar {
                 if !things.is_empty() {
                     let first = things.remove(0);
                     let opens = if matches!(first.what, now::What::Drop | now::What::Kept) { "shelf" } else { "now" };
-                    return vec![(Look::Now(first, things), Some(Action::Picker(opens)))];
+                    let mut v = vec![(Look::Now(first, things), Some(Action::Picker(opens)))];
+                    // the running session stays, by its name alone
+                    if let CtxShow::Running(icon, text) = &st.ctx {
+                        let name = text.rsplit_once(" · ").map_or(text.as_str(), |(n, _)| n);
+                        let name = name.split_once(" › ").map_or(name, |(_, s)| s);
+                        v.insert(0, (Look::Context { icon: icon.clone(), color: p.accent, name: truncate(name, 40), quiet: String::new() }, Some(Action::Picker("ctx"))));
+                    }
+                    return v;
                 }
                 let quiet = if self.quiet() { p.subtext0 } else { p.mauve };
                 let at_rest = |icon: &str, color: Rgb, name: &str, after: &str| Look::Context { icon: icon.into(), color, name: truncate(name, 40), quiet: truncate(after, 32) };
@@ -2284,7 +2291,7 @@ mod tests {
         let Ok(out) = std::env::var("DUSK_PILL_PNG") else { return };
         let cfg = Config::load();
         let f = Font::new(&cfg.font);
-        let (w, h) = (560u16, cfg.bar.height as u16);
+        let (w, h) = (760u16, cfg.bar.height as u16);
         let bar = Bar {
             xc: Arc::new(Xc::connect().unwrap()),
             win: 0,
@@ -2325,7 +2332,9 @@ mod tests {
             (CtxShow::Idle, vec![thing(What::Class, "Academic Writing in 5 min", "", None)]),
             (CtxShow::Idle, vec![thing(What::Drop, "Drop to keep", "", None)]),
             (CtxShow::Idle, vec![rang.clone()]),
-            (CtxShow::Idle, vec![rang, tea, thing(What::Asking, "gimp · answer needed", "", None)]),
+            (CtxShow::Idle, vec![rang.clone(), tea.clone(), thing(What::Asking, "gimp · answer needed", "", None)]),
+            (CtxShow::Running(icons::NORMAL.into(), "College › Mathematics · 42 min".into()), vec![tea.clone()]),
+            (CtxShow::Running(icons::NORMAL.into(), "College › Foundational Mathematics 1 · 1 h 5 min".into()), vec![rang, tea, thing(What::Transfer, "3 photos", "62%", Some(62))]),
         ];
         let surf = x::new_surface(w, h * all.len() as u16);
         let cr = cairo::Context::new(&surf).unwrap();
@@ -2333,15 +2342,24 @@ mod tests {
         cr.paint().unwrap();
         for (ctx, things) in all {
             let st = State { ctx, plans: things, ..State::default() };
-            for (l, a) in bar.looks("context", &st) {
+            let looks = bar.looks("context", &st);
+            // a running session stays beside what runs; Normal makes way for it
+            if matches!(st.ctx, CtxShow::Running(..)) && !st.plans.is_empty() {
+                assert!(matches!(&looks[..], [(Look::Context { .. }, Some(Action::Picker("ctx"))), (Look::Now(..), Some(Action::Picker("now")))]));
+            } else {
+                assert_eq!(looks.len(), 1);
+            }
+            let mut x = 10.0;
+            for (l, a) in looks {
                 let mut hits = vec![];
-                bar.paint(&cr, 10.0, &l, a, &st, &mut hits);
+                bar.paint(&cr, x, &l, a, &st, &mut hits);
                 // the button is found before the pill under it, and both lie inside what's drawn
-                let end = 10.0 + bar.width(&cr, &l, &st);
-                assert!(hits.iter().all(|h| h.x0 >= 10.0 && h.x1 <= end + 0.5));
-                if st.plans.first().is_some_and(|t| t.snooze.is_some()) {
+                let end = x + bar.width(&cr, &l, &st);
+                assert!(hits.iter().all(|h| h.x0 >= x && h.x1 <= end + 0.5));
+                if matches!(&l, Look::Now(t, _) if t.snooze.is_some()) {
                     assert!(matches!(hits[0].action, Action::Snooze(1)));
                 }
+                x = end + GAP;
             }
             cr.translate(0.0, h as f64);
         }

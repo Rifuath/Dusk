@@ -10,7 +10,8 @@ the left of the bar) opens the menu.
 - **Normal** is no session: your usual folders, nothing moved. The bar says “Normal” (with
   the next class today, peach when it's on now); choosing Normal in the menu ends a session.
   While a timer, a transfer or an install runs, the same place on the bar shows that instead
-  ([Now](popups.md#now)); right-click it for this menu.
+  ([Now](popups.md#now)); right-click it for this menu. A running session stays, by its name,
+  with the timer beside it.
 - A **context** is a part of your life: *College*, *Work*. Making one makes its folder,
   `~/Context/College`. A **session** is something inside it you start again and again:
   *Mathematics*, *Physics*, a folder inside the context's:
