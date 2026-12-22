@@ -4,6 +4,8 @@
 //!   i           write one: "tea in 5 min", "call mum 6pm", "focus 25"     ⏎ add, Esc back
 //!   j k / ↑ ↓   move          ⏎ / click   pause a timer, tick off a reminder, open the rest
 //!   +           more time     x   stop it (u brings it back)              q Esc   close
+//!   e           edit a timer or reminder
+//!   1 2 3       on what rang: again in 5 min, in 1 hour, this time tomorrow
 //!
 //!   dusk-pick now --mode done|more --cmd ID      the buttons of its notification
 
@@ -24,8 +26,12 @@ use std::time::Duration;
 const W: f64 = 440.0;
 /// The list starts here, under the field and the day strip.
 const LIST: f64 = TOP + FIELD + 8.0 + STRIP + 8.0;
+/// Snoozing what rang, keys 1 2 3: (the button, how long, how it's said).
+const SNOOZE: [(&str, i64, &str); 3] = [("5 min", 5 * 60, "in 5 min"), ("1 hour", 3600, "in 1 hour"), ("Tomorrow", 24 * 3600, "this time tomorrow")];
 /// The buttons of the card for what rang: (its key, what it says). Enter's has no key.
-const BUTTONS: [(&str, &str); 2] = [("+", "5 min more"), ("", "Done")];
+const BUTTONS: [(&str, &str); 4] = [("1", SNOOZE[0].0), ("2", SNOOZE[1].0), ("3", SNOOZE[2].0), ("", "Done")];
+/// Writing again what's there: the field and what was understood.
+const EDIT_H: f64 = 188.0 + 12.0 + FOOT;
 const EMPTY_H: f64 = 372.0;
 const WRITE_H: f64 = 226.0 + 4.0 * ROW1 + 12.0 + FOOT;
 
@@ -38,13 +44,14 @@ const G_PKG: &str = "\u{f03d6}";
 const G_SCHOOL: &str = "\u{f0474}";
 const G_DAY: &str = "\u{f00ed}";
 const G_ADD: &str = "\u{f0415}";
+const G_EDIT: &str = "\u{f03eb}";
 
 const HINT: &str = "tea in 5 min, call mum 6pm";
 const EXAMPLES: [(&str, &str, &str); 4] = [(G_TIMER, "tea in 5 min", "timer"), (G_DAY, "dentist tomorrow 9:30", "reminder"), (G_FOCUS, "focus 25", "timer, no alerts"), (G_BELL, "report friday", "reminder, 9 in the morning")];
 
 const KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("1-9", "that one")]),
-    ("Now", &[("i", "add one"), ("⏎", "pause, tick off, open"), ("+", "more time"), ("x", "stop it"), ("u", "bring it back")]),
+    ("Now", &[("i", "add one"), ("⏎", "pause, tick off, open"), ("e", "edit it"), ("+", "more time"), ("1-3", "snooze what rang"), ("x", "stop it"), ("u", "bring it back")]),
     ("Anywhere", ui::ANYWHERE),
 ];
 
@@ -85,6 +92,8 @@ struct St {
     hot: Option<usize>,
     /// What you're writing, while you are.
     write: Option<String>,
+    /// The plan you're writing again, and its line as it was.
+    edit: Option<(u64, String)>,
     /// Pressed x on this package job once.
     armed: Option<u64>,
     note: Option<(String, Rgb)>,
@@ -151,7 +160,11 @@ impl St {
 
     fn height(&self, max: f64) -> f64 {
         if self.write.is_some() {
-            WRITE_H
+            if self.edit.is_some() {
+                EDIT_H
+            } else {
+                WRITE_H
+            }
         } else if self.items.is_empty() {
             EMPTY_H
         } else {
@@ -186,6 +199,23 @@ impl St {
         (0..BUTTONS.len()).find(|i| {
             let (bx, by, bw, bh) = Kit::hero_btn(W, 0.0, *i, BUTTONS.len());
             (bx..bx + bw).contains(&x) && (by..by + bh).contains(&y)
+        })
+    }
+
+    /// The lit row, when it's one that rang.
+    fn rung(&self) -> Option<&Plan> {
+        match self.items.get(self.sel) {
+            Some(Item::Plan(p)) if p.rang => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The plan being written again, as it is now.
+    fn edited(&self) -> Option<&Plan> {
+        let id = self.edit.as_ref()?.0;
+        self.items.iter().find_map(|i| match i {
+            Item::Plan(p) if p.id == id => Some(p),
+            _ => None,
         })
     }
 
@@ -256,9 +286,23 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
         (0, l) => format!("{l} later"),
         (r, l) => format!("{r} running, {l} later"),
     };
-    k.head(cr, W, G_TIMER, p.accent, "Now", &sub, &now::clock(now::local(st.now), &st.fmt));
     let text = st.write.as_deref().unwrap_or("");
-    k.field(cr, EDGE, TOP, W - EDGE * 2.0, G_ADD, text, HINT, if st.write.is_some() { FieldState::Typing } else { FieldState::Rest });
+    let field = if st.edit.is_some() { G_EDIT } else { G_ADD };
+    if let Some(old) = st.edited() {
+        let title = match old.kind {
+            Kind::Timer => "Edit timer",
+            Kind::Reminder => "Edit reminder",
+            Kind::Focus => "Edit focus",
+        };
+        let was = match old.paused {
+            Some(left) => format!("Paused with {} left", now::countdown(left)),
+            None => format!("Was {}", now::day_clock(now::local(old.at), now::local(st.now).date(), &st.fmt)),
+        };
+        k.head(cr, W, G_EDIT, p.accent, title, &was, "");
+    } else {
+        k.head(cr, W, G_TIMER, p.accent, "Now", &sub, &now::clock(now::local(st.now), &st.fmt));
+    }
+    k.field(cr, EDGE, TOP, W - EDGE * 2.0, field, text, HINT, if st.write.is_some() { FieldState::Typing } else { FieldState::Rest });
 
     if let Some(t) = &st.write {
         return paint_write(cr, k, st, t, h);
@@ -343,15 +387,22 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St, h: f64) -> Res<()> {
 
     let more;
     let (left, c, mut keys): (String, Rgb, Vec<(&str, &str)>) = match &st.items[st.sel] {
+        // what rang: the card shows its snooze keys, a row of the list can't
+        Item::Plan(pl) if pl.rang => {
+            let mut keys = vec![("⏎", "done"), ("x", "stop"), ("e", "edit")];
+            if !(hero && st.sel == 0) {
+                keys.push(("1-3", "snooze"));
+            }
+            (format!("Done with {}", pl.text), p.peach, keys)
+        }
         Item::Plan(pl) => {
             more = format!("{} min", step(pl));
-            let (say, key, c) = match (pl.rang, pl.paused, pl.kind) {
-                (true, ..) => ("Done with", "done", p.peach),
-                (_, _, Kind::Reminder) => ("Tick off", "done", p.peach),
-                (_, Some(_), _) => ("Go on with", "go on", p.accent),
+            let (say, key, c) = match (pl.paused, pl.kind) {
+                (_, Kind::Reminder) => ("Tick off", "done", p.peach),
+                (Some(_), _) => ("Go on with", "go on", p.accent),
                 _ => ("Pause", "pause", p.accent),
             };
-            (format!("{say} {}", pl.text), c, vec![("⏎", key), ("+", more.as_str()), ("x", "stop")])
+            (format!("{say} {}", pl.text), c, vec![("⏎", key), ("x", "stop"), ("e", "edit"), ("+", more.as_str())])
         }
         Item::Send(_) => ("Open LocalSend".into(), p.sky, vec![("⏎", "open")]),
         Item::Job(j) if st.armed == Some(j.id) => ("Press again to stop it".into(), p.red, vec![("x", "stop")]),
@@ -400,8 +451,11 @@ fn paint_write(cr: &cairo::Context, k: &Kit, st: &St, t: &str, h: f64) -> Res<()
             k.two(cr, 64.0, cy, W - EDGE - 64.0, if t.trim().is_empty() { "What, and when?" } else { "When?" }, "A time, a day, or how long", RowState::Rest);
         }
     }
-    k.caption(cr, EDGE, 212.0, "You can also write");
-    for (i, (icon, t, what)) in EXAMPLES.iter().enumerate() {
+    let editing = st.edit.is_some();
+    if !editing {
+        k.caption(cr, EDGE, 212.0, "You can also write");
+    }
+    for (i, (icon, t, what)) in EXAMPLES.iter().enumerate().filter(|_| !editing) {
         let y = 226.0 + i as f64 * ROW1;
         let row = RowState::of(false, st.hover == Some(i));
         k.row(cr, INSET, y, W - INSET * 2.0, ROW1, row);
@@ -412,11 +466,12 @@ fn paint_write(cr: &cairo::Context, k: &Kit, st: &St, t: &str, h: f64) -> Res<()
     }
     let (left, c) = match (&st.note, &plan) {
         (Some(n), _) => n.clone(),
+        (_, Some(pl)) if pl.kind == Kind::Reminder && editing => (format!("Saves for {}", at_day(pl, st).trim_start_matches("at ")), p.peach),
         (_, Some(pl)) if pl.kind == Kind::Reminder => (format!("Reminds you {}", at_day(pl, st)), p.peach),
-        (_, Some(pl)) => (format!("Starts {}", now::span(pl.at - pl.set)), p.accent),
+        (_, Some(pl)) => (format!("{} {}", if editing { "Saves, over in" } else { "Starts" }, now::span(pl.at - pl.set)), p.accent),
         _ => ("No time in it yet".into(), p.subtext0),
     };
-    k.foot(cr, W, h, &left, c, &[("⏎", "add"), ("Esc", "back")]);
+    k.foot(cr, W, h, &left, c, &[("⏎", if editing { "save" } else { "add" }), ("Esc", "back")]);
     Ok(())
 }
 
@@ -477,13 +532,38 @@ fn take_off(st: &mut St, k: &Kit, p: &Plan, said: &str) {
     }
 }
 
-/// `mins` more for a timer or reminder.
-fn add_time(st: &mut St, k: &Kit, p: &Plan, mins: i64) {
-    st.note = match now::more(p.id, mins * 60) {
-        Ok(()) => Some((format!("{mins} min more for {}", p.text), k.p.accent)),
+/// `secs` more for a timer or reminder.
+fn add_time(st: &mut St, k: &Kit, id: u64, secs: i64, said: String) {
+    st.note = match now::more(id, secs) {
+        Ok(()) => Some((said, k.p.accent)),
         Err(e) => failed(k, e),
     };
     sys::poke_bar();
+}
+
+/// Snooze number `n` (0, 1, 2) for what rang.
+fn snooze(st: &mut St, k: &Kit, p: &Plan, n: usize) {
+    let (_, secs, said) = SNOOZE[n];
+    add_time(st, k, p.id, secs, format!("{}: again {said}", p.text));
+}
+
+/// Enter in the edit field: put the new line in the plan's place.
+fn save_edit(st: &mut St, k: &Kit, text: &str, at: NaiveDateTime) {
+    let Some((id, was)) = st.edit.clone() else { return };
+    let Some(old) = st.edited() else {
+        // done or stopped meanwhile (from its notification)
+        (st.write, st.edit) = (None, None);
+        return;
+    };
+    match now::rewritten(old, &was, text, at).map(|new| now::replace(id, new)) {
+        Some(Ok(())) => {
+            (st.write, st.edit) = (None, None);
+            st.go_to(id);
+            sys::poke_bar();
+        }
+        Some(Err(e)) => st.note = failed(k, e),
+        None => st.note = Some(("Add a time: “6pm”, “in 5 min”, “friday”".into(), k.p.peach)),
+    }
 }
 
 /// Enter on the lit row. A command to run once the popup is gone, or None to stay.
@@ -507,7 +587,7 @@ fn act(st: &mut St, k: &Kit) -> Option<String> {
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let xc = std::sync::Arc::new(xc);
     let k = Kit::new(cfg);
-    let mut st = St { items: vec![], classes: classes_today(), sel: 0, hover: None, hot: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now: 0, fmt: cfg.bar.clock_format.clone() };
+    let mut st = St { items: vec![], classes: classes_today(), sel: 0, hover: None, hot: None, write: None, edit: None, armed: None, note: None, gone: None, scroll: 0.0, now: 0, fmt: cfg.bar.clock_format.clone() };
     st.refresh();
     let max_h = (xc.primary_monitor().h as f64 * 0.75).floor();
     let mut h = st.height(max_h);
@@ -556,8 +636,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 st.note = None;
                 match key {
                     Key::Char('c') if ctrl => break,
-                    Key::Escape => st.write = None,
-                    Key::Char('[') if ctrl => st.write = None,
+                    Key::Escape => (st.write, st.edit) = (None, None),
+                    Key::Char('[') if ctrl => (st.write, st.edit) = (None, None),
                     Key::Char('u') if ctrl => text.clear(),
                     Key::Char('w') if ctrl => {
                         let t = text.trim_end();
@@ -565,6 +645,10 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     Key::Backspace => {
                         text.pop();
+                    }
+                    Key::Enter if st.edit.is_some() => {
+                        let text = text.clone();
+                        save_edit(&mut st, &k, &text, ctx::now());
                     }
                     Key::Enter => match now::parse(text, ctx::now()) {
                         Some(p) => match now::add(p) {
@@ -606,7 +690,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     Key::Up | Key::Char('k') => st.sel = st.sel.saturating_sub(1),
                     Key::Char('g') | Key::Home => st.sel = 0,
                     Key::Char('G') | Key::End => st.sel = last,
+                    Key::Char(d @ '1'..='3') if st.rung().is_some() => {
+                        if let Some(p) = st.rung().cloned() {
+                            snooze(&mut st, &k, &p, d as usize - '1' as usize);
+                        }
+                    }
                     Key::Char(d @ '1'..='9') if (d as usize - '1' as usize) <= last => st.sel = d as usize - '1' as usize,
+                    Key::Char('e') => {
+                        if let Some(Item::Plan(p)) = st.items.get(st.sel).cloned() {
+                            let line = now::written(&p, now::unix(), &st.fmt);
+                            st.write = Some(line.clone());
+                            st.edit = Some((p.id, line));
+                            st.hover = None;
+                        }
+                    }
                     Key::Enter | Key::Char(' ' | 'l' | 'o') | Key::Right => {
                         then = act(&mut st, &k);
                         if then.is_some() {
@@ -615,7 +712,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     Key::Char('+' | '=') => {
                         if let Some(Item::Plan(p)) = st.items.get(st.sel).cloned() {
-                            add_time(&mut st, &k, &p, step(&p));
+                            let mins = step(&p);
+                            add_time(&mut st, &k, p.id, mins * 60, format!("{mins} min more for {}", p.text));
                         }
                     }
                     Key::Char('x') | Key::Delete => match st.items.get(st.sel).cloned() {
@@ -654,7 +752,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     4 => st.sel = st.sel.saturating_sub(1),
                     5 => st.sel = (st.sel + 1).min(last),
                     1 if st.write.is_some() => {
-                        if let Some(i) = example_at(py) {
+                        if let Some(i) = example_at(py).filter(|_| st.edit.is_none()) {
                             st.write = Some(EXAMPLES[i].1.into());
                         }
                     }
@@ -669,7 +767,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         st.sel = 0;
                         (st.note, st.gone, st.armed) = (None, None, None);
                         match (st.button_at(h, px, py), st.hero().cloned()) {
-                            (Some(0), Some(p)) => add_time(&mut st, &k, &p, 5),
+                            (Some(n), Some(p)) if n < SNOOZE.len() => snooze(&mut st, &k, &p, n),
                             _ => then = act(&mut st, &k),
                         }
                     }
@@ -691,7 +789,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Event::MotionNotify(e) => {
                 let (px, py) = (e.event_x as f64, e.event_y as f64);
-                st.hover = if st.write.is_some() { example_at(py) } else { st.row_at(h, px, py) };
+                st.hover = if st.write.is_some() { example_at(py).filter(|_| st.edit.is_none()) } else { st.row_at(h, px, py) };
                 st.hot = if st.write.is_some() { None } else { st.button_at(h, px, py) };
             }
             _ => {}
@@ -720,7 +818,7 @@ mod tests {
         let class = Upcoming { start: t + chrono::Duration::hours(3), end: t + chrono::Duration::hours(4), ctx: "College".into(), session: "Academic Writing".into(), icon: String::new(), reminders: true };
         let send = Transfer { title: "3 photos to Pixel 8".into(), detail: "2 of 3 · beach.jpg".into(), percent: Some(62), receiving: false };
         let now = plans[0].set + 48;
-        let mut st = St { items: vec![], classes: vec![class], sel: 0, hover: None, hot: None, write: None, armed: None, note: None, gone: None, scroll: 0.0, now, fmt: "%I:%M %p".into() };
+        let mut st = St { items: vec![], classes: vec![class], sel: 0, hover: None, hot: None, write: None, edit: None, armed: None, note: None, gone: None, scroll: 0.0, now, fmt: "%I:%M %p".into() };
         st.items = arrange(plans, vec![send], Some(job), &st.classes);
         st
     }
@@ -805,6 +903,12 @@ mod tests {
             st.sel = 6;
             st.follow(400.0);
             save(&st, "5-scrolled", 400.0);
+            st.sel = 4;
+            let line = now::written(match &st.items[4] { Item::Plan(p) => p, _ => panic!("a plan") }, st.now, &st.fmt);
+            st.edit = Some((match &st.items[4] { Item::Plan(p) => p.id, _ => 0 }, line.clone()));
+            st.write = Some(line);
+            save(&st, "7-edit", 2000.0);
+            (st.write, st.edit) = (None, None);
             st.items.clear();
             save(&st, "6-empty", 2000.0);
         }

@@ -119,10 +119,13 @@ pub fn span(secs: i64) -> String {
     }
 }
 
+fn twelve(bar_format: &str) -> bool {
+    ["%I", "%l", "%p", "%P", "%r"].iter().any(|f| bar_format.contains(f))
+}
+
 /// The time as your bar's clock writes it: "6:00 PM" or "18:00".
 pub fn clock(t: NaiveDateTime, bar_format: &str) -> String {
-    let twelve = ["%I", "%l", "%p", "%P", "%r"].iter().any(|f| bar_format.contains(f));
-    t.format(if twelve { "%-I:%M %p" } else { "%-H:%M" }).to_string()
+    t.format(if twelve(bar_format) { "%-I:%M %p" } else { "%-H:%M" }).to_string()
 }
 
 /// The same with its day unless that's today: "Tomorrow 9:30", "Fri 10:00", "20 Dec 9:00".
@@ -192,6 +195,25 @@ pub fn add(mut p: Plan) -> std::io::Result<u64> {
         }
         v.push(p.clone());
         p.id
+    })
+}
+
+/// Put `new` where the plan `id` is, under the same number.
+pub fn replace(id: u64, mut new: Plan) -> std::io::Result<()> {
+    edit(|v| {
+        let Some(i) = v.iter().position(|p| p.id == id) else { return };
+        let focus = new.kind == Kind::Focus;
+        // a focus that goes on keeps Do not disturb as it is
+        if focus && v[i].kind == Kind::Focus && !v[i].rang {
+            new.quiet = v[i].quiet;
+        } else {
+            let old = v[i].clone();
+            hand_on_quiet(v, &old);
+            v[i].quiet = false;
+            new.quiet = focus && quiet_on(v);
+        }
+        new.id = id;
+        v[i] = new;
     })
 }
 
@@ -265,6 +287,47 @@ fn hand_on_quiet(v: &mut [Plan], over: &Plan) {
 }
 
 // ------------------------------------------------------------------ understanding what you write
+
+/// "1 h 30 min 5 s", as `length` reads it.
+fn spelled(secs: i64) -> String {
+    let parts = [(secs / 3600, "h"), (secs / 60 % 60, "min"), (secs % 60, "s")];
+    parts.iter().filter(|p| p.0 > 0).map(|(n, u)| format!("{n} {u}")).collect::<Vec<_>>().join(" ")
+}
+
+/// A plan as you'd have written it, for editing it: `parse` reads it back. One that rang is
+/// offered again: a timer with its whole length, a reminder tomorrow.
+pub fn written(p: &Plan, now: i64, bar_format: &str) -> String {
+    let secs = if p.rang { p.at - p.set } else { p.left(now) }.max(1);
+    match p.kind {
+        Kind::Timer => format!("{} in {}", p.text, spelled(secs)),
+        Kind::Focus if p.text == "Focus" => format!("focus {}", spelled(secs)),
+        Kind::Focus => format!("focus {} {}", spelled(secs), p.text),
+        Kind::Reminder => {
+            let (t, today) = (local(p.at), local(now).date());
+            let day = match (t.date() - today).num_days() {
+                _ if p.rang || p.at <= now => "tomorrow".into(),
+                0 => "today".into(),
+                1 => "tomorrow".into(),
+                _ => t.format("%-d %b").to_string().to_lowercase(),
+            };
+            format!("{} {day} {}", p.text, t.format(if twelve(bar_format) { "%-I:%M%P" } else { "%H:%M" }))
+        }
+    }
+}
+
+/// What `old` becomes when its line `was` (from `written`) is changed to `text`. The same
+/// times keep its clock, so renaming doesn't start it again; a paused one stays paused.
+pub fn rewritten(old: &Plan, was: &str, text: &str, now: NaiveDateTime) -> Option<Plan> {
+    let mut new = parse(text, now)?;
+    if !old.rang && parse(was, now).is_some_and(|w| (w.kind, w.at - w.set) == (new.kind, new.at - new.set)) {
+        return Some(Plan { text: new.text, ..old.clone() });
+    }
+    if old.paused.is_some() && new.kind != Kind::Reminder {
+        new.paused = Some(new.at - new.set);
+        new.at = new.set;
+    }
+    Some(new)
+}
 
 /// "tea in 5 min", "call mum 6pm", "dentist tomorrow 9:30", "report friday", "focus 25".
 /// None when there's no time in it.
@@ -517,6 +580,32 @@ mod tests {
             Some(p) => format!("{} {}", p.text, local(p.at).format("%d %H:%M")),
             None => "-".into(),
         }
+    }
+
+    #[test]
+    fn what_is_saved_can_be_edited() {
+        for t in ["tea in 5 min", "in 90 min", "call mum 6pm", "dentist tomorrow 9:30", "report friday", "buy sun cream tomorrow", "focus 25", "focus 45 min essay", "focus on the essay 6pm", "gym 20 dec 7am", "read 5 min summary in 4 min", "check in in 1 h 30 min"] {
+            for fmt in ["%H:%M", "%I:%M %p"] {
+                let p = parse(t, now()).unwrap();
+                let w = written(&p, p.set, fmt);
+                let back = parse(&w, now()).unwrap_or_else(|| panic!("{t:?} as {w:?}"));
+                assert_eq!((back.kind, &back.text, back.at), (p.kind, &p.text, p.at), "{t:?} as {w:?}");
+                // one that rang can be saved as offered
+                let rang = Plan { rang: true, ..p };
+                assert!(rewritten(&rang, &written(&rang, rang.at, fmt), &written(&rang, rang.at, fmt), now()).is_some_and(|n| !n.rang), "{t:?}");
+            }
+        }
+        // a new name keeps the clock; a new time starts it; paused stays paused
+        let mut tea = Plan { id: 7, ..parse("tea in 5 min", now()).unwrap() };
+        tea.set -= 60;
+        let w = written(&tea, tea.at - 300, "%H:%M");
+        let n = rewritten(&tea, &w, "coffee in 5 min", now()).unwrap();
+        assert_eq!((n.text.as_str(), n.at, n.set), ("Coffee", tea.at, tea.set));
+        assert_eq!(rewritten(&tea, &w, "tea in 9 min", now()).unwrap().at - parse("tea in 9 min", now()).unwrap().at, 0);
+        tea.pause(tea.set + 60);
+        let n = rewritten(&tea, &written(&tea, tea.at, "%H:%M"), "tea in 2 min", now()).unwrap();
+        assert_eq!(n.paused, Some(120));
+        assert_eq!(rewritten(&tea, "tea in 5 min", "tea", now()), None);
     }
 
     #[test]

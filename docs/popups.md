@@ -127,8 +127,9 @@ one, written like you'd say it:
 | `report friday` | a reminder at 9 that morning |
 | `focus 25` | a timer with Do not disturb on until it ends |
 
-`⏎` pauses a timer, ticks off a reminder or opens the rest; `+` gives more time, `x` stops it
-and `u` brings it back.
+`⏎` pauses a timer, ticks off a reminder or opens the rest; `e` edits a timer or reminder, `+`
+gives more time, `x` stops it and `u` brings it back. On what rang, `1` `2` `3` (or the buttons on
+its card) set it again: in 5 minutes, in 1 hour, or this time tomorrow.
 
 - **On the bar**, the context (“Normal”) shows the most urgent one while something runs, with a
   thin line for how far it is and “+2” for the others. Click it for the list, right-click it for
