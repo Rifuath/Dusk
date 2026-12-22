@@ -128,6 +128,19 @@ pub fn battery() -> Option<Battery> {
     None
 }
 
+/// What the battery gives right now, in watts (None: plugged in, or there's none).
+pub fn battery_watts() -> Option<f64> {
+    if plugged_in() {
+        return None;
+    }
+    fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
+        let num = |f: &str| fs::read_to_string(e.path().join(f)).ok()?.trim().parse::<f64>().ok();
+        // in µW, or as µA and µV; some drivers count down with a minus
+        let w = num("power_now").map(|w| w / 1e6).or_else(|| Some(num("current_now")? * num("voltage_now")? / 1e12))?.abs();
+        (w > 0.1).then_some(w)
+    })
+}
+
 /// A charger (mains or USB power) is connected.
 pub fn plugged_in() -> bool {
     let Ok(dir) = fs::read_dir("/sys/class/power_supply") else { return false };

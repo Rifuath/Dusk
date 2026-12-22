@@ -1,5 +1,5 @@
-//! System monitor numbers (`dusk-pick monitor`): CPU, memory, GPU and network, each with the
-//! apps using most of it. Everything comes from /proc and sysfs as you (no root):
+//! System monitor numbers (`dusk-pick monitor`): CPU, memory, GPU and network, for the whole
+//! computer and for each app. Everything comes from /proc and sysfs as you (no root):
 //! - CPU and memory per app: /proc/<pid>/stat and smaps_rollup, grouped by program;
 //! - GPU (Intel, AMD…): each app's engine time in /proc/<pid>/fdinfo (DRM client stats);
 //!   the NVIDIA card is only asked (nvidia-smi) while it's awake, never woken for it;
@@ -11,30 +11,50 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// What's measured, as an index into `App::uses`.
+pub const CPU: usize = 0;
+pub const MEM: usize = 1;
+pub const GPU: usize = 2;
+pub const NET: usize = 3;
+
 /// An app (all its processes together) and how much it uses.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct App {
     pub name: String,
-    /// CPU and GPU: percent; memory: bytes; network: bytes per second.
-    pub value: f64,
+    /// CPU and GPU: percent of all of it; memory: bytes; network: bytes per second.
+    pub uses: [f64; 4],
     pub pids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Sample {
+    /// Every app, in no order.
+    pub apps: Vec<App>,
     pub cpu: f64,
-    pub cpu_top: Vec<App>,
+    /// Each thread of the CPU, percent.
+    pub threads: Vec<f64>,
+    /// °C
+    pub temp: Option<u32>,
+    pub load: f64,
+    /// What the battery gives, watts (None: plugged in).
+    pub watts: Option<f64>,
     pub mem_used: u64,
     pub mem_total: u64,
-    pub mem_top: Vec<App>,
+    /// In nobody's use; what's neither used nor free is cache.
+    pub mem_free: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
     /// The built-in GPU's busiest engine, percent (None: no stats here).
     pub gpu: Option<f64>,
-    pub gpu_top: Vec<App>,
+    /// Its engines that draw, and those for video.
+    pub gpu_draw: f64,
+    pub gpu_video: f64,
     /// The NVIDIA card: None = there isn't one; Some(None) = asleep; Some(Some(%)) = in use.
     pub nvidia: Option<Option<f64>>,
     pub rx: f64,
     pub tx: f64,
-    pub net_top: Vec<App>,
+    /// Down and up since the computer started.
+    pub net_total: u64,
 }
 
 struct Proc {
@@ -46,7 +66,8 @@ const MEM_EVERY: Duration = Duration::from_millis(2500);
 
 pub struct Sampler {
     at: Instant,
-    cpu: (u64, u64),
+    /// (idle, total) of the whole CPU, then of each thread
+    cpu: Vec<(u64, u64)>,
     procs: HashMap<u32, Proc>,
     /// (device, client id) -> engine nanoseconds by engine name
     gpu: HashMap<(String, String), (u32, HashMap<String, u64>)>,
@@ -86,20 +107,27 @@ fn pids() -> Vec<u32> {
     std::fs::read_dir("/proc").map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default()
 }
 
-/// (idle, total) jiffies from the "cpu" line of /proc/stat.
-fn cpu_times() -> (u64, u64) {
+/// (idle, total) jiffies from the "cpu" lines of /proc/stat: all of it, then each thread.
+fn cpu_times() -> Vec<(u64, u64)> {
     let s = std::fs::read_to_string("/proc/stat").unwrap_or_default();
-    let v: Vec<u64> = s.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
-    let idle = v.get(3).copied().unwrap_or(0) + v.get(4).copied().unwrap_or(0);
-    (idle, v.iter().take(8).sum())
+    s.lines()
+        .take_while(|l| l.starts_with("cpu"))
+        .map(|l| {
+            let v: Vec<u64> = l.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+            let idle = v.get(3).copied().unwrap_or(0) + v.get(4).copied().unwrap_or(0);
+            (idle, v.iter().take(8).sum())
+        })
+        .collect()
 }
 
-/// utime + stime of a process (fields 14 and 15, after the name in parentheses).
-fn proc_ticks(pid: u32) -> Option<u64> {
+/// utime + stime of a process (fields 14 and 15, after the name in parentheses), and whether
+/// it's a thread of the kernel (a flag in field 9).
+fn proc_ticks(pid: u32) -> Option<(u64, bool)> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &s[s.rfind(')')? + 2..];
     let f: Vec<&str> = rest.split_whitespace().collect();
-    Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+    let flags: u64 = f.get(6)?.parse().ok()?;
+    Some((f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?, flags & 0x0020_0000 != 0))
 }
 
 /// A process's memory, with what it shares (libraries, a browser's processes among themselves)
@@ -118,11 +146,14 @@ fn parse_pss(rollup: &str) -> Option<u64> {
     Some(rollup.lines().find_map(|l| l.strip_prefix("Pss:"))?.split_whitespace().next()?.parse::<u64>().ok()? * 1024)
 }
 
-fn meminfo() -> (u64, u64) {
+fn meminfo(out: &mut Sample) {
     let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let get = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 1024;
-    let total = get("MemTotal:");
-    (total.saturating_sub(get("MemAvailable:")), total)
+    out.mem_total = get("MemTotal:");
+    out.mem_used = out.mem_total.saturating_sub(get("MemAvailable:"));
+    out.mem_free = get("MemFree:");
+    out.swap_total = get("SwapTotal:");
+    out.swap_used = out.swap_total.saturating_sub(get("SwapFree:"));
 }
 
 /// Bytes received and sent on every interface but loopback.
@@ -186,6 +217,11 @@ pub fn parse_fdinfo(text: &str) -> Option<(String, String, HashMap<String, u64>)
     Some((dev?, id?, eng)).filter(|x| !x.2.is_empty())
 }
 
+/// Engines that play or record video ("video" on Intel, "dec" and "enc" on AMD).
+fn for_video(engine: &str) -> bool {
+    ["video", "dec", "enc", "jpeg", "vcn"].iter().any(|k| engine.starts_with(k))
+}
+
 /// The NVIDIA card: None without one; Some(false) while it sleeps.
 fn nvidia_awake() -> Option<bool> {
     for e in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
@@ -197,23 +233,19 @@ fn nvidia_awake() -> Option<bool> {
     None
 }
 
-/// The top `n` of `by` (name -> value, pids).
-fn top(by: HashMap<String, (f64, Vec<u32>)>, n: usize, min: f64) -> Vec<App> {
-    let mut v: Vec<App> = by.into_iter().filter(|(_, (x, _))| *x > min).map(|(name, (value, pids))| App { name, value, pids }).collect();
-    v.sort_by(|a, b| b.value.total_cmp(&a.value).then_with(|| a.name.cmp(&b.name)));
-    v.truncate(n);
-    v
-}
-
-impl Default for Sampler {
-    fn default() -> Self {
-        Self::new()
+/// Add `v` of measure `m` to an app.
+fn count(by: &mut HashMap<String, App>, name: &str, pid: u32, m: usize, v: f64) {
+    let a = by.entry(name.to_string()).or_insert_with(|| App { name: name.to_string(), ..Default::default() });
+    a.uses[m] += v;
+    if !a.pids.contains(&pid) {
+        a.pids.push(pid);
     }
 }
 
 impl Sampler {
-    /// Take the first readings (the first sample compares against these).
-    pub fn new() -> Sampler {
+    /// Take the first readings, which the next sample compares with. Only memory can be told
+    /// from them already.
+    pub fn start() -> (Sampler, Sample) {
         // SAFETY: plain sysconf queries.
         let (tck, ncpu, page) = unsafe { (libc::sysconf(libc::_SC_CLK_TCK) as f64, libc::sysconf(libc::_SC_NPROCESSORS_ONLN) as f64, libc::sysconf(libc::_SC_PAGESIZE) as u64) };
         let mut s = Sampler {
@@ -233,8 +265,8 @@ impl Sampler {
             ncpu: ncpu.max(1.0),
             page: page.max(1),
         };
-        let _ = s.sample();
-        s
+        let first = s.sample();
+        (s, first)
     }
 
     fn name(&mut self, pid: u32) -> String {
@@ -249,41 +281,39 @@ impl Sampler {
 
         // ---- CPU
         let c = cpu_times();
-        let (di, dtot) = (c.0.saturating_sub(self.cpu.0), c.1.saturating_sub(self.cpu.1));
-        out.cpu = if dtot == 0 { 0.0 } else { 100.0 * (1.0 - di as f64 / dtot as f64) };
+        let mut busy = c.iter().zip(&self.cpu).map(|(new, old)| {
+            let (idle, all) = (new.0.saturating_sub(old.0), new.1.saturating_sub(old.1));
+            if all == 0 { 0.0 } else { (100.0 * (1.0 - idle as f64 / all as f64)).max(0.0) }
+        });
+        out.cpu = busy.next().unwrap_or(0.0);
+        out.threads = busy.collect();
         self.cpu = c;
+        out.temp = crate::msi::cpu_temp();
+        out.load = std::fs::read_to_string("/proc/loadavg").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
+        out.watts = crate::sys::battery_watts();
         let all = pids();
-        let mut cpu_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
-        let mut mem_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
+        let mut by: HashMap<String, App> = HashMap::new();
         let mut procs = HashMap::new();
         if self.mem_at.elapsed() >= MEM_EVERY {
             self.mem.clear();
             self.mem_at = Instant::now();
         }
         for &pid in &all {
-            let Some(t) = proc_ticks(pid) else { continue };
-            let name = self.name(pid);
+            let Some((t, kernel)) = proc_ticks(pid) else { continue };
+            let name = if kernel { "kernel".to_string() } else { self.name(pid) };
             if let Some(old) = self.procs.get(&pid) {
                 let pct = t.saturating_sub(old.ticks) as f64 / self.tck / dt * 100.0 / self.ncpu;
-                let e = cpu_by.entry(name.clone()).or_default();
-                e.0 += pct;
-                e.1.push(pid);
+                count(&mut by, &name, pid, CPU, pct);
             }
             let mem = *self.mem.entry(pid).or_insert_with(|| proc_mem(pid, self.page).unwrap_or(0));
-            if mem > 0 {
-                let e = mem_by.entry(name).or_default();
-                e.0 += mem as f64;
-                e.1.push(pid);
-            }
+            count(&mut by, &name, pid, MEM, mem as f64);
             procs.insert(pid, Proc { ticks: t });
         }
         self.names.retain(|p, _| procs.contains_key(p));
         self.mem.retain(|p, _| procs.contains_key(p));
         self.drm_fds.retain(|p, _| procs.contains_key(p));
         self.procs = procs;
-        out.cpu_top = top(cpu_by, 3, 0.05);
-        (out.mem_used, out.mem_total) = meminfo();
-        out.mem_top = top(mem_by, 3, 0.0);
+        meminfo(&mut out);
 
         // ---- GPU: every app's DRM engine time
         let mut gpu_now: HashMap<(String, String), (u32, HashMap<String, u64>)> = HashMap::new();
@@ -302,7 +332,6 @@ impl Sampler {
         }
         if !gpu_now.is_empty() {
             let mut engines: HashMap<String, u64> = HashMap::new();
-            let mut gpu_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
             for (k, (pid, eng)) in &gpu_now {
                 let Some((_, old)) = self.gpu.get(k) else { continue };
                 let mut busiest = 0u64;
@@ -312,12 +341,12 @@ impl Sampler {
                     busiest = busiest.max(d);
                 }
                 let name = self.names.get(pid).cloned().unwrap_or_else(|| app_name(*pid));
-                let e = gpu_by.entry(name).or_default();
-                e.0 += busiest as f64 / (dt * 1e9) * 100.0;
-                e.1.push(*pid);
+                count(&mut by, &name, *pid, GPU, busiest as f64 / (dt * 1e9) * 100.0);
             }
-            out.gpu = Some((engines.values().copied().max().unwrap_or(0) as f64 / (dt * 1e9) * 100.0).min(100.0));
-            out.gpu_top = top(gpu_by, 3, 0.05);
+            let busiest = |of: &dyn Fn(&str) -> bool| (engines.iter().filter(|(e, _)| of(e)).map(|(_, ns)| *ns).max().unwrap_or(0) as f64 / (dt * 1e9) * 100.0).min(100.0);
+            out.gpu = Some(busiest(&|_| true));
+            out.gpu_draw = busiest(&|e| !for_video(e));
+            out.gpu_video = busiest(&for_video);
         }
         self.gpu = gpu_now;
         // NVIDIA, only while awake, every 2 s at most (nvidia-smi is slow)
@@ -337,30 +366,27 @@ impl Sampler {
         out.rx = n.0.saturating_sub(self.net.0) as f64 / dt;
         out.tx = n.1.saturating_sub(self.net.1) as f64 / dt;
         self.net = n;
+        out.net_total = n.0 + n.1;
         let ss = std::process::Command::new("ss").args(["-tinpH"]).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let mut socks = HashMap::new();
-        let mut net_by: HashMap<String, (f64, Vec<u32>)> = HashMap::new();
         for (key, bytes, pid) in parse_ss(&ss) {
             if let Some(old) = self.socks.get(&key) {
                 let rate = bytes.saturating_sub(*old) as f64 / dt;
                 let name = self.names.get(&pid).cloned().unwrap_or_else(|| app_name(pid));
-                let e = net_by.entry(name).or_default();
-                e.0 += rate;
-                if !e.1.contains(&pid) {
-                    e.1.push(pid);
-                }
+                count(&mut by, &name, pid, NET, rate);
             }
             socks.insert(key, bytes);
         }
         self.socks = socks;
-        out.net_top = top(net_by, 3, 100.0);
+        // a process that ended but wasn't collected yet uses nothing at all
+        out.apps = by.into_values().filter(|a| a.uses.iter().any(|v| *v > 0.0)).collect();
         out
     }
 }
 
 /// Programs the monitor won't end: the desktop itself.
 pub fn essential(name: &str) -> bool {
-    matches!(name, "Xorg" | "X" | "i3" | "picom" | "systemd" | "dbus-broker" | "dbus-daemon" | "pipewire" | "wireplumber" | "pipewire-pulse" | "NetworkManager" | "greetd" | "login" | "sudo" | "polkitd") || name.starts_with("dusk") || name.starts_with("kworker")
+    matches!(name, "kernel" | "Xorg" | "X" | "i3" | "picom" | "systemd" | "dbus-broker" | "dbus-daemon" | "pipewire" | "wireplumber" | "pipewire-pulse" | "NetworkManager" | "greetd" | "login" | "sudo" | "polkitd") || name.starts_with("dusk")
 }
 
 /// Ask an app to quit (SIGTERM to each of its processes that's yours).
@@ -415,12 +441,23 @@ mod tests {
 
     #[test]
     fn samples_add_up() {
-        let mut s = Sampler::new();
+        let (mut s, first) = Sampler::start();
+        assert!(first.mem_total > 0 && first.apps.iter().any(|a| a.uses[MEM] > 0.0), "memory is known at once");
         std::thread::sleep(std::time::Duration::from_millis(300));
         let x = s.sample();
         assert!((0.0..=100.0).contains(&x.cpu));
         assert!(x.mem_total > 0 && x.mem_used <= x.mem_total);
-        assert!(x.cpu_top.len() <= 3 && x.mem_top.len() == 3);
+        assert_eq!(x.threads.len(), s.ncpu as usize);
+        assert!(x.mem_free < x.mem_total && x.swap_used <= x.swap_total);
+        let me = x.apps.iter().find(|a| a.pids.contains(&std::process::id())).expect("this test is an app too");
+        assert!(me.uses[MEM] > 0.0);
+        // each process belongs to one app
+        let mut pids: Vec<u32> = x.apps.iter().flat_map(|a| a.pids.clone()).collect();
+        let n = pids.len();
+        pids.sort_unstable();
+        pids.dedup();
+        assert_eq!(pids.len(), n);
+        assert!(for_video("video-enhance") && for_video("dec") && !for_video("render"));
         assert!(essential("Xorg") && essential("dusk-bar") && !essential("firefox"));
     }
 }

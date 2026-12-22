@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.2.0 | A new system monitor (mod+m): CPU, memory, graphics and network are four tiles, the chosen one gets a big graph, and one list has every app with what it uses of all four; before, each had its own three apps. The lit app’s part of the graph is filled in. New: the temperature, each CPU thread, what the battery gives, cache, swap, and a line that says what’s wrong and which app uses the most. Clicking memory on the bar opens it on memory. The list no longer jumps while you move in it |
 | 1.1.1 | The system monitor no longer counts memory twice: what an app’s processes share with each other is divided among them. An app with many processes, such as a browser, showed too much |
 | 1.1.0 | Drag files out of the shelf into another app: the tile you grab, or all the marked ones when it’s one of them. The app gets a copy and the files stay on the shelf; Esc, or letting go where nothing takes files, brings the shelf back. A tile is marked when the button is let go, not when it’s pressed |
 | 1.0.2 | CPU, memory and disk are in the exact middle of the bar, with the workspaces to their left; before, the workspaces were in the middle. Without them in the centre the workspaces take the middle again |

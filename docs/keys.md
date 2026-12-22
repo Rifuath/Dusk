@@ -31,7 +31,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+i` | packages: search, install, uninstall (installs keep going in the background) |
 | `mod+u` | updates waiting (and the Arch news to read first): the Packages popup's Updates view |
 | `mod+Shift+p` | passwords (Bitwarden): search, copy, type them in |
-| `mod+m` | system monitor: CPU, memory, GPU, network and the apps using them (`b` in it: btop; also: click CPU or memory on the bar) |
+| `mod+m` | system monitor: CPU, memory, graphics, network (`1`–`4` in it) and every app with what it uses of them (`b`: btop; also: click CPU or memory on the bar) |
 | `mod+Shift+d` | storage: clean up, what takes the space, the biggest files (also: click the disk on the bar) |
 | `mod+grave` | dropdown terminal (press again to hide) |
 | `mod+period` | emoji |

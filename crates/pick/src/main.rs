@@ -345,6 +345,8 @@ pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
     let min_x = mon.x as i32 + 6;
     let max_x = mon.x as i32 + mon.w as i32 - w as i32 - 6;
     let x = (cx - w as i32 / 2).clamp(min_x, max_x.max(min_x));
+    // a tall popup on a small screen: its key line stays in sight
+    let y = y.min((mon.y as i32 + mon.h as i32 - h as i32 - 6).max(mon.y as i32));
     Rect { x: x as i16, y: y as i16, w, h }
 }
 

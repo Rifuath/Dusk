@@ -49,11 +49,18 @@
   Settings → Terminal). Press again to hide it; whatever runs in it keeps running, and it comes
   back on whichever workspace you're on. Works with kitty, alacritty, wezterm, xterm, urxvt
   and st.
-- **System monitor** (`mod+m`, or click CPU or memory on the bar): four cards with the last
-  minute as a graph: CPU, memory, GPU (the built-in card's busiest engine per app; the NVIDIA
-  card only while it's awake, never woken to ask) and network, each with the three apps using
-  most of it. `h j k l` move between apps, `x` twice asks one to quit (the desktop's own
-  programs can't be ended), `b` or Enter opens btop. It measures only while open.
+- **System monitor** (`mod+m`, or click CPU or memory on the bar, which opens it on that one):
+  four tiles, CPU, memory, graphics and network, each with its last minute. The chosen one
+  (`1`–`4`, `h` `l`, `Tab`) gets the big graph and its facts: every CPU thread, temperature,
+  load and what the battery gives; cache, free memory and swap; drawing, video and the NVIDIA
+  card (never woken to ask); down, up and since start-up. Under it is every app with what it
+  uses of all four, sorted by the chosen one; `j` `k` move, and the lit app's part of the graph
+  is filled in. The order is the average of 5 seconds, and it stands still for 3 seconds after
+  you move. The line under the title says what's wrong ("Memory is nearly full: Firefox uses
+  the most"), with the bar's limits (CPU 70 and 90 %, memory 80 and 90 %) and from 90 °C.
+  `x` twice asks an app to quit (the desktop's own programs can't be ended), `b` or Enter
+  opens btop. It measures only while open. Traffic over QUIC (much of a browser's video) can't
+  be told apart per app without root: it's in "everything else".
 - **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
   can go, each with its size: Rust build folders (`l` opens them by project: tick each one's
   test builds or release build; test builds are ticked, release builds stay), old

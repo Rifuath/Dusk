@@ -1489,11 +1489,11 @@ impl Bar {
             // (calm draws these as one "sys" pill instead)
             "cpu" => {
                 let warn = calm.then(|| if st.cpu >= 90 { p.red } else { p.peach });
-                (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Picker("monitor")))
+                (pill(icons::CPU, tint(p.pink, warn), format!("{}%", st.cpu)), Some(Action::Picker("monitor cpu")))
             }
             "mem" => {
                 let warn = calm.then(|| if st.mem_pct >= 90 { p.red } else { p.peach });
-                (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Picker("monitor")))
+                (pill(icons::MEM, tint(p.green, warn), st.mem.clone()), Some(Action::Picker("monitor memory")))
             }
             "disk" => {
                 let warn = calm.then(|| if st.disk_pct >= 95 { p.red } else { p.peach });
@@ -1559,14 +1559,13 @@ impl Bar {
         // quiet unless high; colourful: CPU pink, memory green, disk peach
         let warn = |v: u8, hi: u8, top: u8, own: Rgb| if v >= top { p.red } else if v >= hi { p.peach } else if self.quiet() { p.subtext0 } else { own };
         let names = |n: &str| self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).any(|x| x == n);
-        let mon = Action::Picker("monitor");
         let mut v = vec![];
         if names("cpu") {
             // always room for two digits: the pill is centred, so it would move with each one
-            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{:<3}", format!("{}%", st.cpu)), mon.clone()));
+            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{:<3}", format!("{}%", st.cpu)), Action::Picker("monitor cpu")));
         }
         if names("mem") {
-            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), mon.clone()));
+            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), Action::Picker("monitor memory")));
         }
         if names("disk") {
             v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95, p.peach.mix(p.yellow, 0.5)), st.disk.clone(), Action::Picker("storage")));
@@ -2506,7 +2505,7 @@ mod tests {
                 let mut spans = bar.spans.clone();
                 spans.sort_by(|a, b| a.0.total_cmp(&b.0));
                 assert!(w < 1920 && i == all.len() - 1 || spans.windows(2).all(|p| p[0].1 <= p[1].0), "{w}: {spans:?}");
-                let sys: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Picker("monitor" | "storage"))).collect();
+                let sys: Vec<&Hit> = bar.hits.iter().filter(|h| matches!(h.action, Action::Picker("monitor cpu" | "monitor memory" | "storage"))).collect();
                 if w == 1920 {
                     // pause and part of the title are always there
                     let pause = bar.hits.iter().find(|h| matches!(h.action, Action::Media("play-pause")));
