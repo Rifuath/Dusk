@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.0.0 | Music and a browser never play together, also with several tabs playing: a browser shows only one of its tabs to other programs, so Dusk now listens whether a paused one can still be heard and pauses its other tabs too, in any browser. Tabs of one browser may still play together. The play key brings back the last one |
 | 0.100.0 | The now-playing card has a line for what was paused when this one started, “Paused · Weightless”, with a button that plays it again: the two swap. With the keyboard (mod+g) h and l reach it too |
 | 0.99.0 | One thing plays at a time: a song or video that starts pauses the one before (Music, a browser, any player). The bar, the card and the lock screen stay on the one playing. Two tabs in Firefox need Firefox's own switch, see docs/popups.md |
 | 0.98.2 | The media keys, the bar's buttons, quick settings and the lock screen all go to the player the bar shows: the last one you started or paused. Before, they took the first by name, so a paused video in Firefox came before the song playing in Music (the keys need i3.conf rendered again by setup) |

@@ -1,5 +1,6 @@
 //! What's playing, one thing at a time: when a player (Music, a browser, Spotify…) starts, the
 //! others are paused. The bar shows that one, and `sys::player_file` names it for the media keys.
+//! Tabs of one browser may play together: those are the browser's own business.
 //!
 //! It wakes only when a player says something changed, comes or goes. (`playerctl --follow` can't
 //! do this: it says nothing when the player that played goes and the paused one is left.)
@@ -7,6 +8,7 @@
 use crate::{Media, Msg};
 use dusk_core::sys;
 use std::collections::HashMap;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 use zbus::blocking::{connection::Builder, fdo::DBusProxy, MessageIterator};
@@ -46,6 +48,48 @@ fn choose<'a>(now: &'a [Player], before: &[String], shown: &str) -> Option<(&'a 
     now.iter().find(|p| p.name == shown).or_else(|| now.iter().find(|p| p.playing)).or(now.first()).map(|p| (p, false))
 }
 
+/// The streams that are open for the process `pid` or one it started (a browser's sound can come
+/// from a child). `inputs`: pactl's list; `parent`: the process that started one.
+fn streams(inputs: &str, pid: u32, parent: impl Fn(u32) -> Option<u32>) -> Vec<u64> {
+    let of = |i: &serde_json::Value| {
+        let from = i["properties"]["application.process.id"].as_str().and_then(|p| p.parse().ok());
+        std::iter::successors(from, |p| parent(*p)).any(|p| p == pid)
+    };
+    let list: Vec<serde_json::Value> = serde_json::from_str(inputs).unwrap_or_default();
+    list.iter().filter(|i| i["corked"] == false && of(i)).filter_map(|i| i["index"].as_u64()).collect()
+}
+
+/// Can you hear the process `pid`? It listens, since a stream can stay open and silent for a while.
+fn sounds(pid: u32) -> bool {
+    // "pid (name with spaces) S ppid …"
+    let parent = |p: u32| std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?.rsplit(')').next()?.split_whitespace().nth(1)?.parse().ok();
+    streams(&sys::output("pactl", &["-f", "json", "list", "sink-inputs"]), pid, parent).iter().any(|i| {
+        let heard = Command::new("timeout").args(["0.3", "parec", "--raw", "--latency-msec=20", &format!("--monitor-stream={i}")]).stderr(Stdio::null()).output();
+        heard.is_ok_and(|o| o.stdout.iter().any(|b| *b != 0))
+    })
+}
+
+/// Pause a player, and all of it. A browser shows only one of its tabs, so one that's paused can
+/// still be heard: then that tab is stopped, which pauses it and takes it off the browser's list,
+/// and the next one shows up. The last one is only paused, for the play key.
+fn hush(p: &Player) {
+    let ctl = |what: &str| sys::run_ok("playerctl", &["-p", &p.name, what]);
+    ctl("pause");
+    let bus = "org.freedesktop.DBus";
+    let pid = sys::output("busctl", &["--user", "call", bus, "/org/freedesktop/DBus", bus, "GetConnectionUnixProcessID", "s", &format!("org.mpris.MediaPlayer2.{}", p.name)]);
+    let Ok(pid) = pid.trim_start_matches("u ").parse() else { return };
+    // (a call can be heard too, and it's no player: then the browser runs out of tabs to stop)
+    for _ in 0..20 {
+        // what was on its way to the speakers
+        std::thread::sleep(Duration::from_millis(300));
+        if !sounds(pid) || !ctl("stop") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        ctl("pause");
+    }
+}
+
 pub fn watch(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(sys::cache_dir());
@@ -53,18 +97,20 @@ pub fn watch(tx: Sender<Msg>) {
         let mut before: Vec<String> = vec![];
         let mut look = || {
             let now = players();
+            let playing = |all: &[Player]| all.iter().filter(|p| p.playing).map(|p| p.name.clone()).collect();
             let top = choose(&now, &before, &shown);
-            if let Some((p, started)) = top {
-                if p.name != shown {
-                    shown = p.name.clone();
-                    let _ = std::fs::write(sys::player_file(), &shown);
-                }
-                for other in now.iter().filter(|o| started && o.playing && o.name != p.name) {
-                    sys::run_ok("playerctl", &["-p", &other.name, "pause"]);
-                }
+            before = playing(&now);
+            if let Some((p, _)) = top.filter(|(p, _)| p.name != shown) {
+                shown = p.name.clone();
+                let _ = std::fs::write(sys::player_file(), &shown);
             }
-            before = now.iter().filter(|p| p.playing).map(|p| p.name.clone()).collect();
-            tx.send(Msg::Media(top.map(|(p, _)| Media { playing: p.playing, label: p.label.clone() }))).is_ok()
+            let ok = tx.send(Msg::Media(top.map(|(p, _)| Media { playing: p.playing, label: p.label.clone() }))).is_ok();
+            if let Some((p, true)) = top {
+                now.iter().filter(|o| o.name != p.name).for_each(hush);
+                // a tab that couldn't be paused didn't just start
+                before = playing(&players());
+            }
+            ok
         };
         loop {
             match changes() {
@@ -128,6 +174,20 @@ mod tests {
         assert!(parse("mpv\tStopped\tMarconi Union\tWeightless").is_none());
         assert!(parse("mpv\tPlaying").is_none());
         assert!(parse("").is_none());
+    }
+
+    #[test]
+    fn open_streams() {
+        let list = r#"[{"index":1,"corked":true,"properties":{"application.process.id":"42"}},
+            {"index":2,"corked":false,"properties":{"application.process.id":"42"}},
+            {"index":3,"corked":false,"properties":{"application.process.id":"90"}},
+            {"index":4,"corked":false,"properties":{"application.process.id":"7"}},
+            {"index":5,"corked":false,"properties":{"application.name":"Music"}}]"#;
+        // 90 is a child's child of 42
+        let parent = |p: u32| [(90, 80), (80, 42), (42, 1), (7, 1)].iter().find(|(c, _)| *c == p).map(|(_, up)| *up);
+        assert_eq!(streams(list, 42, parent), [2, 3]);
+        assert_eq!(streams(list, 7, parent), [4]);
+        assert!(streams("", 42, parent).is_empty());
     }
 
     #[test]

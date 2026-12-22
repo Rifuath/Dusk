@@ -346,9 +346,9 @@ background apps (`mod+t`): Enter opens it, `x` twice quits it.
 
 One thing plays at a time: a song or video that starts pauses the one before, in Music, a browser or
 any other player. The one before stays paused until you play it again; the
-now playing card has a line for it with a play button. Firefox shows only one of its tabs to other
-programs, so for two videos in Firefox turn on its own switch: `media.audioFocus.management` in
-`about:config`.
+now playing card has a line for it with a play button. Tabs of one browser may play together,
+and all of them are paused when Music or another program starts; the play key then brings back the
+last one.
 
 - **The player** is at the right: the cover (the one in the file, or `cover.jpg` or `folder.jpg` next to
   it; of a video, a picture from it), the buttons, the volume, and the sound as a wave: click it to go

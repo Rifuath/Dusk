@@ -803,7 +803,7 @@ fn follow_players(tx: Sender<Cmd>) {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let f: Vec<&str> = line.split('\t').collect();
                 let get = |i: usize| f.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
-                let t = Track { player: get(0), playing: get(1) == "Playing", artist: get(2), title: get(3), album: get(4), art: get(5) };
+                let t = Track { player: get(0), playing: get(1) == "Playing" && on_bar(&get(0)), artist: get(2), title: get(3), album: get(4), art: get(5) };
                 let gone = t.player.is_empty() || get(1) == "Stopped" || (t.title.is_empty() && t.artist.is_empty());
                 if tx.send(Cmd::Media(if gone { None } else { Some(t) })).is_err() {
                     return;
@@ -813,6 +813,15 @@ fn follow_players(tx: Sender<Cmd>) {
         let _ = c.wait();
         std::thread::sleep(Duration::from_secs(2));
     });
+}
+
+/// Is `player` the one the bar shows? It gets a second to see that it started. If not, it's a
+/// tab of a browser that shows up only because the bar is pausing them all.
+fn on_bar(player: &str) -> bool {
+    (0..20).any(|i| {
+        std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 50 }));
+        std::fs::read_to_string(sys::player_file()).is_ok_and(|p| p.trim() == player)
+    })
 }
 
 /// Does `t` play another song than the last one its player played? Pausing and playing the
