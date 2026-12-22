@@ -87,7 +87,6 @@ const G_SHOT: &str = "\u{f0e51}";
 const G_NIGHT: &str = "\u{f0594}";
 const G_NIGHT_OFF: &str = "\u{f05a8}";
 const G_SAVER: &str = "\u{f032a}";
-const G_SUN: &str = "\u{f00e0}";
 const G_MUSIC: &str = "\u{f075a}";
 const G_PREV: &str = "\u{f04ae}";
 const G_PLAY: &str = "\u{f040a}";
@@ -236,6 +235,8 @@ struct State {
     /// Where their sliders are drawn: on the way to `vol` and `light`, or under the mouse.
     vol_at: Glide,
     light_at: Glide,
+    /// The line across the speaker: 0 to 1 when it's muted.
+    mute_at: Glide,
     media: Option<Media>,
     /// Networks / devices for the details pages, filled in the background once one opens.
     nets: Vec<sources::Item>,
@@ -297,6 +298,7 @@ impl State {
             light,
             vol_at: Glide::at(vol.map_or(0.0, |v| v.0 as f64)),
             light_at: Glide::at(light.unwrap_or(0) as f64),
+            mute_at: Glide::at(vol.is_some_and(|v| v.1) as u8 as f64),
             media: media(None),
             nets: vec![],
             scanning: false,
@@ -321,7 +323,7 @@ impl State {
 impl State {
     /// Send the sliders to the volume and brightness they show, when those changed (keys, wheel).
     fn follow(&mut self) {
-        for (g, v) in [(&mut self.vol_at, self.vol.map(|v| v.0)), (&mut self.light_at, self.light)] {
+        for (g, v) in [(&mut self.vol_at, self.vol.map(|v| v.0)), (&mut self.light_at, self.light), (&mut self.mute_at, self.vol.map(|v| v.1 as u8))] {
             if let Some(v) = v.filter(|v| g.to().round() != *v as f64) {
                 g.go(v as f64);
             }
@@ -329,7 +331,7 @@ impl State {
     }
 
     fn gliding(&self) -> bool {
-        self.vol_at.moving() || self.light_at.moving()
+        [self.vol_at, self.light_at, self.mute_at].iter().any(Glide::moving)
     }
 
     /// sudo's password is for something about the running hotspot: an older Dusk started it, so
@@ -2404,22 +2406,21 @@ fn draw_tile(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (
 
 fn draw_slider(cr: &cairo::Context, k: &Kit, st: &State, it: Item, (x, y, w, h): (f64, f64, f64, f64)) {
     let p = &k.p;
-    let (glyph, val, at, muted, colour) = match it {
+    let (val, at, muted, colour) = match it {
         Item::Vol => {
             let (v, m) = st.vol.unwrap_or((0, true));
-            let g = match v {
-                _ if m || v == 0 => "\u{f0581}",
-                0..=33 => "\u{f057f}",
-                34..=66 => "\u{f0580}",
-                _ => "\u{f057e}",
-            };
-            (g, v, st.vol_at, m, if v > dusk_core::volume::SAFE { p.peach } else { p.accent })
+            (v, st.vol_at, m, if v > dusk_core::volume::SAFE { p.peach } else { p.accent })
         }
-        _ => (G_SUN, st.light.unwrap_or(0), st.light_at, false, p.yellow),
+        _ => (st.light.unwrap_or(0), st.light_at, false, p.yellow),
     };
     let cy = y + h / 2.0;
     fill_rounded(cr, x, y, w, h, RAD, k.card);
-    k.i.draw_centered(cr, glyph, x + 22.0, cy, if muted { k.quiet } else { colour });
+    let c = if muted { k.quiet } else { colour };
+    if it == Item::Vol {
+        ui::speaker(cr, (x + 22.0, cy, 8.0), at.now(), st.mute_at.now(), c, k.card);
+    } else {
+        ui::sun(cr, (x + 22.0, cy, 9.0), at.now(), c);
+    }
     let (t0, t1) = track(x::Rect { x: x as i16, y: y as i16, w: w as u16, h: h as u16 });
     k.level(cr, t0, cy, t1 - t0, at.now() / 100.0, if muted { p.overlay0 } else { colour }, true);
     k.right(cr, &if muted { "muted".to_string() } else { format!("{val} %") }, x + w - 12.0, cy, if muted { k.quiet } else { p.text });
@@ -2665,6 +2666,7 @@ mod tests {
             light: light.then_some(50),
             vol_at: Glide::at(40.0),
             light_at: Glide::at(50.0),
+            mute_at: Glide::at(0.0),
             media: media.then(|| Media { player: "spotify".into(), playing: true, title: "t".into(), artist: "a".into(), pos: 74.0, len: 230.0, at: Instant::now(), art: String::new(), pic: None }),
             nets: vec![],
             scanning: false,
@@ -2806,6 +2808,7 @@ mod tests {
         let (rows, h) = layout(&s);
         save(render(&k, &s, &rows, h as u16, (0, 0)).unwrap(), "1-main.png");
         s.vol = Some((120, false));
+        s.vol_at = Glide::at(120.0);
         save(render(&k, &s, &rows, h as u16, (6, 0)).unwrap(), "2-loud.png");
         s.nets = vec![net("Home"), net("Home 5G"), net("Library"), net("Cafe Corner")];
         for (n, (i, d, a)) in s.nets.iter_mut().zip([(3, "connected", true), (3, "saved", false), (2, "password", false), (1, "open", false)]) {

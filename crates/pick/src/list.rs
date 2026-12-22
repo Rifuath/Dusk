@@ -120,6 +120,7 @@ struct Ui {
     marks: sources::Marks,
     /// Audio: where the level's knob is drawn, and whether the mouse holds it.
     vol_at: Glide,
+    mute_at: Glide,
     drag: bool,
     /// The lit row's star, for clicks: (x, y, w, h).
     star_hit: Option<(f64, f64, f64, f64)>,
@@ -139,6 +140,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let h = height(&l, &spec);
     let w = spec.width;
     let rect = place(&xc, args, w, h);
+    let level = (kind == Kind::Audio).then(|| dusk_core::pulse::level(false)).flatten().unwrap_or((0.0, false));
     let mut ui = Ui {
         kind,
         k: Kit::new(cfg),
@@ -160,7 +162,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         search: false,
         tab: Tab::All,
         marks: if kind == Kind::Apps { sources::Marks::load() } else { Default::default() },
-        vol_at: Glide::at(dusk_core::pulse::level(false).filter(|_| kind == Kind::Audio).map_or(0.0, |v| v.0)),
+        vol_at: Glide::at(level.0),
+        mute_at: Glide::at(level.1 as u8 as f64),
         drag: false,
         star_hit: None,
         nvidia: match dusk_core::gpu::state() {
@@ -199,7 +202,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let mut next: Option<Msg> = None;
     let mut moved = std::time::Instant::now();
     loop {
-        let gliding = ui.vol_at.moving();
+        let gliding = ui.vol_at.moving() || ui.mute_at.moving();
         let Some(m) = next.take().or_else(|| wait(&rx, gliding, || Msg::Frame)) else { break };
         let mut redraw = true;
         let m = match m {
@@ -812,6 +815,9 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     if let Some((v, _)) = vol.filter(|(v, _)| ui.vol_at.to().round() != *v as f64) {
         ui.vol_at.go(v as f64);
     }
+    if let Some((_, m)) = vol.filter(|(_, m)| ui.mute_at.to() != *m as u8 as f64) {
+        ui.mute_at.go(m as u8 as f64);
+    }
     let surf = x::new_surface(ui.w, ui.h);
     let cr = cairo::Context::new(&surf)?;
     let (k, p) = (&ui.k, &ui.pal);
@@ -820,8 +826,7 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     k.frame(&cr, w, h);
     let on = ui.items.iter().find(|i| i.active).map(|i| i.label.clone());
     let icon = match ui.kind {
-        Kind::Audio if vol.is_some_and(|v| v.1) => "\u{f075f}",
-        Kind::Audio => "\u{f0580}",
+        Kind::Audio => "", // drawn: it moves
         Kind::Wifi => "\u{f05a9}",
         Kind::Bluetooth => "\u{f00af}",
         Kind::Apps => ic::APP,
@@ -834,6 +839,10 @@ fn paint_list(ui: &mut Ui) -> Res<cairo::ImageSurface> {
     };
     let right = vol.map(|(v, m)| if m { "Muted".to_string() } else { format!("{v} %") }).unwrap_or_default();
     k.head(&cr, w, icon, p.accent, ui.spec.title, &sub, &right);
+    if ui.kind == Kind::Audio {
+        let bg = k.disc(&cr, (40.0, 38.0, 20.0), p.accent, p.base);
+        ui::speaker(&cr, (40.0, 38.0, 10.0), ui.vol_at.now(), ui.mute_at.now(), p.accent, bg);
+    }
     if let Some(on) = ui.toggle {
         k.switch(&cr, w - EDGE - 36.0, 28.0, on);
     }
@@ -1104,6 +1113,7 @@ mod launcher_tests {
             tab: Tab::from(&marks.tab),
             marks,
             vol_at: Glide::at(0.0),
+            mute_at: Glide::at(0.0),
             drag: false,
             star_hit: None,
             nvidia: None,

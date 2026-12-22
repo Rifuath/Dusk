@@ -97,8 +97,8 @@ fn main() {
     }
     // where the bar starts from: it glides to the new value
     let before = match what {
-        "volume" => pulse::level(false).map(|v| v.0),
-        "brightness" => light::get(),
+        "volume" => pulse::level(false),
+        "brightness" => light::get().map(|v| (v, false)),
         _ => None,
     };
     let state = match what {
@@ -212,7 +212,7 @@ fn tell(msg: &str) -> bool {
 }
 
 /// Hand the value to a popup that's already up, or become the popup.
-fn show(first: State, before: Option<f64>, cfg: &Config) -> Res<()> {
+fn show(first: State, before: Option<(f64, bool)>, cfg: &Config) -> Res<()> {
     let path = socket_path();
     let msg = first.encode();
     if tell(&msg) {
@@ -261,20 +261,21 @@ fn show(first: State, before: Option<f64>, cfg: &Config) -> Res<()> {
 
     let mut st = first;
     let mut deadline = Instant::now() + SHOW_FOR;
-    let mut at = Glide::at(before.unwrap_or(st.pct as f64));
-    at.go(st.pct as f64);
-    draw(&xc, win, gc, &ui, &st, at.now())?;
+    let (pct, muted) = before.unwrap_or((st.pct as f64, st.muted));
+    let mut look = Look { at: Glide::at(pct), mute: Glide::at(muted as u8 as f64) };
+    look.go(&st);
+    draw(&xc, win, gc, &ui, &st, &look)?;
     let mut buf = [0u8; 64];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         let mut got = vec![];
         if !left.is_zero() {
-            let gliding = at.moving();
+            let gliding = look.at.moving() || look.mute.moving();
             server.set_read_timeout(Some(if gliding { FRAME.min(left) } else { left }))?;
             got.extend(server.recv(&mut buf).ok().map(|n| text(&buf[..n])));
             if gliding && got.is_empty() {
-                draw(&xc, win, gc, &ui, &st, at.now())?;
+                draw(&xc, win, gc, &ui, &st, &look)?;
                 continue;
             }
         }
@@ -302,19 +303,19 @@ fn show(first: State, before: Option<f64>, cfg: &Config) -> Res<()> {
         if let Some(s) = got.iter().filter_map(|m| incoming(m)).last() {
             // the same bar glides on; another one starts where it is
             if s.kind == st.kind {
-                at.go(s.pct as f64);
+                look.go(&s);
             } else {
-                at = Glide::at(s.pct as f64);
+                look = Look::at(&s);
             }
             st = s;
             deadline = Instant::now() + SHOW_FOR;
             // stay above anything that opened meanwhile (fullscreen video, a picker)
             xc.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-            draw(&xc, win, gc, &ui, &st, at.now())?;
+            draw(&xc, win, gc, &ui, &st, &look)?;
         }
         while let Some(e) = xc.conn.poll_for_event()? {
             if matches!(e, Event::Expose(_)) {
-                draw(&xc, win, gc, &ui, &st, at.now())?;
+                draw(&xc, win, gc, &ui, &st, &look)?;
             }
         }
     }
@@ -329,20 +330,33 @@ struct Ui {
     layouts: Vec<String>,
 }
 
+/// Where the bar and the icon are, on their way to a `State`.
+struct Look {
+    at: Glide,
+    /// 0 to 1: the line across the speaker.
+    mute: Glide,
+}
+
+impl Look {
+    fn at(st: &State) -> Look {
+        Look { at: Glide::at(st.pct as f64), mute: Glide::at(st.muted as u8 as f64) }
+    }
+
+    fn go(&mut self, st: &State) {
+        self.at.go(st.pct as f64);
+        self.mute.go(st.muted as u8 as f64);
+    }
+}
+
+/// The icons that don't move (the speaker and the sun are drawn).
 fn glyph(st: &State) -> &'static str {
     match st.kind {
+        Kind::Volume | Kind::Brightness => "",
         Kind::Keyboard => "\u{f030c}",
         Kind::Caps if st.muted => "\u{f033f}",
         Kind::Caps => "\u{f033e}",
-        Kind::Volume if st.muted || st.pct == 0 => "\u{f0581}",
-        Kind::Volume if st.pct <= 33 => "\u{f057f}",
-        Kind::Volume if st.pct <= 66 => "\u{f0580}",
-        Kind::Volume => "\u{f057e}",
         Kind::Mic if st.muted => "\u{f036d}",
         Kind::Mic => "\u{f036c}",
-        Kind::Brightness if st.pct <= 33 => "\u{f00de}",
-        Kind::Brightness if st.pct <= 66 => "\u{f00df}",
-        Kind::Brightness => "\u{f00e0}",
     }
 }
 
@@ -360,8 +374,8 @@ fn colour(p: &Palette, st: &State) -> Rgb {
     }
 }
 
-fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, at: f64) -> Res<()> {
-    let surf = render(ui, st, at)?;
+fn draw(xc: &Xc, win: Window, gc: Gcontext, ui: &Ui, st: &State, look: &Look) -> Res<()> {
+    let surf = render(ui, st, (look.at.now(), look.mute.now()))?;
     xc.put_surface(win, gc, &surf, 0, 0)?;
     xc.conn.flush()?;
     Ok(())
@@ -381,8 +395,8 @@ fn filled(pct: f64) -> f64 {
     }
 }
 
-/// `at`: how far its bar is, on its way to `st.pct`.
-fn render(ui: &Ui, st: &State, at: f64) -> Res<cairo::ImageSurface> {
+/// `at`, `mute`: how far its bar and the speaker's line are, on their way to `st`.
+fn render(ui: &Ui, st: &State, (at, mute): (f64, f64)) -> Res<cairo::ImageSurface> {
     let k = &ui.k;
     let p = &k.p;
     let (w, h) = (W as f64, H as f64);
@@ -392,7 +406,16 @@ fn render(ui: &Ui, st: &State, at: f64) -> Res<cairo::ImageSurface> {
     k.edge(&cr, 0.0, 0.0, w, h, ui::RADIUS, p.surface1, 1.5);
     let c = colour(p, st);
     let cy = h / 2.0;
-    k.circle(&cr, (28.0, cy, 18.0), glyph(st), c, p.base);
+    match st.kind {
+        Kind::Volume | Kind::Brightness => {
+            let bg = k.disc(&cr, (28.0, cy, 18.0), c, p.base);
+            match st.kind {
+                Kind::Volume => ui::speaker(&cr, (28.0, cy, 9.0), at, mute, c, bg),
+                _ => ui::sun(&cr, (28.0, cy, 10.0), at, c),
+            }
+        }
+        _ => k.circle(&cr, (28.0, cy, 18.0), glyph(st), c, p.base),
+    }
 
     if st.kind == Kind::Keyboard {
         keyboard(&cr, ui, st, w, cy);
@@ -491,6 +514,41 @@ mod tests {
         assert!(filled(50.0) < filled(100.0) && filled(100.0) < filled(120.0));
     }
 
+    /// Every step of the moving icons, in both themes: their size, and large.
+    /// DUSK_OSD_PNG=dir cargo test -p dusk-osd icon_steps
+    #[test]
+    fn icon_steps() {
+        let Ok(out) = std::env::var("DUSK_OSD_PNG") else { return };
+        for theme in ["manhattan", "mocha"] {
+            let ui = Ui { k: Kit::new(&Config { theme: theme.into(), ..Config::load() }), layouts: vec![] };
+            let p = &ui.k.p;
+            let sheet = x::new_surface(1000, 640);
+            let cr = cairo::Context::new(&sheet).unwrap();
+            x::set(&cr, p.crust);
+            cr.paint().unwrap();
+            let steps = [0.0, 5.0, 10.0, 25.0, 40.0, 50.0, 60.0, 75.0, 90.0, 100.0];
+            for (i, v) in steps.into_iter().enumerate() {
+                let x = 50.0 + 100.0 * i as f64;
+                let bg = ui.k.disc(&cr, (x, 60.0, 42.0), p.accent, p.base);
+                ui::speaker(&cr, (x, 60.0, 21.0), v, 0.0, p.accent, bg);
+                let bg = ui.k.disc(&cr, (x, 160.0, 42.0), p.overlay2, p.base);
+                ui::speaker(&cr, (x, 160.0, 21.0), 75.0, i as f64 / 9.0, p.overlay2, bg);
+                ui.k.disc(&cr, (x, 260.0, 42.0), p.yellow, p.base);
+                ui::sun(&cr, (x, 260.0, 23.0), v, p.yellow);
+            }
+            for (i, v) in [0u8, 25, 50, 75, 100, 130].into_iter().enumerate() {
+                for (j, (kind, muted)) in [(Kind::Volume, false), (Kind::Brightness, false), (Kind::Volume, true)].into_iter().enumerate() {
+                    let st = State { kind, pct: if j == 1 { v.min(100) } else { v }, muted, held: false, code: String::new() };
+                    let card = render(&ui, &st, (st.pct as f64, muted as u8 as f64)).unwrap();
+                    cr.set_source_surface(&card, 20.0 + 330.0 * j as f64, 316.0 + 54.0 * i as f64).unwrap();
+                    cr.paint().unwrap();
+                }
+            }
+            drop(cr);
+            sheet.write_to_png(&mut std::fs::File::create(format!("{out}/steps-{theme}.png")).unwrap()).unwrap();
+        }
+    }
+
     /// DUSK_OSD_PNG=dir cargo test -p dusk-osd pictures
     #[test]
     fn pictures() {
@@ -507,7 +565,7 @@ mod tests {
             ("keyboard", State::keyboard("mv")),
         ];
         for (n, st) in all {
-            render(&ui, &st, st.pct as f64).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/osd-{n}.png")).unwrap()).unwrap();
+            render(&ui, &st, (st.pct as f64, st.muted as u8 as f64)).unwrap().write_to_png(&mut std::fs::File::create(format!("{out}/osd-{n}.png")).unwrap()).unwrap();
         }
     }
 }

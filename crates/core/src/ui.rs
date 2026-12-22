@@ -204,6 +204,66 @@ impl Glide {
     }
 }
 
+/// A speaker, `r` to each side, whose waves open with the level (`pct`): the inner one up to
+/// 50 %, the outer one from there. `mute` (0–1) folds them in and draws a line across. `bg`:
+/// what it lies on (the line's edge).
+pub fn speaker(cr: &Context, (cx, cy, r): (f64, f64, f64), pct: f64, mute: f64, c: Rgb, bg: Rgb) {
+    let _ = cr.save();
+    cr.translate(cx, cy);
+    cr.scale(r, r);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    x::set(cr, c);
+    cr.move_to(-0.92, -0.27);
+    for (x, y) in [(-0.56, -0.27), (-0.14, -0.7), (-0.14, 0.7), (-0.56, 0.27), (-0.92, 0.27)] {
+        cr.line_to(x, y);
+    }
+    cr.close_path();
+    let _ = cr.fill_preserve();
+    cr.set_line_width(0.14);
+    let _ = cr.stroke();
+    cr.set_line_width(0.19);
+    for (i, radius) in [0.42, 0.84].into_iter().enumerate() {
+        let open = (pct / 50.0 - i as f64).clamp(0.0, 1.0) * (1.0 - mute);
+        if open > 0.02 {
+            cr.arc(0.04, 0.0, radius, -0.9 * open, 0.9 * open);
+            let _ = cr.stroke();
+        }
+    }
+    if mute > 0.02 {
+        let (from, to) = (-0.85, -0.85 + 1.7 * mute);
+        for (w, c) in [(0.5, bg), (0.19, c)] {
+            x::set(cr, c);
+            cr.set_line_width(w);
+            cr.move_to(from, from);
+            cr.line_to(to, to);
+            let _ = cr.stroke();
+        }
+    }
+    let _ = cr.restore();
+}
+
+/// A sun, `r` to each side: its rays grow with the brightness (`pct`), and it turns with it like
+/// a gear, half a tooth for every 5 %.
+pub fn sun(cr: &Context, (cx, cy, r): (f64, f64, f64), pct: f64, c: Rgb) {
+    let _ = cr.save();
+    cr.translate(cx, cy);
+    cr.scale(r, r);
+    x::set(cr, c);
+    cr.arc(0.0, 0.0, 0.42, 0.0, TAU);
+    let _ = cr.fill();
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_width(0.17);
+    cr.rotate(pct / 5.0 * TAU / 16.0);
+    for _ in 0..8 {
+        cr.move_to(0.66, 0.0);
+        cr.line_to(0.68 + 0.24 * (pct / 100.0).clamp(0.0, 1.0), 0.0);
+        let _ = cr.stroke();
+        cr.rotate(TAU / 8.0);
+    }
+    let _ = cr.restore();
+}
+
 impl Kit {
     pub fn new(cfg: &Config) -> Kit {
         Kit::with(cfg.palette(), &cfg.font)
@@ -257,11 +317,18 @@ impl Kit {
         let _ = cr.stroke();
     }
 
-    /// A circle in a soft tint of `c` with an icon in it. `bg`: what it lies on.
-    pub fn circle(&self, cr: &Context, (cx, cy, r): (f64, f64, f64), icon: &str, c: Rgb, bg: Rgb) {
-        x::set(cr, c.mix(bg, if bg == self.p.base { 0.8 } else { 0.78 }));
+    /// The soft circle an icon lies in, a tint of `c`. `bg`: what it lies on. Returns its fill.
+    pub fn disc(&self, cr: &Context, (cx, cy, r): (f64, f64, f64), c: Rgb, bg: Rgb) -> Rgb {
+        let fill = c.mix(bg, if bg == self.p.base { 0.8 } else { 0.78 });
+        x::set(cr, fill);
         cr.arc(cx, cy, r, 0.0, TAU);
         let _ = cr.fill();
+        fill
+    }
+
+    /// The same with an icon in it.
+    pub fn circle(&self, cr: &Context, (cx, cy, r): (f64, f64, f64), icon: &str, c: Rgb, bg: Rgb) {
+        self.disc(cr, (cx, cy, r), c, bg);
         let f = if r >= 21.0 {
             &self.it
         } else if r >= 18.0 {
