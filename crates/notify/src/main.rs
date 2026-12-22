@@ -8,8 +8,8 @@
 //! * Keys: popups never take the keyboard by themselves. `dusk-notify focus` (mod+g) hands it
 //!   to the newest one that asks something: Enter presses the lit button, h l choose, y n
 //!   accept / decline, j k the next popup, x closes it, Esc lets go.
-//! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a track
-//!   starts or changes, a card with cover art and ⏮ ⏯ ⏭ buttons appears.
+//! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a new track
+//!   plays (not the same one after a pause), a card with cover art and ⏮ ⏯ ⏭ buttons appears.
 //! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
 //! * History: every notification (also the ones Do-Not-Disturb hid) goes to
 //!   ~/.cache/dusk/notes for `dusk-pick notes` (mod+g with nothing on screen). Apps can opt out with the
@@ -340,7 +340,8 @@ fn run() -> Res<()> {
     let media_timeout = Duration::from_secs(default_timeout as u64 + 3);
 
     let mut pops: Vec<Popup> = vec![];
-    let mut last_track: Option<Track> = None;
+    // the last song each player played
+    let mut heard: HashMap<String, (String, String)> = HashMap::new();
     let mut focus: Option<Focus> = None;
     let mut keymap = Keymap::load(&xc)?;
     loop {
@@ -472,16 +473,10 @@ fn run() -> Res<()> {
             Some(Cmd::Media(None)) => {
                 // player gone
                 close(&xc, &conn, &mut pops, MEDIA_ID, 3);
-                last_track = None;
                 relayout = true;
             }
             Some(Cmd::Media(Some(t))) => {
-                let same_song = last_track.as_ref().map(|l| l.title == t.title && l.artist == t.artist && l.player == t.player).unwrap_or(false);
-                let art_changed = last_track.as_ref().map(|l| l.art != t.art).unwrap_or(true);
-                let started = last_track.as_ref().map(|l| !l.playing && t.playing).unwrap_or(t.playing);
-                let visible = pops.iter().any(|p| p.kind.id() == MEDIA_ID);
-                last_track = Some(t.clone());
-                if ((!same_song && t.playing) || started) && !dnd() && !sys::locked() {
+                if new_song(&mut heard, &t) && !dnd() && !sys::locked() {
                     let pic = cover(&t.art);
                     upsert(&xc, &mut pops, Kind::Media(t), pic, &k, x0, start_y)?;
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
@@ -490,15 +485,13 @@ fn run() -> Res<()> {
                         p.deadline = if p.hovered || p.sel.is_some() { None } else { Some(Instant::now() + media_timeout) };
                     }
                     relayout = true;
-                } else if visible {
+                } else if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
                     // play/pause toggled or cover art arrived while the card is up: update it in place
-                    if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
-                        if art_changed {
-                            p.pic = cover(&t.art);
-                        }
-                        p.kind = Kind::Media(t);
-                        draw(&xc, p, &k)?;
+                    if !matches!(&p.kind, Kind::Media(o) if o.art == t.art) {
+                        p.pic = cover(&t.art);
                     }
+                    p.kind = Kind::Media(t);
+                    draw(&xc, p, &k)?;
                 }
             }
             Some(Cmd::Close(id)) => {
@@ -774,7 +767,7 @@ fn close(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: 
 fn follow_players(tx: Sender<Cmd>) {
     std::thread::spawn(move || loop {
         let child = dusk_core::sys::dies_with_parent(&mut std::process::Command::new("playerctl"))
-            .args(["metadata", "--follow", "--format", "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}"])
+            .args(["metadata", "--follow", "--format", "{{playerInstance}}\t{{status}}\t{{artist}}\t{{title}}\t{{album}}\t{{mpris:artUrl}}"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn();
@@ -793,6 +786,13 @@ fn follow_players(tx: Sender<Cmd>) {
         let _ = c.wait();
         std::thread::sleep(Duration::from_secs(2));
     });
+}
+
+/// Does `t` play another song than the last one its player played? Pausing and playing the
+/// same one isn't news.
+fn new_song(heard: &mut HashMap<String, (String, String)>, t: &Track) -> bool {
+    let song = (t.title.clone(), t.artist.clone());
+    t.playing && heard.insert(t.player.clone(), song.clone()) != Some(song)
 }
 
 /// Album art from an MPRIS artUrl.
@@ -1060,6 +1060,23 @@ mod tests {
     fn markup() {
         assert_eq!(sanitize_markup("<b>Hi</b> &amp; <a href='x'>bye</a> 1<2"), "<b>Hi</b> &amp; bye 1&lt;2");
         }
+
+    #[test]
+    fn songs() {
+        let mut heard = HashMap::new();
+        let mut plays = |player: &str, title: &str, playing| new_song(&mut heard, &Track { player: player.into(), title: title.into(), playing, ..Default::default() });
+        assert!(plays("mpv", "Weightless", true));
+        // paused, and on again
+        assert!(!plays("mpv", "Weightless", false));
+        assert!(!plays("mpv", "Weightless", true));
+        // another player in between
+        assert!(plays("firefox.instance_1_42", "A video", true));
+        assert!(!plays("mpv", "Weightless", true));
+        assert!(!plays("firefox.instance_1_42", "A video", true));
+        // the next one, chosen while paused: when it plays
+        assert!(!plays("mpv", "Signal", false));
+        assert!(plays("mpv", "Signal", true));
+    }
 
     #[test]
     fn alerts() {

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.98.1 | The now-playing card no longer comes back when you pause and play the same song or video, also when something else played in between. A new one shows it as before. With two of the same player open, its buttons reach the right one |
 | 0.98.0 | A notification when the charger comes out: “On battery” with the level, and that Eco mode came on when your laptop switches to it (one notification instead of the separate Eco one). It has the sound for things that are wrong |
 | 0.97.0 | Notifications: two falling notes instead of the chime when something's wrong: an error, a low battery (the laptop's or your earbuds'), Bluetooth disconnecting, anything urgent, and apps that ask for it (`sound-name`). Same switch and volume as the chime |
 | 0.96.2 | Timers and reminders ring no louder than at 100 %, also when the main volume is higher |
