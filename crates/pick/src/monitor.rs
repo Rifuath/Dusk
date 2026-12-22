@@ -6,7 +6,8 @@
 //!   1-4 h l Tab   choose what to look at (and sort by)      j k g G   move between the apps
 //!   x x           end the lit app (asks it to quit; the desktop's own programs can't be)
 //!   x             once more when it's still there after 3 seconds: force it
-//!   b ⏎           open btop in the terminal                 q Esc     close
+//!   ⏎             go to the lit app's window
+//!   b             open btop in the terminal                 q Esc     close
 //!
 //! `dusk-pick monitor memory` opens it on memory.
 
@@ -19,7 +20,7 @@ use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{glyphs, Config, Palette, Rgb};
+use dusk_core::{glyphs, i3, Config, Palette, Rgb};
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
@@ -44,7 +45,7 @@ const COLS: [f64; 4] = [352.0, 428.0, 504.0, W - EDGE];
 const COL_W: f64 = 76.0;
 
 const KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("h/l", "what to look at"), ("Tab", "the next of the four"), ("g/G", "first, last")]),
+    ("Move", &[("j/k", "down, up"), ("⏎", "go to its window"), ("h/l", "what to look at"), ("Tab", "the next of the four"), ("g/G", "first, last")]),
     ("System", &[("1", "CPU"), ("2", "memory"), ("3", "graphics"), ("4", "network"), ("x", "quit it (twice), force"), ("b", "open btop")]),
     ("Anywhere", ui::ANYWHERE),
 ];
@@ -90,6 +91,8 @@ struct St {
     armed: Option<String>,
     quitting: Option<Quit>,
     note: Option<(String, bool, Instant)>,
+    /// The windows there are: whose they are and what i3 calls them, the last used first.
+    windows: Vec<(u32, i64)>,
     /// A program's name as its launcher entry has it: "firefox" -> "Firefox".
     names: HashMap<String, String>,
 }
@@ -124,6 +127,12 @@ impl St {
 
     fn called<'a>(&'a self, app: &'a str) -> &'a str {
         self.names.get(app).map_or(app, String::as_str)
+    }
+
+    /// The lit app's window (i3's id), the one last used.
+    fn window(&self) -> Option<i64> {
+        let pids = &self.lit()?.pids;
+        self.windows.iter().find(|w| pids.contains(&w.0)).map(|w| w.1)
     }
 
     /// The lit app wouldn't quit.
@@ -298,6 +307,12 @@ fn open_btop(cfg: &Config) {
     let _ = std::process::Command::new(&cfg.terminal).args(["-e", tool]).spawn();
 }
 
+/// Whose windows there are. None can open while this popup has the keyboard: asked once.
+fn windows(xc: &Xc) -> Vec<(u32, i64)> {
+    let tree = i3::I3::connect().and_then(|mut c| c.tree());
+    tree.map(|t| i3::windows_mru(&t).iter().filter_map(|(w, _)| Some((xc.window_pid(w.xid)?, w.id))).collect()).unwrap_or_default()
+}
+
 fn uptime() -> String {
     let s: f64 = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
     let m = (s / 60.0) as u64;
@@ -354,7 +369,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     // where the bar was clicked; else memory when that's the trouble, else the CPU
     let asked = args.files.first().map(|f| if f == "memory" { MEM } else { CPU });
-    let mut st = St { m: asked.unwrap_or(CPU), names: launcher_names(&k.p), ..Default::default() };
+    let mut st = St { m: asked.unwrap_or(CPU), names: launcher_names(&k.p), windows: windows(&xc), ..Default::default() };
     let draw = |st: &St| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
         {
@@ -367,6 +382,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     };
     draw(&st)?;
     let mut btop = false;
+    let mut go_to = None;
     loop {
         let msg = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(m) => m,
@@ -399,9 +415,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     (Key::Escape, _) if st.stuck().is_some() => st.quitting = None,
                     (Key::Escape | Key::Char('q'), _) | (Key::Char('c' | '['), true) => break,
                     (Key::Char('?'), _) => k.open_help(&xc, win, "System", KEYS)?,
-                    (Key::Char('b') | Key::Enter, false) => {
+                    (Key::Char('b'), false) => {
                         btop = true;
                         break;
+                    }
+                    // the key line says so when it has none
+                    (Key::Enter, _) => {
+                        go_to = st.window();
+                        if go_to.is_some() {
+                            break;
+                        }
                     }
                     (Key::Char(c @ '1'..='4'), _) => st.look(c as usize - '1' as usize),
                     (Key::Char('l') | Key::Right, _) => st.look((st.m + 1).min(3)),
@@ -432,6 +455,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     (b @ (1 | 3), Some(Spot::Row(r))) => {
                         let armed = st.armed.take();
+                        // a click lights it, a second one is Enter
+                        if b == 1 && armed.is_none() && st.sel.is_some() && st.at() == st.top + r {
+                            go_to = st.window();
+                            if go_to.is_some() {
+                                break;
+                            }
+                        }
                         st.go(st.top + r);
                         // right-click: end it (asks first, like x)
                         if b == 3 {
@@ -463,6 +493,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let _ = xc.conn.flush();
     if btop {
         open_btop(cfg);
+    }
+    if let Some(id) = go_to {
+        i3::I3::connect()?.command(&format!("[con_id={id}] focus"))?;
     }
     Ok(())
 }
@@ -613,7 +646,12 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     } else if let Some(q) = st.quitting.as_ref().filter(|q| st.lit().is_some_and(|a| a.name == q.name)) {
         k.foot(cr, W, H, &format!("Asked {} to quit…", st.called(&q.name)), p.green, &[("?", "all keys")]);
     } else {
-        k.foot(cr, W, H, st.lit().map_or("", |a| st.called(&a.name)), p.accent, &[("x", "quit it"), ("b", "btop"), ("?", "all keys")]);
+        let (left, c) = match st.lit() {
+            Some(a) if st.window().is_some() => (format!("Go to {}", st.called(&a.name)), p.accent),
+            Some(a) => (format!("{} runs in the background", st.called(&a.name)), k.quiet),
+            None => (String::new(), k.quiet),
+        };
+        k.foot(cr, W, H, &left, c, &[("x", "quit it"), ("b", "btop"), ("?", "all keys")]);
     }
     Ok(())
 }
@@ -789,7 +827,7 @@ mod tests {
     use dusk_core::ui::FOOT;
 
     fn app(name: &str, uses: [f64; 4]) -> App {
-        App { name: name.into(), uses, pids: vec![1] }
+        App { name: name.into(), uses, pids: vec![name.len() as u32] }
     }
 
     fn sample(cpu: f64, mem: u64, apps: Vec<App>) -> Sample {
@@ -932,7 +970,7 @@ mod tests {
         ];
         // a minute in which `who` does `more` from half way on
         let minute = |who: &str, more: [f64; 4], temp: u32| {
-            let mut st = St { names: launcher_names(&k.p), ..Default::default() };
+            let mut st = St { names: launcher_names(&k.p), windows: vec![(7, 1), (5, 2)], ..Default::default() };
             for i in 0..=KEEP {
                 let wave = 1.0 + 0.3 * (i as f64 * 0.5).sin();
                 let list: Vec<App> = apps.iter().map(|(n, u)| app(n, std::array::from_fn(|m| u[m] * if m == MEM { 1.0 } else { wave } + if *n == who && i > KEEP / 2 { more[m] * (wave * 0.1 + 0.9) } else { 0.0 }))).collect();
@@ -993,6 +1031,15 @@ mod tests {
         save("8-opening", &st);
         st.add(Sample { temp: Some(52), load: 0.89, threads: vec![0.0; 12], mem_used: 3_000_000_000, mem_total: 8_100_000_000, apps: apps.iter().map(|(n, u)| app(n, [0.0, u[MEM], 0.0, 0.0])).collect(), ..Default::default() }, Instant::now());
         save("8-first", &st);
+    }
+
+    #[test]
+    fn finds_the_window_last_used() {
+        let mut st = St { windows: vec![(9, 90), (3, 31), (3, 30)], ..Default::default() };
+        st.add(sample(1.0, 50, vec![app("two", [2.0, 5.0, 0.0, 0.0]), app("daemon", [1.0, 5.0, 0.0, 0.0])]), Instant::now());
+        assert_eq!((st.lit().unwrap().name.as_str(), st.window()), ("two", Some(31)));
+        st.go(1);
+        assert_eq!((st.lit().unwrap().name.as_str(), st.window()), ("daemon", None));
     }
 
     #[test]

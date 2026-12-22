@@ -60,7 +60,8 @@
   the most"), with the bar's limits (CPU 70 and 90 %, memory 80 and 90 %) and from 90 °C.
   `x` twice asks an app to quit and says how much memory that frees; if it's still there after
   3 seconds, `x` once more forces it (unsaved work in it is lost), Esc leaves it. The desktop's
-  own programs can't be ended. `b` or Enter opens btop. It measures only while open. Traffic over QUIC (much of a browser's video) can't
+  own programs can't be ended. Enter (or a second click) goes to the app's window, on whichever
+  workspace it is; `b` opens btop. It measures only while open. Traffic over QUIC (much of a browser's video) can't
   be told apart per app without root: it's in "everything else".
 - **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
   can go, each with its size: Rust build folders (`l` opens them by project: tick each one's

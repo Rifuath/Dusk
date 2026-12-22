@@ -132,6 +132,11 @@ impl Xc {
         Ok(())
     }
 
+    /// The process a window says it belongs to.
+    pub fn window_pid(&self, win: Window) -> Option<u32> {
+        self.conn.get_property(false, win, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?.value32()?.next()
+    }
+
     /// Upload a cairo RGB24 image into a drawable, split into chunks that fit the request size.
     pub fn put_surface(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16) -> Res<()> {
         self.put_surface_depth(dst, gc, surf, dx, dy, self.depth)
