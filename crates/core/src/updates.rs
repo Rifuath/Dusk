@@ -205,15 +205,6 @@ pub fn db_stamp() -> Option<std::time::SystemTime> {
     std::fs::metadata("/var/lib/pacman/local").and_then(|m| m.modified()).ok()
 }
 
-/// The script the Update button runs in a terminal: the upgrade (you see and answer every
-/// prompt), a word about restarting after a new kernel, then Enter closes it.
-pub fn upgrade_script() -> String {
-    let cmd = if has("yay") { "yay -Syu" } else { "sudo pacman -Syu" };
-    format!(
-        "#!/bin/sh\necho 'Updating: {cmd}'\necho\n{cmd}\nstatus=$?\necho\nif [ $status -eq 0 ]; then\n  [ -d \"/usr/lib/modules/$(uname -r)\" ] || echo 'A new kernel was installed: restart when you can.'\n  echo 'Done.'\nelse\n  echo 'The update stopped (see above). Nothing was half-done: pacman finishes or rolls back.'\nfi\necho\nprintf 'Press Enter to close '\nread x\n"
-    )
-}
-
 /// A kernel upgrade replaced the running kernel's modules (pacman keeps only the new ones), so
 /// new drivers (a USB stick, say) won't load until a restart.
 pub fn kernel_pending() -> bool {
@@ -249,7 +240,6 @@ mod tests {
         assert_eq!(n[0].title, "Manual intervention for foo & bar");
         assert_eq!(n[0].date, "2026-12-02");
         assert!(n[0].when > n[1].when);
-        assert!(upgrade_script().contains("Syu"));
     }
 
     #[test]

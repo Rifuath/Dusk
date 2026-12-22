@@ -480,7 +480,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     // looked at for the first time: check, if what we know is old
     let mut looked = false;
-    let mut go_update = false;
     draw(&st)?;
     // the password prompt needs the keyboard and pointer: let go while it's up
     let mut yielded = false;
@@ -522,10 +521,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         match msg {
             Msg::Tick => {
-                let before = (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone());
+                // (the newest job's id, not the length: the history stops at 20)
+                let newest = |st: &St| st.history.first().map(|h| h.id);
+                let before = (st.job.clone(), st.queue.len(), newest(&st), st.tail.clone());
                 refresh_jobs(&mut st);
                 // something finished: the installed list changed
-                if st.history.len() != before.2 {
+                if newest(&st) != before.2 {
                     let (i, n) = installed_list();
                     st.installed = i;
                     st.names = n;
@@ -534,10 +535,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     // and installs bring updates along
                     if !st.upd.checking {
-                        st.upd = updates::View::load();
+                        // without what it just upgraded (the bar saves that in its own time)
+                        let mut r = dusk_core::updates::load().unwrap_or_default();
+                        dusk_core::updates::prune(&mut r, &dusk_core::updates::installed());
+                        st.upd = updates::View::new(r);
                     }
                 }
-                if (st.job.clone(), st.queue.len(), st.history.len(), st.tail.clone()) == before && !st.searching {
+                if (st.job.clone(), st.queue.len(), newest(&st), st.tail.clone()) == before && !st.searching {
                     continue;
                 }
             }
@@ -583,13 +587,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     k.open_help(&xc, win, name, keys)?;
                     continue;
                 }
-                match key(&mut st, c, ctrl, &tx) {
-                    Then::Stay => {}
-                    Then::Close => break,
-                    Then::Update => {
-                        go_update = true;
-                        break;
-                    }
+                if let Then::Close = key(&mut st, c, ctrl, &tx) {
+                    break;
                 }
             }
             Msg::X(Event::ButtonPress(e)) => {
@@ -597,13 +596,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 if x < 0.0 || y < 0.0 || x > W || y > H {
                     break; // click outside closes (jobs keep going)
                 }
-                match click(&mut st, x, y, e.detail, &tx) {
-                    Then::Stay => {}
-                    Then::Close => break,
-                    Then::Update => {
-                        go_update = true;
-                        break;
-                    }
+                if let Then::Close = click(&mut st, x, y, e.detail, &tx) {
+                    break;
                 }
             }
             Msg::X(Event::MotionNotify(e)) => {
@@ -627,12 +621,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     }
     let _ = xc.conn.destroy_window(win);
     let _ = xc.conn.flush();
-    // once the popup has let go of the keyboard
-    if go_update {
-        if let Err(e) = updates::update(cfg) {
-            let _ = Command::new("notify-send").args(["-a", "Packages", "Couldn't start the update", &e]).spawn();
-        }
-    }
     Ok(())
 }
 
@@ -640,7 +628,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 enum Then {
     Stay,
     Close,
-    Update,
 }
 
 /// Look for updates in the background.
@@ -663,12 +650,15 @@ fn updates_act(st: &mut St, a: updates::Act, tx: &Sender<Msg>) -> Then {
             check(st, tx);
             Then::Stay
         }
-        // pacman does one thing at a time: the terminal would only say the database is locked
+        // pacman does one thing at a time
         updates::Act::Update if st.job.is_some() || !st.queue.is_empty() => {
             st.note = Some(("Update when the running job is done".into(), true));
             Then::Stay
         }
-        updates::Act::Update => Then::Update,
+        updates::Act::Update => {
+            submit(st, Job::new("upgrade", vec![], dusk_core::updates::has("yay")));
+            Then::Stay
+        }
     }
 }
 
@@ -739,7 +729,7 @@ fn submit(st: &mut St, j: Job) {
     st.typing = false;
     st.failed = None;
     // what would only make it fail: say so instead of queueing it
-    if let Err(b) = dusk_pkg::precheck(j.kind == "install") {
+    if let Err(b) = dusk_pkg::precheck(j.kind != "remove") {
         st.blocked = Some((b, j));
         return;
     }
@@ -1496,7 +1486,9 @@ fn yes_no_words(j: &Job, words: &str, yes: bool) -> (&'static str, &'static str,
         [one] => one.clone(),
         many => format!("{} packages", many.len()),
     };
-    let (no, go, does) = if words.starts_with("Proceed with install") {
+    let (no, go, does) = if words.starts_with("Proceed with install") && j.kind == "upgrade" {
+        ("No, stop", "Yes, update", "⏎ updates the system".to_string())
+    } else if words.starts_with("Proceed with install") {
         ("No, stop", "Yes, install", format!("⏎ installs {what}"))
     } else if words.contains("remove these") {
         ("No, stop", "Yes, remove", format!("⏎ removes {what}"))
@@ -1692,7 +1684,7 @@ fn paint_activity(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         };
         let nw = pf.measure(cr, &pc).0;
         pf.draw(cr, &pc, W - EDGE - nw, y + if waiting { 22.0 } else { 25.0 }, pcol);
-        let title = if failed { j.title().replacen("Installing", "Couldn't install", 1).replacen("Removing", "Couldn't remove", 1) } else { j.title() };
+        let title = if failed { j.title().replacen("Installing", "Couldn't install", 1).replacen("Removing", "Couldn't remove", 1).replacen("Updating", "Couldn't update", 1) } else { j.title() };
         k.t.draw_clipped(cr, &title, EDGE, y + 22.0, W - EDGE * 2.0 - nw - 12.0, p.text);
         let (msg, mc) = if failed {
             k.i.draw_centered(cr, ui::G_ALERT, EDGE + 6.0, y + 44.0, p.red);
@@ -1904,7 +1896,8 @@ mod tests {
         assert!(st.tab == Tab::Updates);
         // a job has pacman: updating waits
         st.upd = updates::View::new(dusk_core::updates::Report { pkgs: vec![dusk_core::updates::Pkg { name: "linux".into(), old: "1".into(), new: "2".into(), aur: false }], checked: 1, ..Default::default() });
-        assert!(matches!(key(&mut st, Key::Char('u'), false, &tx), Then::Update));
+        // (asked of the view only: the popup itself would queue a real upgrade)
+        assert_eq!(st.upd.key(Key::Char('u'), false), updates::Act::Update);
         st.job = Some(Job::new("install", vec!["htop".into()], false));
         assert!(matches!(key(&mut st, Key::Char('u'), false, &tx), Then::Stay));
         assert!(st.note.is_some());
@@ -1928,6 +1921,8 @@ mod tests {
         assert_eq!(about(&j, &sizes), "yay asks · 2 packages, 28.41 MiB to download");
         assert_eq!(yes_no_words(&j, "Proceed with installation?", true).2, "⏎ installs x");
         assert_eq!(yes_no_words(&j, "Remove it?", false).2, "⏎ answers no");
+        let up = Job::new("upgrade", vec![], true);
+        assert_eq!(yes_no_words(&up, "Proceed with installation?", true).2, "⏎ updates the system");
         assert_eq!(live_percent(" obs-studio-31.0.0-2   17.6 MiB 14.2 MiB/s 00:01 [######----]  62%"), Some(62.0));
         assert_eq!(live_percent("resolving dependencies..."), None);
     }
@@ -1959,7 +1954,8 @@ mod tests {
         let yn = Job { question: Some(":: Proceed with installation? [Y/n]".into()), line: ":: Proceed with installation? [Y/n] ".into(), ..ask.clone() };
         let picks = ":: Resolving dependencies...\n:: There are 3 providers available for jack:\n:: Repository extra\n    1) jack2  2) pipewire-jack\n:: Repository AUR\n    3) jack1\n";
         let proceed = "resolving dependencies...\nPackages (2) qt6-svg-6.8.1-1  obs-studio-31.0.0-2\nTotal Download Size:    28.41 MiB";
-        for (name, j, term, out) in [("running", job.clone(), false, log), ("asks", yn, true, proceed), ("waiting", ask.clone(), false, picks), ("typing", Job { line: "Enter a number (default=1): 3".into(), ..ask }, true, picks)] {
+        let upgrade = Job { kind: "upgrade".into(), pkgs: vec![], ..job.clone() };
+        for (name, j, term, out) in [("upgrade", upgrade, false, log), ("running", job.clone(), false, log), ("asks", yn, true, proceed), ("waiting", ask.clone(), false, picks), ("typing", Job { line: "Enter a number (default=1): 3".into(), ..ask }, true, picks)] {
             let mut st = St::new(vec![], HashSet::new(), updates::View::new(Report::default()));
             st.view(Tab::Activity);
             st.tail = out.lines().map(String::from).collect();

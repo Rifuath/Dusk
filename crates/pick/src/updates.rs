@@ -1,18 +1,17 @@
 //! The Updates view of the Packages popup (`mod+u`, the bar's icon): what's waiting (official
-//! packages and AUR), and the Arch news since your last upgrade, read first. Update opens a
-//! terminal running the upgrade, so you see and answer every question; nothing is ever updated
-//! behind your back.
+//! packages and AUR), and the Arch news since your last upgrade, read first. Update runs the
+//! upgrade as a job in Activity, where you see and answer pacman's questions; nothing is ever
+//! updated behind your back.
 //!
 //!   j k / ↑ ↓   move (past the last row: the Update button)   g G   first / the button
 //!   Ctrl+D / Ctrl+U   page
 //!   ⏎ l         open the news post or the package's page; on the button, update
-//!   u           update now (a terminal: yay -Syu)      r   check again
+//!   u           update now (yay -Syu, in Activity)      r   check again
 
 use crate::packages::{FIELD_Y, H, W};
 use dusk_core::updates::{self, Report};
 use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET};
 use dusk_core::x::{fill_rounded, Key, Res};
-use dusk_core::Config;
 
 const LIST_Y: f64 = FIELD_Y - 4.0;
 const ROW: f64 = ui::ROW1;
@@ -81,15 +80,6 @@ fn ago(t: u64) -> String {
         86400..=172799 => "yesterday".into(),
         _ => format!("{} days ago", s / 86400),
     }
-}
-
-/// Run the upgrade in a terminal.
-pub fn update(cfg: &Config) -> Result<(), String> {
-    let script = dusk_core::sys::cache_dir().join("upgrade.sh");
-    std::fs::create_dir_all(dusk_core::sys::cache_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(&script, updates::upgrade_script()).map_err(|e| e.to_string())?;
-    std::process::Command::new(&cfg.terminal).arg("-e").arg("sh").arg(&script).spawn().map_err(|e| format!("{}: {e}", cfg.terminal))?;
-    Ok(())
 }
 
 fn open(url: &str) {
@@ -360,7 +350,7 @@ pub fn paint(cr: &cairo::Context, k: &Kit, st: &View) -> Res<(String, dusk_core:
     k.btn(cr, button(), &button_label(st), if n > 0 { BtnKind::Main } else if st.checking { BtnKind::Off } else { BtnKind::Plain }, st.hot_btn, st.on_btn);
 
     Ok(match (n > 0, st.on_btn, ls.get(st.sel)) {
-        (true, true, _) => ("Opens a terminal".into(), p.accent, &[("⏎", "update"), ("k", "the list"), ("?", "all keys")]),
+        (true, true, _) => ("Runs in Activity".into(), p.accent, &[("⏎", "update"), ("k", "the list"), ("?", "all keys")]),
         (false, true, _) if st.r.error.is_some() => ("Couldn't check".into(), p.red, &[("r", "try again"), ("?", "all keys")]),
         (false, true, _) => (String::new(), p.accent, &[("r", "check again"), ("?", "all keys")]),
         (_, _, Some(Line::News(_))) => ("Opens the news".into(), p.peach, &[("⏎", "read"), ("u", "update"), ("?", "all keys")]),

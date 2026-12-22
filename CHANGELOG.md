@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 0.86.0 | Update runs in the Packages popup's own terminal, like an install, not in a terminal window |
 | 0.85.1 | The Packages terminal follows your keys and pacman's questions as they happen; a yes or no is one key or a button, other questions get a field, and the file being fetched stays pinned at the bottom |
 | 0.85.0 | Your day shows the day as a strip and each app with a ring in the colour of its context |
 | 0.84.0 | Shelf is a grid with thumbnails of pictures and icons for the rest; the × on the tile under the pointer takes off that one |

@@ -19,7 +19,7 @@ use std::path::PathBuf;
 pub struct Job {
     /// Unix milliseconds when it was asked for (also its name).
     pub id: u64,
-    /// "install" or "remove".
+    /// "install", "remove", or "upgrade" (the whole system: no `pkgs`).
     pub kind: String,
     pub pkgs: Vec<String>,
     /// From the AUR (built here, through yay).
@@ -70,11 +70,15 @@ impl Job {
             ("remove", "done") => "Removed",
             ("remove", "queued") => "Remove",
             ("remove", _) => "Removing",
+            ("upgrade", "done") => "Updated",
+            ("upgrade", "queued") => "Update",
+            ("upgrade", _) => "Updating",
             (_, "done") => "Installed",
             (_, "queued") => "Install",
             _ => "Installing",
         };
         let what = match self.pkgs.as_slice() {
+            [] => "the system".into(),
             [one] => one.clone(),
             many => format!("{} packages", many.len()),
         };
@@ -93,7 +97,7 @@ impl Job {
             (_, true) => "yay -Syu",
             _ => "pacman -Syu",
         };
-        format!("{c} {}", self.pkgs.join(" "))
+        format!("{c} {}", self.pkgs.join(" ")).trim_end().to_string()
     }
 
     /// The stage in words.
@@ -423,5 +427,7 @@ mod tests {
         assert_eq!(r.title(), "Removed 2 packages");
         assert_eq!(r.command(), "pacman -Rns a b");
         assert_eq!(Job::new("install", vec!["yay-bin".into()], true).command(), "yay -Syu yay-bin");
+        let u = Job::new("upgrade", vec![], true);
+        assert_eq!((u.command().as_str(), u.title().as_str()), ("yay -Syu", "Update the system"));
     }
 }

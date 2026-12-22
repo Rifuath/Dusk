@@ -819,6 +819,7 @@ fn spawn_pkg(tx: Sender<Msg>) {
         let j = dusk_pkg::current();
         let show = j.as_ref().map(|j| {
             let what = match j.pkgs.as_slice() {
+                [] => "system".into(),
                 [one] => truncate(one, 16),
                 many => format!("{} packages", many.len()),
             };

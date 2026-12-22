@@ -1,4 +1,4 @@
-//! dusk-pkg — installs and removes packages in the background for the Packages popup.
+//! dusk-pkg — installs, removes and upgrades packages in the background for the Packages popup.
 //!
 //!   dusk-pkg install [--aur] PKG…    queue an install (yay for the AUR, pacman otherwise)
 //!   dusk-pkg remove PKG…             queue a removal (with what only they needed)
@@ -111,8 +111,10 @@ fn command(j: &Job) -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect();
-    c.push("--".into());
-    c.extend(j.pkgs.iter().cloned());
+    if !j.pkgs.is_empty() {
+        c.push("--".into());
+        c.extend(j.pkgs.iter().cloned());
+    }
     c
 }
 
@@ -364,6 +366,7 @@ fn run_args(job: &mut Job, args: &[String]) {
             job.state = "done".into();
             job.percent = Some(100.0);
             job.detail = "Done".into();
+            job.note = if job.kind == "upgrade" && dusk_core::updates::kernel_pending() { "A new kernel was installed: restart when you can.".into() } else { String::new() };
         }
         Ok(Some(126)) => fail(job, "The password prompt was cancelled"),
         // you answered no to "go ahead?": a stop, not a failure
@@ -500,10 +503,11 @@ fn ticks_in(stat: &str, sid: i32) -> Option<u64> {
 
 /// A notification at the end, with "Show log".
 fn tell(job: &Job) {
+    let upgrade = job.kind == "upgrade";
     let (icon, title, body) = match job.state.as_str() {
-        "done" => ("emblem-default", job.title(), "Done.".to_string()),
-        "cancelled" => ("dialog-information", format!("Stopped: {}", job.pkgs.join(", ")), job.note.trim_start_matches("Stopped. ").to_string()),
-        _ => ("dialog-error", format!("Couldn't {} {}", job.kind, job.pkgs.join(", ")), job.error.clone().unwrap_or_default()),
+        "done" => ("emblem-default", job.title(), if job.note.is_empty() { "Done.".to_string() } else { job.note.clone() }),
+        "cancelled" => ("dialog-information", if upgrade { "Stopped: updating the system".to_string() } else { format!("Stopped: {}", job.pkgs.join(", ")) }, job.note.trim_start_matches("Stopped. ").to_string()),
+        _ => ("dialog-error", if upgrade { "Couldn't update the system".to_string() } else { format!("Couldn't {} {}", job.kind, job.pkgs.join(", ")) }, job.error.clone().unwrap_or_default()),
     };
     let term = dusk_core::Config::load().terminal;
     let log = log_path(job.id).display().to_string();
@@ -531,6 +535,10 @@ mod tests {
         assert!(stopped(":: Processing package changes...").contains("stays"));
         assert!(stopped("resolving dependencies...").contains("Nothing"));
         assert_eq!(command(&Job::new("remove", vec!["btop".into()], false))[2], "-Rns");
+        // the upgrade: yay when there is one, no package names, still nothing decided for you
+        let u = command(&Job::new("upgrade", vec![], true));
+        assert!(u[0] == "yay" && u.contains(&"pkexec".to_string()) && !u.iter().any(|x| x == "--" || x == "--noconfirm"));
+        assert_eq!(command(&Job::new("upgrade", vec![], false)), ["pkexec", "pacman", "-Syu", "--needed", "--color", "never"]);
         assert!(queue_job("install", vec!["--root=/".into()], false).is_err());
     }
 

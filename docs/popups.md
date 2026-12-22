@@ -204,9 +204,11 @@ press `mod+u`: the **Packages** popup opens on its **Updates** view (`3` or Tab 
 
 - the list: **Arch news** first, then **official** packages and **AUR** packages, each with
   old → new version (`j k`, ⏎ opens the news post or the package's page)
-- **Update** (`u`) opens a terminal running `yay -Syu`, so you see and answer every question,
-  and says when a new kernel means you should restart; `r` checks again. While an install is
-  running it asks you to wait: pacman does one thing at a time
+- **Update** (`u`) runs `yay -Syu` as a job on the **Activity** view, like an install: you
+  answer pacman's "go ahead?" there, the password comes from the admin prompt, and it carries
+  on if you close the popup. A notification says when it's done, and when a new kernel means
+  you should restart. yay's menus for diffs and for leaving updates out don't appear. `r`
+  checks again. While an install is running it asks you to wait: pacman does one thing at a time
 - **Never automatic.** The check uses `checkupdates` (pacman-contrib), which works on its own
   copy of the package database, so it can't leave you with a partial upgrade. It runs a
   minute and a half after login, every 3 hours, and right after anything is installed:
