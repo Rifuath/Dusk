@@ -9,7 +9,8 @@
 //!   to the newest one that asks something: Enter presses the lit button, h l choose, y n
 //!   accept / decline, j k the next popup, x closes it, Esc lets go.
 //! * Media: follows MPRIS players (browsers, Spotify, mpv…) with `playerctl`. When a new track
-//!   plays (not the same one after a pause), a card with cover art and ⏮ ⏯ ⏭ buttons appears.
+//!   plays (not the same one after a pause), a card with cover art and ⏮ ⏯ ⏭ buttons appears,
+//!   with a line for what was paused for it.
 //! * Do-Not-Disturb (Settings → Panels & alerts) hides everything except critical ones.
 //! * History: every notification (also the ones Do-Not-Disturb hid) goes to
 //!   ~/.cache/dusk/notes for `dusk-pick notes` (mod+g with nothing on screen). Apps can opt out with the
@@ -242,14 +243,15 @@ fn dnd() -> bool {
 
 enum Kind {
     Note(Box<Note>),
-    Media(Track),
+    /// What's playing, and what was paused for it.
+    Media(Track, Option<Track>),
 }
 
 impl Kind {
     fn id(&self) -> u32 {
         match self {
             Kind::Note(n) => n.id,
-            Kind::Media(_) => MEDIA_ID,
+            Kind::Media(..) => MEDIA_ID,
         }
     }
 }
@@ -258,6 +260,8 @@ impl Kind {
 enum Btn {
     Action(String),
     Player(&'static str),
+    /// Play the one that was paused.
+    Rest,
     Close,
 }
 
@@ -342,6 +346,8 @@ fn run() -> Res<()> {
     let mut pops: Vec<Popup> = vec![];
     // the last song each player played
     let mut heard: HashMap<String, (String, String)> = HashMap::new();
+    // the player that started last, and the one that played before it
+    let (mut current, mut before) = (String::new(), String::new());
     let mut focus: Option<Focus> = None;
     let mut keymap = Keymap::load(&xc)?;
     loop {
@@ -476,23 +482,32 @@ fn run() -> Res<()> {
                 relayout = true;
             }
             Some(Cmd::Media(Some(t))) => {
+                if t.playing && t.player != current {
+                    before = std::mem::replace(&mut current, t.player.clone());
+                }
                 if new_song(&mut heard, &t) && !dnd() && !sys::locked() {
                     let pic = cover(&t.art);
-                    upsert(&xc, &mut pops, Kind::Media(t), pic, &k, x0, start_y)?;
+                    let rest = pops.iter().find_map(|p| match &p.kind {
+                        Kind::Media(on, rest) if on.player == t.player => rest.clone(),
+                        _ => None,
+                    });
+                    upsert(&xc, &mut pops, Kind::Media(t, rest), pic, &k, x0, start_y)?;
                     if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
                         p.total = Some(media_timeout);
                         p.left = Some(media_timeout);
                         p.deadline = if p.hovered || p.sel.is_some() { None } else { Some(Instant::now() + media_timeout) };
                     }
                     relayout = true;
-                } else if let Some(p) = pops.iter_mut().find(|p| matches!(&p.kind, Kind::Media(o) if o.player == t.player)) {
-                    // play/pause toggled or cover art arrived while the card is up: update it in place
-                    // (not for another player: the bar pauses that one when this one starts)
-                    if !matches!(&p.kind, Kind::Media(o) if o.art == t.art) {
-                        p.pic = cover(&t.art);
+                } else if let Some(p) = pops.iter_mut().find(|p| p.kind.id() == MEDIA_ID) {
+                    if let Kind::Media(on, rest) = &mut p.kind {
+                        let art = on.art.clone();
+                        update_card(on, rest, t, &before);
+                        if on.art != art {
+                            p.pic = cover(&on.art);
+                        }
                     }
-                    p.kind = Kind::Media(t);
-                    draw(&xc, p, &k)?;
+                    fit(&xc, p, &k)?;
+                    relayout = true;
                 }
             }
             Some(Cmd::Close(id)) => {
@@ -669,8 +684,12 @@ fn act(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: u3
         let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, key));
     };
     match (btn, &p.kind) {
-        (Some(Btn::Player(cmd)), Kind::Media(t)) => {
+        (Some(Btn::Player(cmd)), Kind::Media(t, _)) => {
             sys::spawn(&format!("playerctl -p '{}' {cmd}", t.player.replace('\'', "")));
+            return;
+        }
+        (Some(Btn::Rest), Kind::Media(_, Some(t))) => {
+            sys::spawn(&format!("playerctl -p '{}' play", t.player.replace('\'', "")));
             return;
         }
         (Some(Btn::Action(key)), _) => invoke(&key),
@@ -680,22 +699,29 @@ fn act(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: u3
     close(xc, conn, pops, id, 2);
 }
 
+/// Make the popup's window as high as what's in it.
+fn fit(xc: &Xc, p: &mut Popup, k: &Kit) -> Res<()> {
+    let h = height(k, &p.kind);
+    if p.h != h {
+        xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h as u32))?;
+        let _ = xc.round_corners(p.win, W, h, 12);
+        p.h = h;
+    }
+    Ok(())
+}
+
 /// Create or replace the popup for this id (media card always sits on top).
 fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSurface>, k: &Kit, x0: i32, y0: i32) -> Res<()> {
     let id = kind.id();
     let h = height(k, &kind);
     let total = match &kind {
         Kind::Note(n) => n.timeout,
-        Kind::Media(_) => None,
+        Kind::Media(..) => None,
     };
     if let Some(i) = pops.iter().position(|p| p.kind.id() == id) {
         let p = &mut pops[i];
-        if p.h != h {
-            xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h as u32))?;
-            let _ = xc.round_corners(p.win, W, h, 12);
-            p.h = h;
-        }
         p.kind = kind;
+        fit(xc, p, k)?;
         p.pic = pic;
         p.total = total;
         p.left = total;
@@ -796,6 +822,20 @@ fn new_song(heard: &mut HashMap<String, (String, String)>, t: &Track) -> bool {
     t.playing && heard.insert(t.player.clone(), song.clone()) != Some(song)
 }
 
+/// News of a player while the card is up: `on` plays, `rest` was paused for it, and `before`
+/// is the player that played before it.
+fn update_card(on: &mut Track, rest: &mut Option<Track>, t: Track, before: &str) {
+    if t.player == on.player {
+        // play / pause, or its cover came
+        *on = t;
+    } else if t.playing && rest.as_ref().is_some_and(|r| r.player == t.player) {
+        // the paused one plays again, so this one is paused now: they swap
+        *rest = Some(std::mem::replace(on, t));
+    } else if !t.playing && t.player == before {
+        *rest = Some(t);
+    }
+}
+
 /// Album art from an MPRIS artUrl.
 fn cover(url: &str) -> Option<cairo::ImageSurface> {
     if url.is_empty() {
@@ -854,6 +894,9 @@ const TEXT_X: f64 = 66.0;
 const TEXT_W: f64 = W as f64 - TEXT_X - 20.0;
 const COVER: f64 = 84.0;
 const ACTION_H: f64 = 32.0;
+const MEDIA_H: u16 = 108;
+/// The line under the music card, for what was paused.
+const REST_H: u16 = 44;
 
 /// The text's height (0 without one) and where the "app · time" line is.
 fn body_h(k: &Kit, n: &Note) -> (f64, f64) {
@@ -867,7 +910,7 @@ fn body_h(k: &Kit, n: &Note) -> (f64, f64) {
 
 fn height(k: &Kit, kind: &Kind) -> u16 {
     match kind {
-        Kind::Media(_) => 108,
+        Kind::Media(_, rest) => MEDIA_H + if rest.is_some() { REST_H } else { 0 },
         Kind::Note(n) => {
             let meta = body_h(k, n).1;
             let actions = n.actions.iter().any(|(k, _)| k != "default");
@@ -977,7 +1020,7 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
                 bx += bw + 8.0;
             }
         }
-        Kind::Media(t) => {
+        Kind::Media(t, rest) => {
             // cover art (or a note on a tint), then what's playing and the controls
             match pic {
                 Some(pic) => picture(&cr, pic, 12.0, 12.0, COVER, 8.0)?,
@@ -1009,6 +1052,23 @@ fn render(k: &Kit, kind: &Kind, pic: Option<&cairo::ImageSurface>, h: u16, at: &
             }
             let player = t.player.split('.').next().unwrap_or("");
             k.s.draw_clipped(&cr, if t.playing { player } else { "Paused" }, mx + 138.0, 79.0, w - 20.0 - mx - 138.0, k.quiet);
+            // what was paused for it, and a button to play that again
+            if let Some(r) = rest {
+                let (top, cy) = (MEDIA_H as f64, MEDIA_H as f64 + REST_H as f64 / 2.0);
+                x::set(&cr, pal.surface0);
+                cr.rectangle(12.0, top, w - 24.0, 1.0);
+                cr.fill()?;
+                k.s.draw(&cr, "Paused", 12.0, cy, k.quiet);
+                let b = (w - 48.0, cy - 14.0, 28.0, 28.0);
+                let what: Vec<&str> = [r.title.as_str(), r.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+                k.f.draw_clipped(&cr, &what.join(" · "), mx, cy, b.0 - 10.0 - mx, pal.subtext0);
+                fill_rounded(&cr, b.0, b.1, b.2, b.3, 14.0, if hot(mouse, b) { pal.surface1 } else { pal.surface0 });
+                if sel == Some(3) {
+                    k.ring(&cr, b.0, b.1, b.2, b.3, 14.0);
+                }
+                k.i.draw_centered(&cr, "\u{f040a}", b.0 + 14.0, cy, pal.text);
+                buttons.push((b.0, b.1, b.2, b.3, Btn::Rest));
+            }
         }
     }
 
@@ -1080,6 +1140,26 @@ mod tests {
     }
 
     #[test]
+    fn paused_line() {
+        let t = |player: &str, title: &str, playing| Track { player: player.into(), title: title.into(), playing, ..Default::default() };
+        let (mut on, mut rest) = (t("firefox", "A video", true), None);
+        // the music was paused for the video
+        update_card(&mut on, &mut rest, t("mpv", "Weightless", false), "mpv");
+        assert_eq!((&on, &rest), (&t("firefox", "A video", true), &Some(t("mpv", "Weightless", false))));
+        // the video is paused too: still the video's card
+        update_card(&mut on, &mut rest, t("firefox", "A video", false), "mpv");
+        assert_eq!((on.title.as_str(), on.playing, rest.is_some()), ("A video", false, true));
+        // the music plays again: they swap
+        update_card(&mut on, &mut rest, t("mpv", "Weightless", true), "firefox");
+        update_card(&mut on, &mut rest, t("firefox", "A video", false), "firefox");
+        assert_eq!((&on, &rest), (&t("mpv", "Weightless", true), &Some(t("firefox", "A video", false))));
+        // one that was paused all along says something: not its card
+        let was = rest.clone();
+        update_card(&mut on, &mut rest, t("vlc", "Old film", false), "firefox");
+        assert_eq!(rest, was);
+    }
+
+    #[test]
     fn alerts() {
         assert!(is_alert(2, None, None));
         assert!(is_alert(1, Some("dialog-error"), None));
@@ -1124,6 +1204,7 @@ mod tests {
             Kind::Note(Box::new(Note { id: 1, app: "LocalSend".into(), summary: summary.into(), body: body.into(), urgency, timeout: (urgency < 2).then_some(Duration::from_secs(6)), actions, icon: None, image: None, quiet: false, alert: false }))
         };
         let track = Track { player: "mpv".into(), playing: true, artist: "Marconi Union".into(), title: "Weightless".into(), album: "Ambient".into(), art: String::new() };
+        let video = Track { player: "firefox.instance_1_42".into(), playing: true, artist: "Slow Travel".into(), title: "A night in the valley".into(), ..Default::default() };
         let ask = [("a", "Accept"), ("d", "Decline")];
         let power = |summary: &str, body: &str, urgency, icon: &str| {
             let Kind::Note(mut n) = note(summary, body, urgency, &[]) else { unreachable!() };
@@ -1140,11 +1221,13 @@ mod tests {
             ("3-urgent", note("Battery is at 5 %", "Plug in now, or it will suspend.", 2, &[]), false, None),
             ("4-long", note("A longer message with a title that doesn't fit", "The text wraps over <b>several</b> lines when an app has a lot to say, up to four of them, and then it ends with dots so the popup never grows without an end. There is more here that you can't see.", 1, &[]), false, Some(0.3)),
             ("5-title", note("Only a title", "", 1, &[]), false, Some(0.9)),
-            ("6-music", Kind::Media(track), false, Some(0.8)),
+            ("14-music-paused", Kind::Media(video.clone(), Some(track.clone())), false, Some(0.8)),
+            ("15-music-paused-long", Kind::Media(track.clone(), Some(Track { title: "A video with a title that doesn't fit in the line".into(), ..video.clone() })), false, Some(0.8)),
+            ("6-music", Kind::Media(track.clone(), None), false, Some(0.8)),
         ];
-        let keys = [("11-keys", note("Pixel 8 wants to send 1 video", "VID_2041.mp4 · 48.2 MB", 1, &ask)), ("12-keys-plain", note("Only a title", "", 1, &[])), ("13-keys-music", Kind::Media(Track { playing: true, title: "Weightless".into(), player: "mpv".into(), ..Default::default() }))];
+        let keys = [("11-keys", note("Pixel 8 wants to send 1 video", "VID_2041.mp4 · 48.2 MB", 1, &ask)), ("12-keys-plain", note("Only a title", "", 1, &[])), ("13-keys-music", Kind::Media(Track { playing: true, title: "Weightless".into(), player: "mpv".into(), ..Default::default() }, None)), ("16-keys-rest", Kind::Media(video, Some(track)))];
         for (n, kind) in keys {
-            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", false, None, Some(usize::from(n.ends_with("music"))), None).unwrap();
+            let (s, _) = render(&k, &kind, None, height(&k, &kind), "18:54", false, None, Some(if n.ends_with("rest") { 3 } else { usize::from(n.ends_with("music")) }), None).unwrap();
             s.write_to_png(&mut std::fs::File::create(format!("{out}/{n}.png")).unwrap()).unwrap();
         }
         for (n, kind, hover, left) in all {

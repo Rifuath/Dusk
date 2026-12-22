@@ -345,7 +345,8 @@ the media keys work it as they do any player. While the player runs, Music is in
 background apps (`mod+t`): Enter opens it, `x` twice quits it.
 
 One thing plays at a time: a song or video that starts pauses the one before, in Music, a browser or
-any other player. The one before stays paused until you play it again. Firefox shows only one of its tabs to other
+any other player. The one before stays paused until you play it again; the
+now playing card has a line for it with a play button. Firefox shows only one of its tabs to other
 programs, so for two videos in Firefox turn on its own switch: `media.audioFocus.management` in
 `about:config`.
 
