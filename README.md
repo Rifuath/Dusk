@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 1.5.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 1.6.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.jpg)
 

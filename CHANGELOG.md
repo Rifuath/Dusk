@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.6.0 | The clock panel’s month shows two more calendars: the Hijri day is under each date (a new month by its name), and a line under the days is the nakaiy they’re in, yellow in Iruvai and teal in Hulhangu, bright for the one you’re on. Under the month, the lit day in all three: “14 Rajab 1448”, “Furahalha · day 1 of 14”. Hijri dates follow Umm al-Qura, 1979 to 2077 |
 | 1.5.0 | / in the system monitor finds an app by name, among all that are running: Enter keeps what was found, Esc shows every app again |
 | 1.4.0 | Enter in the system monitor goes to the app’s window, on whichever workspace it is; a second click does too. The key line says so, or that the app runs in the background. b still opens btop |
 | 1.3.0 | The system monitor finishes the job when you quit an app: it says how many processes that is and how much memory it frees, and when the app is still there after 3 seconds, x once more forces it (Esc leaves it). Only the processes that were asked are forced, never one started since |

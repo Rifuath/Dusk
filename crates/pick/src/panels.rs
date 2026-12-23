@@ -1,5 +1,6 @@
-//! The clock panel: the time, a month calendar you can walk with vim keys, and the weather
-//! (now, the next hours, three days), with icons drawn here rather than font glyphs.
+//! The clock panel: the time, a month calendar you can walk with vim keys (each day with its
+//! Hijri day and its nakaiy), and the weather (now, the next hours, three days), with icons drawn
+//! here rather than font glyphs.
 //! Ticks once a second only while open, and exits when closed.
 //!
 //! Opened from the bar: under the clock. Opened by a key (Mod+C): top right, where quick
@@ -8,6 +9,7 @@
 use crate::calendar::{add_months, grid_start};
 use crate::{place, Args};
 use chrono::{Datelike, Duration as CDuration, Local, NaiveDate, NaiveTime, Timelike};
+use dusk_core::calendars::{hijri, nakaiy, HIJRI_MONTHS, NAKAIY};
 use dusk_core::sys::{self, output};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::Event;
@@ -23,16 +25,19 @@ use std::time::Duration;
 const GAP: f64 = 10.0;
 const W: f64 = 384.0;
 const HEAD_H: f64 = 88.0;
-const CAL_H: f64 = 292.0;
+const CAL_H: f64 = 367.0;
 const WX_H: f64 = 330.0;
 const RAD: f64 = 12.0;
-const CELL_H: f64 = 32.0;
+const CELL_H: f64 = 40.0;
 
 const KEYS: &[ui::Keys] = &[
     ("Days", &[("h/l", "day before, after"), ("j/k", "week after, before"), ("g/G", "first, last of month"), ("t", "today"), ("⏎", "copy the date")]),
     ("Further", &[("[", "month before"), ("]", "month after"), ("K/J", "year before, after"), ("r", "new weather")]),
     ("Anywhere", &[("?", "this list"), ("Esc", "close"), ("q", "close")]),
 ];
+
+/// The Hijri months under a first day; Shaban and Shawwal need a fourth letter.
+const HIJRI_SHORT: [&str; 12] = ["Muh", "Saf", "Rab", "Rab", "Jum", "Jum", "Raj", "Shab", "Ram", "Shaw", "DhuQ", "DhuH"];
 
 fn panel_h() -> f64 {
     HEAD_H + CAL_H + GAP + WX_H + 4.0 + FOOT
@@ -160,6 +165,7 @@ struct St {
 struct Fonts {
     body: Font,
     small: Font,
+    small_bold: Font,
     bold: Font,
     icon: Font,
     clock: Font,
@@ -172,6 +178,7 @@ fn fonts(cfg: &Config) -> Fonts {
     Fonts {
         body: Font::new(&format!("{fam} 9")),
         small: Font::new(&format!("{fam} 8.1")),
+        small_bold: Font::new(&format!("{fam} Bold 8.1")),
         bold: Font::new(&format!("{fam} Bold 9")),
         icon: Font::new(&format!("{fam} 10.5")),
         clock: Font::new(&format!("{fam} Bold 26")),
@@ -677,11 +684,11 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
     let cal = R { x: INSET, y, w: w - INSET * 2.0, h: CAL_H };
     fill_rounded(cr, cal.x, cal.y, cal.w, cal.h, RAD, st.card);
     let sel = st.cal;
-    let hy = y + 22.0;
+    let hy = y + 26.0;
     // month name (click: back to today) between two round arrow buttons
     let left = R { x: cal.x + 10.0, y: hy - 13.0, w: 26.0, h: 26.0 };
     let rgt = R { x: cal.x + cal.w - 36.0, y: hy - 13.0, w: 26.0, h: 26.0 };
-    let mid = R { x: cal.x + 40.0, y: hy - 13.0, w: cal.w - 80.0, h: 26.0 };
+    let mid = R { x: cal.x + 40.0, y: hy - 18.0, w: cal.w - 80.0, h: 36.0 };
     for (r, g, act) in [(left, "\u{f0141}", Act::Month(-1)), (rgt, "\u{f0142}", Act::Month(1))] {
         let hot = st.hover == Some(st.hits.len());
         fill_rounded(cr, r.x, r.y, r.w, r.h, 13.0, if hot { p.surface1 } else { p.surface0 });
@@ -691,76 +698,78 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
     let month_hot = st.hover == Some(st.hits.len());
     let away = sel.year() != today.year() || sel.month() != today.month();
     let title = sel.format("%B %Y").to_string();
-    let tw = centered(cr, &st.f.bold, &title, w / 2.0, hy, if month_hot { p.accent } else { p.text });
+    let tw = centered(cr, &st.f.bold, &title, w / 2.0, y + 18.0, if month_hot { p.accent } else { p.text });
     if away {
         // a dot: this isn't this month, click to come back
         x::set(cr, p.accent);
-        cr.arc(w / 2.0 + tw / 2.0 + 8.0, hy, 2.5, 0.0, TAU);
+        cr.arc(w / 2.0 + tw / 2.0 + 8.0, y + 18.0, 2.5, 0.0, TAU);
         let _ = cr.fill();
     }
+    centered(cr, &st.f.small, &hijri_months(sel), w / 2.0, y + 36.0, p.overlay2);
     st.hits.push((mid, Act::Today));
 
     // week numbers on the left, then Mo … Su
     let wkw = 26.0;
     let gx = cal.x + 8.0 + wkw;
     let cw = (cal.w - 16.0 - wkw) / 7.0;
-    let dy = y + 52.0;
+    let dy = y + 58.0;
     centered(cr, &st.f.small, "wk", cal.x + 8.0 + wkw / 2.0, dy, p.overlay2);
     for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), dy, if i >= 5 { p.overlay2 } else { p.overlay2 });
+        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), dy, p.overlay2);
     }
     let start = grid_start(sel);
+    let lit_span = nakaiy(sel);
     let cur_hover = st.hover;
     for r in 0..6 {
-        let row_y = dy + 14.0 + CELL_H * r as f64;
+        let row_y = y + 70.0 + CELL_H * r as f64;
         let first = start + CDuration::days(r * 7);
         let in_this_week = (0..7).any(|c| first + CDuration::days(c) == today);
-        centered(cr, &st.f.small, &first.iso_week().week().to_string(), cal.x + 8.0 + wkw / 2.0, row_y + CELL_H / 2.0, if in_this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
+        centered(cr, &st.f.small, &first.iso_week().week().to_string(), cal.x + 8.0 + wkw / 2.0, row_y + 17.0, if in_this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
         for c in 0..7 {
             let d = first + CDuration::days(c);
             let cell = R { x: gx + cw * c as f64, y: row_y, w: cw, h: CELL_H };
             let in_month = d.month() == sel.month();
             let hovered = cur_hover == Some(st.hits.len());
-            let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
-            let rr = 13.5;
-            let mut fg = if !in_month { p.overlay0 } else if c >= 5 { p.subtext0 } else { p.text };
-            if d == today {
-                x::set(cr, p.accent);
-                cr.arc(cx, cy, rr, 0.0, TAU);
-                let _ = cr.fill();
-                fg = p.crust;
-            } else if d == sel {
-                x::set(cr, p.surface0);
-                cr.arc(cx, cy, rr, 0.0, TAU);
-                let _ = cr.fill();
-                fg = p.text;
-            } else if hovered {
-                x::set(cr, p.surface0.mix(st.card, 0.4));
-                cr.arc(cx, cy, rr, 0.0, TAU);
-                let _ = cr.fill();
+            let cx = cell.x + cell.w / 2.0;
+            // the day, and its Hijri day under it
+            let (mut fg, mut under) = (if !in_month { p.overlay0 } else if c >= 5 { p.subtext0 } else { p.text }, if in_month { p.overlay2 } else { p.overlay0 });
+            let hd = hijri(d);
+            let new_month = hd.is_some_and(|h| h.day == 1);
+            if new_month && in_month {
+                under = p.mauve;
             }
-            if d == sel {
-                // the keyboard's day: a ring, outside the filled circle when it's today
-                x::set(cr, p.accent.mix(p.base, if d == today { 0.0 } else { 0.35 }));
+            let (bx, bw, bh) = (cx - 19.0, 38.0, 33.0);
+            if d == today {
+                fill_rounded(cr, bx, row_y, bw, bh, 8.0, p.accent);
+                (fg, under) = (p.crust, p.crust);
+            } else if d == sel {
+                fill_rounded(cr, bx, row_y, bw, bh, 8.0, p.surface0);
+                (fg, under) = (p.text, if new_month { p.mauve } else { p.subtext0 });
+                // the keyboard's day
+                x::set(cr, p.accent.mix(p.base, 0.35));
                 cr.set_line_width(1.5);
-                cr.arc(cx, cy, if d == today { rr + 3.0 } else { rr }, 0.0, TAU);
+                x::rounded(cr, bx + 0.75, row_y + 0.75, bw - 1.5, bh - 1.5, 7.25);
                 let _ = cr.stroke();
+            } else if hovered {
+                fill_rounded(cr, bx, row_y, bw, bh, 8.0, p.surface0.mix(st.card, 0.4));
             }
             let f = if d == today || d == sel { &st.f.bold } else { &st.f.body };
-            centered(cr, f, &d.day().to_string(), cx, cy, fg);
+            centered(cr, f, &d.day().to_string(), cx, row_y + 10.0, fg);
+            if let Some(h) = hd {
+                let (f, t) = if new_month { (&st.f.small_bold, format!("1 {}", HIJRI_SHORT[h.month])) } else { (&st.f.small, h.day.to_string()) };
+                centered(cr, f, &t, cx, row_y + 24.0, under);
+            }
+            // its nakaiy: a line in the colour of the monsoon, bright for the one the lit day is in
+            let span = nakaiy(d);
+            let own = if span.iruvai() { p.yellow } else { p.teal };
+            let (x0, x1) = (cell.x.round() + if d == span.first { 2.0 } else { 0.0 }, (cell.x + cw).round());
+            x::set(cr, if span == lit_span { own } else { own.mix(st.card, 0.6) });
+            cr.rectangle(x0, row_y + 35.0, x1 - x0, 2.0);
+            let _ = cr.fill();
             st.hits.push((cell, Act::Day(d)));
         }
     }
-    // what the lit day is
-    let line_y = cal.y + cal.h - 18.0;
-    x::set(cr, p.surface0);
-    cr.rectangle(cal.x + 12.0, line_y - 15.0, cal.w - 24.0, 1.0);
-    let _ = cr.fill();
-    let what = sel.format("%A %-d %B").to_string();
-    let ww = st.f.small.draw(cr, &what, cal.x + 14.0, line_y, p.subtext1);
-    let rel = relative(sel, today);
-    st.f.small.draw(cr, &format!(" · {rel}"), cal.x + 14.0 + ww, line_y, if sel == today { p.accent } else { p.overlay2 });
-    right(cr, &st.f.small, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), cal.x + cal.w - 14.0, line_y, p.overlay2);
+    draw_lit_day(cr, st, p, y + 314.0, today);
     y += CAL_H + GAP;
 
     // ---- weather
@@ -921,6 +930,36 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
     draw_footer(cr, st, k);
 }
 
+/// "Jumada al-Thani – Rajab 1448": the Hijri months in this month ("" outside the table).
+fn hijri_months(d: NaiveDate) -> String {
+    let first = d.with_day(1).unwrap_or(d);
+    let (Some(a), Some(b)) = (hijri(first), hijri(add_months(first, 1) - CDuration::days(1))) else { return String::new() };
+    let (am, bm) = (HIJRI_MONTHS[a.month], HIJRI_MONTHS[b.month]);
+    if a.year == b.year {
+        format!("{am} – {bm} {}", b.year)
+    } else {
+        format!("{am} {} – {bm} {}", a.year, b.year)
+    }
+}
+
+/// What the lit day is, in all three calendars, under a line at `y`.
+fn draw_lit_day(cr: &cairo::Context, st: &St, p: &Palette, y: f64, today: NaiveDate) {
+    let (sel, rx) = (st.cal, st.w as f64 - EDGE);
+    x::set(cr, p.surface0);
+    cr.rectangle(EDGE, y, rx - EDGE, 1.0);
+    let _ = cr.fill();
+    let (a, b) = (y + 16.0, y + 35.0);
+    let ww = st.f.small.draw(cr, &sel.format("%A %-d %B").to_string(), EDGE, a, p.subtext1);
+    st.f.small.draw(cr, &format!(" · {}", relative(sel, today)), EDGE + ww, a, if sel == today { p.accent } else { p.overlay2 });
+    right(cr, &st.f.small, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), rx, a, p.overlay2);
+    if let Some(h) = hijri(sel) {
+        st.f.small.draw(cr, &format!("{} {} {}", h.day, HIJRI_MONTHS[h.month], h.year), EDGE, b, p.subtext1);
+    }
+    let span = nakaiy(sel);
+    let dw = right(cr, &st.f.small, &format!(" · day {} of {}", span.day(sel), span.len), rx, b, p.overlay2);
+    right(cr, &st.f.small, NAKAIY[span.i].name, rx - dw, b, p.subtext1);
+}
+
 fn draw_footer(cr: &cairo::Context, st: &St, k: &Kit) {
     let (w, h) = (st.w as f64, st.h as f64);
     let today = Local::now().date_naive();
@@ -996,5 +1035,8 @@ mod tests {
         assert_eq!(relative(t + CDuration::days(1), t), "tomorrow");
         assert_eq!(relative(t + CDuration::days(3), t), "in 3 days");
         assert_eq!(relative(t - CDuration::days(21), t), "3 weeks ago");
+        assert_eq!(hijri_months(t), "Jumada al-Thani – Rajab 1448");
+        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()), "Dhu al-Hijja 1448 – Muharram 1449");
+        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()), "");
     }
 }

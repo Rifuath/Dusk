@@ -1,5 +1,6 @@
 //! Shared pieces for every dusk component.
 
+pub mod calendars;
 pub mod config;
 pub mod ctx;
 pub mod day;
