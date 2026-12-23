@@ -2020,7 +2020,7 @@ fn speed_stepper(ui: &mut Ui, key: &str, cy: f64, area: R, v: &mut f64) {
 }
 
 fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
-    let mut y = title(ui, area, "Mouse & touchpad", "Plugged one in later? Press Apply again");
+    let mut y = title(ui, area, "Mouse & touchpad", "Also for one you plug in later");
     section(ui, area, &mut y, "Touchpad");
     let cy = row(ui, area, &mut y, "Tap to click", "Tap the pad with one finger for a left click");
     ui.toggle("tap", right(area), cy, &mut app.cfg.touchpad.tap_to_click);

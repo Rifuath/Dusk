@@ -229,7 +229,7 @@ impl LocalSendConfig {
     }
 }
 
-/// Touchpad (libinput), applied with xinput at login and on Apply.
+/// Touchpad (libinput), applied with xinput at login, on Apply and when one is added.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TouchpadConfig {
@@ -251,7 +251,7 @@ impl Default for TouchpadConfig {
     }
 }
 
-/// Mice and trackpoints (libinput), applied with xinput at login and on Apply.
+/// Mice and trackpoints (libinput), applied with xinput at login, on Apply and when one is added.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MouseConfig {

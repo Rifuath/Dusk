@@ -41,7 +41,8 @@ reloads in place.
   `dusk kb set ara`, `dusk kb list` (every layout).
 - **Mouse & touchpad:** tap to click (one finger = left click, two = right, three = middle;
   or swap two and three), disable while typing, natural scrolling and pointer speed for the
-  touchpad and for mice. Applied with `xinput` at login and on Apply (`dusk input` does it by hand).
+  touchpad and for mice. Applied with `xinput` at login, on Apply, and when
+  one is plugged in or a system update makes X add it again (`dusk input` does it by hand).
 - **Displays:** each connected monitor on or off, its resolution and refresh rate (*Best* is
   the one it prefers), where it sits next to the other one (left, right, above, or mirrored),
   and the main one; plus one **Scale** for text and apps (as Xft.dpi; apps opened after Apply

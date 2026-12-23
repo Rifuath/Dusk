@@ -21,6 +21,7 @@ mod day;
 mod drives;
 mod icons;
 mod now;
+mod pad;
 mod players;
 mod sysbus;
 mod tray;
@@ -308,6 +309,7 @@ fn run() -> Res<()> {
         spawn_updates(tx.clone());
         spawn_reminders();
         spawn_caps();
+        pad::spawn();
         // during a session, new downloads (and other tools' screenshots) move into it
         std::thread::spawn(dusk_core::ctx::watch);
     } else {

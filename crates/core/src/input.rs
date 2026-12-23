@@ -1,5 +1,6 @@
 //! Touchpad and mouse settings, applied to every libinput pointer with `xinput`.
-//! Runs at login and on every i3 restart (`dusk input` from the i3 config).
+//! Runs at login and on every i3 restart (`dusk input` from the i3 config), and when a device is
+//! added (the bar's pad.rs).
 
 use crate::config::{MouseConfig, TouchpadConfig};
 use crate::sys::output;
