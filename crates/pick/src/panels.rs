@@ -684,6 +684,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
     let cal = R { x: INSET, y, w: w - INSET * 2.0, h: CAL_H };
     fill_rounded(cr, cal.x, cal.y, cal.w, cal.h, RAD, st.card);
     let sel = st.cal;
+    let shift = st.cfg.panels.hijri_shift();
     let hy = y + 26.0;
     // month name (click: back to today) between two round arrow buttons
     let left = R { x: cal.x + 10.0, y: hy - 13.0, w: 26.0, h: 26.0 };
@@ -705,7 +706,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
         cr.arc(w / 2.0 + tw / 2.0 + 8.0, y + 18.0, 2.5, 0.0, TAU);
         let _ = cr.fill();
     }
-    centered(cr, &st.f.small, &hijri_months(sel), w / 2.0, y + 36.0, p.overlay2);
+    centered(cr, &st.f.small, &hijri_months(sel, shift), w / 2.0, y + 36.0, p.overlay2);
     st.hits.push((mid, Act::Today));
 
     // week numbers on the left, then Mo … Su
@@ -733,7 +734,7 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
             let cx = cell.x + cell.w / 2.0;
             // the day, and its Hijri day under it
             let (mut fg, mut under) = (if !in_month { p.overlay0 } else if c >= 5 { p.subtext0 } else { p.text }, if in_month { p.overlay2 } else { p.overlay0 });
-            let hd = hijri(d);
+            let hd = hijri(d, shift);
             let new_month = hd.is_some_and(|h| h.day == 1);
             if new_month && in_month {
                 under = p.mauve;
@@ -931,9 +932,9 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
 }
 
 /// "Jumada al-Thani – Rajab 1448": the Hijri months in this month ("" outside the table).
-fn hijri_months(d: NaiveDate) -> String {
+fn hijri_months(d: NaiveDate, shift: i64) -> String {
     let first = d.with_day(1).unwrap_or(d);
-    let (Some(a), Some(b)) = (hijri(first), hijri(add_months(first, 1) - CDuration::days(1))) else { return String::new() };
+    let (Some(a), Some(b)) = (hijri(first, shift), hijri(add_months(first, 1) - CDuration::days(1), shift)) else { return String::new() };
     let (am, bm) = (HIJRI_MONTHS[a.month], HIJRI_MONTHS[b.month]);
     if a.year == b.year {
         format!("{am} – {bm} {}", b.year)
@@ -952,7 +953,7 @@ fn draw_lit_day(cr: &cairo::Context, st: &St, p: &Palette, y: f64, today: NaiveD
     let ww = st.f.small.draw(cr, &sel.format("%A %-d %B").to_string(), EDGE, a, p.subtext1);
     st.f.small.draw(cr, &format!(" · {}", relative(sel, today)), EDGE + ww, a, if sel == today { p.accent } else { p.overlay2 });
     right(cr, &st.f.small, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), rx, a, p.overlay2);
-    if let Some(h) = hijri(sel) {
+    if let Some(h) = hijri(sel, st.cfg.panels.hijri_shift()) {
         st.f.small.draw(cr, &format!("{} {} {}", h.day, HIJRI_MONTHS[h.month], h.year), EDGE, b, p.subtext1);
     }
     let span = nakaiy(sel);
@@ -1035,8 +1036,8 @@ mod tests {
         assert_eq!(relative(t + CDuration::days(1), t), "tomorrow");
         assert_eq!(relative(t + CDuration::days(3), t), "in 3 days");
         assert_eq!(relative(t - CDuration::days(21), t), "3 weeks ago");
-        assert_eq!(hijri_months(t), "Jumada al-Thani – Rajab 1448");
-        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()), "Dhu al-Hijja 1448 – Muharram 1449");
-        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()), "");
+        assert_eq!(hijri_months(t, 0), "Jumada al-Thani – Rajab 1448");
+        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(2027, 6, 1).unwrap(), 0), "Dhu al-Hijja 1448 – Muharram 1449");
+        assert_eq!(hijri_months(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap(), 0), "");
     }
 }

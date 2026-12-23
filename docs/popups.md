@@ -102,7 +102,8 @@ it under the clock.
 - **The calendar** with week numbers. Today is filled in the accent colour; the day you're on
   has a ring, and the lines under the month say what it is ("Sunday 13 December · in 3 days",
   "day 347 of 365"; "4 Rajab 1448", "Mula · day 4 of 13"). Under each date is its Hijri day
-  (Umm al-Qura, 1979 to 2077), with the month's name where one starts. The line under the days
+  (Umm al-Qura, 1979 to 2077), with the month's name where one starts. When the moon is
+  announced a day off, move it in Settings → Notifications & sharing → *Hijri date*. The line under the days
   is the nakaiy they're in, one of the 27 spans of 13 or 14 days of the Maldivian year: yellow
   in Iruvai (the north-east monsoon), teal in Hulhangu (the south-west), and bright for the one
   you're on. A dot beside the month's name means you've moved away from this month;

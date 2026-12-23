@@ -36,9 +36,10 @@ fn epoch() -> NaiveDate {
     NaiveDate::from_ymd_opt(1979, 11, 21).unwrap()
 }
 
-/// The Hijri date of a day; None outside the years there's a table for (1979 to 2077).
-pub fn hijri(d: NaiveDate) -> Option<Hijri> {
-    let mut left = (d - epoch()).num_days();
+/// The Hijri date of a day; None outside the years there's a table for (1979 to 2077). `shift`:
+/// how many days later than the table its months start (`PanelsConfig::hijri_shift`).
+pub fn hijri(d: NaiveDate, shift: i64) -> Option<Hijri> {
+    let mut left = (d - epoch()).num_days() - shift;
     if left < 0 {
         return None;
     }
@@ -132,15 +133,17 @@ mod tests {
     #[test]
     fn hijri_dates_are_the_known_ones() {
         let h = |d, month, year| Some(Hijri { day: d, month, year });
-        assert_eq!(hijri(ymd(2026, 2, 18)), h(1, 8, 1447), "Ramadan 1447, as the Maldives announced it");
-        assert_eq!(hijri(ymd(2025, 3, 30)), h(1, 9, 1446), "Eid al-Fitr 1446, as the Maldives announced it");
-        assert_eq!(hijri(ymd(2026, 12, 23)), h(14, 6, 1448));
-        assert_eq!(hijri(epoch()), h(1, 0, 1400));
-        assert_eq!(hijri(epoch() - Duration::days(1)), None);
+        assert_eq!(hijri(ymd(2026, 2, 18), 0), h(1, 8, 1447), "Ramadan 1447, as the Maldives announced it");
+        assert_eq!(hijri(ymd(2025, 3, 30), 0), h(1, 9, 1446), "Eid al-Fitr 1446, as the Maldives announced it");
+        assert_eq!(hijri(ymd(2026, 12, 23), 0), h(14, 6, 1448));
+        assert_eq!(hijri(ymd(2026, 2, 18), 1), h(29, 7, 1447), "the moon seen a day later: still Shaban");
+        assert_eq!(hijri(ymd(2026, 2, 17), -1), h(1, 8, 1447), "and a day earlier");
+        assert_eq!(hijri(epoch(), 0), h(1, 0, 1400));
+        assert_eq!(hijri(epoch() - Duration::days(1), 0), None);
         // the table's last day, and the one after
         let last = ymd(2077, 11, 16);
-        assert_eq!(hijri(last).map(|h| (h.month, h.year)), Some((11, 1500)));
-        assert_eq!(hijri(last + Duration::days(1)), None);
+        assert_eq!(hijri(last, 0).map(|h| (h.month, h.year)), Some((11, 1500)));
+        assert_eq!(hijri(last + Duration::days(1), 0), None);
     }
 
     #[test]

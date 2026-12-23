@@ -27,6 +27,7 @@ dim_inactive = 15    # darken windows you're not in, 0–40 % (0 = off; needs th
 [panels]
 weather_location = ""   # "" = from your IP
 units = "c"
+hijri = "calculated"    # Hijri months start as Umm al-Qura has them, or a day "earlier" / "later"
 notifications = true
 notify_timeout = 6
 media_card = true

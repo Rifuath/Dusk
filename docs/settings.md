@@ -50,7 +50,7 @@ reloads in place.
   Saved under `[displays]`; `dusk display` applies it (i3 runs it at login).
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
-- **Notifications & sharing:** weather city and units, notifications on/off (with a test
+- **Notifications & sharing:** weather city and units, the Hijri date a day earlier or later, notifications on/off (with a test
   button), how long they stay, Do-Not-Disturb, the now-playing card, notification history,
   screen time, and LocalSend (receive, name, folder).
 - **Sound:** the notification chime (falling notes when something's wrong), how loud it is and its file, the volume/brightness popup, slider sounds

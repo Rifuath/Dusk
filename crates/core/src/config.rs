@@ -327,6 +327,9 @@ pub struct PanelsConfig {
     pub weather_location: String,
     /// "c" or "f"
     pub units: String,
+    /// The Hijri date in the clock panel: "calculated" (Umm al-Qura), or its months start a day
+    /// "earlier" or "later", as the moon was announced.
+    pub hijri: String,
     /// Run dusk-notify (notification popups).
     pub notifications: bool,
     /// Seconds a normal notification stays up.
@@ -359,9 +362,20 @@ pub struct PanelsConfig {
     pub mount_internal: bool,
 }
 
+impl PanelsConfig {
+    /// How many days later than the table the Hijri months start.
+    pub fn hijri_shift(&self) -> i64 {
+        match self.hijri.as_str() {
+            "earlier" => -1,
+            "later" => 1,
+            _ => 0,
+        }
+    }
+}
+
 impl Default for PanelsConfig {
     fn default() -> Self {
-        PanelsConfig { weather_location: String::new(), units: "c".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_tone: "ratchet".into(), click_sound: String::new(), notify_sound: true, notify_volume: 100, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
+        PanelsConfig { weather_location: String::new(), units: "c".into(), hijri: "calculated".into(), notifications: true, notify_timeout: 6, media_card: true, osd: true, volume_sound: true, click_tone: "ratchet".into(), click_sound: String::new(), notify_sound: true, notify_volume: 100, notify_sound_file: String::new(), clipboard: true, notify_history: true, screen_time: true, auto_mount: true, mount_internal: true }
     }
 }
 

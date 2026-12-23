@@ -2261,11 +2261,13 @@ fn on_drop(app: &mut App, ev: DndEvent, over: bool, tx: &Sender<Msg>) -> bool {
 
 fn page_panels(ui: &mut Ui, app: &mut App, area: R) {
     let mut y = title(ui, area, "Notifications & sharing", "The clock panel, notifications and LocalSend");
-    section(ui, area, &mut y, "Weather (clock panel)");
-    let cy = row(ui, area, &mut y, "Location", "A city; empty guesses from your connection");
+    section(ui, area, &mut y, "Clock panel");
+    let cy = row(ui, area, &mut y, "Weather for", "A city; empty guesses from your connection");
     ui.text_input("wloc", R::new(right(area) - 220.0, cy - 16.0, 220.0, 32.0), &mut app.cfg.panels.weather_location, "e.g. Malé", false);
     let cy = row(ui, area, &mut y, "Units", "");
     ui.segmented("units", right(area), cy, &mut app.cfg.panels.units, &[("c", "°C"), ("f", "°F")]);
+    let cy = row(ui, area, &mut y, "Hijri date", "When the moon is announced a day off");
+    ui.segmented("hijri", right(area), cy, &mut app.cfg.panels.hijri, &[("earlier", "1 day earlier"), ("calculated", "as calculated"), ("later", "1 day later")]);
     y += 12.0;
     section(ui, area, &mut y, "Notifications");
     let cy = row(ui, area, &mut y, "Show notifications", "dusk-notify popups under the bar");
@@ -3086,6 +3088,7 @@ mod pictures {
             Ok("bar") => Page::Bar,
             Ok("appearance") => Page::Appearance,
             Ok("sound") => Page::Sound,
+            Ok("panels") => Page::Panels,
             _ => Page::Keyboard,
         };
         app.kb_query = std::env::var("DUSK_SETUP_TYPED").unwrap_or_default();
