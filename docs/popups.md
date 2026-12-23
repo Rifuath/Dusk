@@ -99,8 +99,8 @@
 it under the clock.
 
 - **The time** with seconds, the date, the week number and how many days are left this year.
-Under the time are two tabs; `Tab` or a click goes from one to the other. `dusk-pick clock hijri`
-opens it on the second.
+Under the time are three tabs; `Tab` or a click goes from one to the next. `dusk-pick clock hijri`
+or `nakaiy` opens it there.
 
 - **Calendar:** the month, with week numbers. Today is filled in the accent colour; the day you're on
   has a ring, and the lines under the month say what it is ("Sunday 13 December · in 3 days",
@@ -123,14 +123,21 @@ opens it on the second.
   much of it is lit, when it's next full and new, and about when the next month starts; then the
   whole month round the Earth, seen from above the north pole with the sun at the left (sizes and
   distances aren't to scale). Dusk works the moon out itself, right to about an hour or two.
+- **Nakaiy:** the 13 or 14 days of the nakaiy you're on, what it usually brings (from Maldivian
+  almanacs, not a forecast), and its place among all 27, with a mark at today. `[` `]` go to the
+  one before and after. Under it is **the wind**: the Earth over the Indian Ocean, its night where
+  it really is at this time on that day, and the monsoon as arrows, more and longer the stronger it usually
+  is. They drift slowly while the tab is open, and stand still in power saver. Dhivehi names are
+  in Faruma if you have that font (Dusk doesn't bring it), else in Noto Sans Thaana.
 
 | Key | Does |
 |---|---|
 | `h` `l` / ← → | a day back / forward |
 | `j` `k` / ↓ ↑ | a week forward / back |
-| `[` `]`, `H` `L`, `u` `d`, PgUp PgDn, wheel | a month back / forward |
+| `Tab`, `Shift+Tab` | the next tab / the one before |
+| `[` `]`, `H` `L`, `u` `d`, PgUp PgDn, wheel | a month back / forward (on the Nakaiy tab, a nakaiy) |
 | `K` `J` | a year back / forward |
-| `g` `G` | first / last day of the month |
+| `g` `G` | first / last day of the month or nakaiy |
 | `t`, `0`, Home | today |
 | Enter, Space, `y`, a click on a day | copy that date (2026-12-13) |
 | `r` | fetch the weather again |

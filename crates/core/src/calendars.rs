@@ -75,41 +75,53 @@ pub fn add_hijri_months(d: NaiveDate, n: i32, shift: i64) -> Option<NaiveDate> {
     Some(first + Duration::days(day.min(len) - 1))
 }
 
+/// How strong the wind usually is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wind {
+    Light,
+    Moderate,
+    Strong,
+}
+
 pub struct Nakaiy {
     pub name: &'static str,
-    /// month and day it starts on, the same every year
-    from: (u32, u32),
+    pub dhivehi: &'static str,
+    /// The month and day it starts on.
+    pub from: (u32, u32),
+    pub wind: Wind,
+    /// What to expect, on two lines.
+    pub expect: [&'static str; 2],
 }
 
 /// Iruvai, the north-east monsoon, then Hulhangu, the south-west one.
 pub const NAKAIY: [Nakaiy; 27] = [
-    Nakaiy { name: "Mula", from: (12, 10) },
-    Nakaiy { name: "Furahalha", from: (12, 23) },
-    Nakaiy { name: "Uthurahalha", from: (1, 6) },
-    Nakaiy { name: "Huvan", from: (1, 19) },
-    Nakaiy { name: "Dhinasha", from: (2, 1) },
-    Nakaiy { name: "Hiyaviha", from: (2, 14) },
-    Nakaiy { name: "Furabadhuruva", from: (2, 27) },
-    Nakaiy { name: "Fasbadhuruva", from: (3, 12) },
-    Nakaiy { name: "Reyva", from: (3, 26) },
-    Nakaiy { name: "Assidha", from: (4, 8) },
-    Nakaiy { name: "Burunu", from: (4, 22) },
-    Nakaiy { name: "Kethi", from: (5, 6) },
-    Nakaiy { name: "Roanu", from: (5, 20) },
-    Nakaiy { name: "Miyaheli", from: (6, 3) },
-    Nakaiy { name: "Adha", from: (6, 17) },
-    Nakaiy { name: "Funoas", from: (7, 1) },
-    Nakaiy { name: "Fus", from: (7, 15) },
-    Nakaiy { name: "Ahuliha", from: (7, 29) },
-    Nakaiy { name: "Maa", from: (8, 11) },
-    Nakaiy { name: "Fura", from: (8, 24) },
-    Nakaiy { name: "Uthura", from: (9, 7) },
-    Nakaiy { name: "Atha", from: (9, 21) },
-    Nakaiy { name: "Hitha", from: (10, 4) },
-    Nakaiy { name: "Hey", from: (10, 18) },
-    Nakaiy { name: "Viha", from: (11, 1) },
-    Nakaiy { name: "Nora", from: (11, 14) },
-    Nakaiy { name: "Dhosha", from: (11, 27) },
+    Nakaiy { name: "Mula", dhivehi: "މުލަ", from: (12, 10), wind: Wind::Strong, expect: ["Strong winds and rough seas.", "Good fishing in the north."] },
+    Nakaiy { name: "Furahalha", dhivehi: "ފުރަހަޅަ", from: (12, 23), wind: Wind::Strong, expect: ["Strong north-easterly winds, rough seas.", "Good fishing in the north."] },
+    Nakaiy { name: "Uthurahalha", dhivehi: "އުތުރުހަޅަ", from: (1, 6), wind: Wind::Strong, expect: ["Clear skies.", "Strong winds and rough seas."] },
+    Nakaiy { name: "Huvan", dhivehi: "ހުވަން", from: (1, 19), wind: Wind::Light, expect: ["Calm seas and blue skies.", "Good fishing in the east."] },
+    Nakaiy { name: "Dhinasha", dhivehi: "ދިނަށަ", from: (2, 1), wind: Wind::Moderate, expect: ["North-easterly winds, moderate seas.", "Plenty of sun."] },
+    Nakaiy { name: "Hiyaviha", dhivehi: "ހިޔަވިހާ", from: (2, 14), wind: Wind::Light, expect: ["Calm seas.", "Hot days and nights."] },
+    Nakaiy { name: "Furabadhuruva", dhivehi: "ފުރަބަދުރުވަ", from: (2, 27), wind: Wind::Moderate, expect: ["Short, sharp bursts of thunder and lightning.", ""] },
+    Nakaiy { name: "Fasbadhuruva", dhivehi: "ފަސްބަދުރުވަ", from: (3, 12), wind: Wind::Light, expect: ["Usually clear skies.", "Much thunder means a good yam harvest."] },
+    Nakaiy { name: "Reyva", dhivehi: "ރޭވަ", from: (3, 26), wind: Wind::Light, expect: ["Few storms, but they can be severe.", "Good fishing in the north."] },
+    Nakaiy { name: "Assidha", dhivehi: "އައްސިދަ", from: (4, 8), wind: Wind::Moderate, expect: ["Begins with a storm, then hot and dry.", "Poor fishing. Time to plant millet and trees."] },
+    Nakaiy { name: "Burunu", dhivehi: "ބުރުނު", from: (4, 22), wind: Wind::Strong, expect: ["A storm and strong winds, then calm.", "Fields are cleared and seeds sown."] },
+    Nakaiy { name: "Kethi", dhivehi: "ކެތި", from: (5, 6), wind: Wind::Moderate, expect: ["Dark clouds and frequent rain.", "Sowing goes on."] },
+    Nakaiy { name: "Roanu", dhivehi: "ރޯނު", from: (5, 20), wind: Wind::Strong, expect: ["Storms and strong winds.", "Rough seas."] },
+    Nakaiy { name: "Miyaheli", dhivehi: "މިއަހެލި", from: (6, 3), wind: Wind::Strong, expect: ["Storms and rough seas.", "Strong westerly winds."] },
+    Nakaiy { name: "Adha", dhivehi: "އަދަ", from: (6, 17), wind: Wind::Moderate, expect: ["South-westerly winds and light rain.", "Schools of fish."] },
+    Nakaiy { name: "Funoas", dhivehi: "ފުނޯސް", from: (7, 1), wind: Wind::Strong, expect: ["Storms and rough seas.", "Sudden gales."] },
+    Nakaiy { name: "Fus", dhivehi: "ފުސް", from: (7, 15), wind: Wind::Moderate, expect: ["Wet and overcast.", "Good fishing."] },
+    Nakaiy { name: "Ahuliha", dhivehi: "އަހުލިހަ", from: (7, 29), wind: Wind::Moderate, expect: ["Fewer storms, calmer days.", "Time to harvest grain."] },
+    Nakaiy { name: "Maa", dhivehi: "މާ", from: (8, 11), wind: Wind::Light, expect: ["Generally calm.", "The harvest goes on."] },
+    Nakaiy { name: "Fura", dhivehi: "ފުރަ", from: (8, 24), wind: Wind::Light, expect: ["Usually dry, with isolated showers.", "Light north-westerly winds."] },
+    Nakaiy { name: "Uthura", dhivehi: "އުތުރަ", from: (9, 7), wind: Wind::Strong, expect: ["Strong north-westerly winds.", "Isolated showers."] },
+    Nakaiy { name: "Atha", dhivehi: "އަތަ", from: (9, 21), wind: Wind::Light, expect: ["Clear and calm.", "Isolated showers."] },
+    Nakaiy { name: "Hitha", dhivehi: "ހިތަ", from: (10, 4), wind: Wind::Light, expect: ["Light winds.", "Isolated showers."] },
+    Nakaiy { name: "Hey", dhivehi: "ހެއި", from: (10, 18), wind: Wind::Strong, expect: ["Strong winds from all directions.", "Excellent fishing, large tuna."] },
+    Nakaiy { name: "Viha", dhivehi: "ވިހާ", from: (11, 1), wind: Wind::Light, expect: ["Calm days.", "Good fishing."] },
+    Nakaiy { name: "Nora", dhivehi: "ނޮރަ", from: (11, 14), wind: Wind::Light, expect: ["Light winds, some sun showers.", "Unsettled currents."] },
+    Nakaiy { name: "Dhosha", dhivehi: "ދޮށަ", from: (11, 27), wind: Wind::Light, expect: ["Light north-easterly winds.", "Good fishing."] },
 ];
 
 /// The nakaiy a day is in.
@@ -139,6 +151,13 @@ pub fn nakaiy(d: NaiveDate) -> Span {
     let next = start(first.year(), (i + 1) % 27);
     let next = if next > first { next } else { start(first.year() + 1, (i + 1) % 27) };
     Span { i, first, len: (next - first).num_days() }
+}
+
+/// The same day of the nakaiy after (or before) this one, or the last one it has.
+pub fn next_nakaiy(d: NaiveDate, back: bool) -> NaiveDate {
+    let s = nakaiy(d);
+    let to = nakaiy(if back { s.first - Duration::days(1) } else { s.first + Duration::days(s.len) });
+    to.first + Duration::days(s.day(d).min(to.len) - 1)
 }
 
 #[cfg(test)]
@@ -199,6 +218,12 @@ mod tests {
         }
         let s = nakaiy(ymd(2027, 1, 5));
         assert_eq!((NAKAIY[s.i].name, s.first, s.day(ymd(2027, 1, 5))), ("Furahalha", ymd(2026, 12, 23), 14));
+        assert_eq!(next_nakaiy(ymd(2027, 1, 5), false), ymd(2027, 1, 18), "14 of 14, then 13 of 13");
+        assert_eq!(next_nakaiy(ymd(2026, 12, 23), true), ymd(2026, 12, 10));
+        for n in &NAKAIY {
+            assert!(n.dhivehi.chars().all(|c| ('\u{780}'..='\u{7b1}').contains(&c)), "{}", n.name);
+            assert!(n.expect.iter().all(|t| t.chars().count() <= 47) && !n.expect[0].is_empty(), "{} fits the panel", n.name);
+        }
         assert!(nakaiy(ymd(2027, 4, 7)).iruvai() && !nakaiy(ymd(2027, 4, 8)).iruvai());
     }
 }

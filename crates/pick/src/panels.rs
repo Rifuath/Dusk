@@ -1,16 +1,17 @@
-//! The clock panel: the time, and two tabs. Calendar: a month you can walk with vim keys (each day
+//! The clock panel: the time, and three tabs. Calendar: a month you can walk with vim keys (each day
 //! with its Hijri day and its nakaiy) and the weather (now, the next hours, three days), with icons
-//! drawn here rather than font glyphs. Hijri: the Hijri month, and the moon that makes it.
+//! drawn here rather than font glyphs. Hijri: the Hijri month, and the moon that makes it. Nakaiy:
+//! its days and what to expect, and the monsoon wind over the Earth.
 //! Ticks once a second only while open, and exits when closed.
 //!
 //! Opened from the bar: under the clock. Opened by a key (Mod+C): top right, where quick
 //! settings opens.
 
 use crate::calendar::{add_months, grid_start};
-use crate::sky::{self, Globe};
+use crate::sky::{self, Globe, Monsoon};
 use crate::{place, Args};
 use chrono::{DateTime, Datelike, Duration as CDuration, Local, NaiveDate, NaiveTime, Timelike};
-use dusk_core::calendars::{add_hijri_months, hijri, hijri_month, nakaiy, HIJRI_ARABIC, HIJRI_MONTHS, NAKAIY};
+use dusk_core::calendars::{add_hijri_months, hijri, hijri_month, nakaiy, next_nakaiy, Span, Wind, HIJRI_ARABIC, HIJRI_MONTHS, NAKAIY};
 use dusk_core::sys::{self, output};
 use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::KeyButMask;
@@ -22,7 +23,7 @@ use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GAP: f64 = 10.0;
 const W: f64 = 384.0;
@@ -34,6 +35,10 @@ const CELL_H: f64 = 40.0;
 /// The Hijri tab's month, and a row in it.
 const DAYS_H: f64 = 312.0;
 const ROW_H: f64 = 32.0;
+/// The square of the Nakaiy tab's globe: all that's redrawn while the wind drifts.
+const GLOBE: R = R { x: 48.0, y: HEAD_H + TABS + INSET + DAYS_H + GAP + 36.0, w: 288.0, h: 288.0 };
+/// Between two pictures of the drifting wind.
+const FRAME: Duration = Duration::from_millis(66);
 
 const KEYS: &[ui::Keys] = &[
     ("Days", &[("h/l", "day before, after"), ("j/k", "week after, before"), ("g/G", "first, last of month"), ("t", "today"), ("⏎", "copy the date"), ("Tab", "next calendar")]),
@@ -147,8 +152,9 @@ struct Weather {
 enum Tab {
     Calendar,
     Hijri,
+    Nakaiy,
 }
-const ALL_TABS: [(Tab, &str); 2] = [(Tab::Calendar, "Calendar"), (Tab::Hijri, "Hijri")];
+const ALL_TABS: [(Tab, &str); 3] = [(Tab::Calendar, "Calendar"), (Tab::Hijri, "Hijri"), (Tab::Nakaiy, "Nakaiy")];
 
 impl Tab {
     /// `n` tabs on, round the end.
@@ -156,7 +162,7 @@ impl Tab {
         let i = ALL_TABS.iter().position(|t| t.0 == self).unwrap_or(0);
         ALL_TABS[(i + n) % ALL_TABS.len()]
     }
-    /// "hijri" (`dusk-pick clock hijri`); anything else is the calendar.
+    /// "nakaiy" (`dusk-pick clock nakaiy`); anything else is the calendar.
     fn named(name: Option<&str>) -> Tab {
         ALL_TABS.iter().find(|t| name.is_some_and(|n| n.eq_ignore_ascii_case(t.1))).map_or(Tab::Calendar, |t| t.0)
     }
@@ -179,6 +185,10 @@ struct St {
     weather: Option<Option<Weather>>,
     loading: bool,
     tab: Tab,
+    globe: Option<GlobeCard>,
+    /// The wind drifts: that tab is open, and power saver is off.
+    drift: bool,
+    since: Instant,
     /// the day the keyboard is on (its month is the one shown)
     cal: NaiveDate,
     hover: Option<usize>,
@@ -192,15 +202,24 @@ impl St {
     fn shift(&self) -> i64 {
         self.cfg.panels.hijri_shift()
     }
-    /// The same day `n` months on, Hijri months on that tab.
+    /// The same day `n` months on; on their tabs that's Hijri months, or a nakaiy (12 is a year there too).
     fn step(&mut self, n: i32) {
-        let hijri = if self.tab == Tab::Hijri { add_hijri_months(self.cal, n, self.shift()) } else { None };
-        self.cal = hijri.unwrap_or_else(|| add_months(self.cal, n));
+        self.cal = match self.tab {
+            Tab::Hijri => add_hijri_months(self.cal, n, self.shift()),
+            Tab::Nakaiy if n.abs() == 1 => Some(next_nakaiy(self.cal, n < 0)),
+            _ => None,
+        }
+        .unwrap_or_else(|| add_months(self.cal, n));
     }
-    /// The first and last day of the month shown.
+    /// The first and last day of the month (or nakaiy) shown.
     fn ends(&self) -> (NaiveDate, NaiveDate) {
-        let hijri = if self.tab == Tab::Hijri { hijri_month(self.cal, self.shift()) } else { None };
-        let (first, next) = hijri.map(|(f, len)| (f, f + CDuration::days(len))).unwrap_or_else(|| {
+        let span = nakaiy(self.cal);
+        let own = match self.tab {
+            Tab::Hijri => hijri_month(self.cal, self.shift()),
+            Tab::Nakaiy => Some((span.first, span.len)),
+            Tab::Calendar => None,
+        };
+        let (first, next) = own.map(|(f, len)| (f, f + CDuration::days(len))).unwrap_or_else(|| {
             let first = self.cal.with_day(1).unwrap_or(self.cal);
             (first, add_months(first, 1))
         });
@@ -214,7 +233,7 @@ struct Fonts {
     small_bold: Font,
     bold: Font,
     title: Font,
-    /// Arabic names
+    /// Arabic and Dhivehi names
     own: Font,
     icon: Font,
     clock: Font,
@@ -230,7 +249,7 @@ fn fonts(cfg: &Config) -> Fonts {
         small_bold: Font::new(&format!("{fam} Bold 8.1")),
         bold: Font::new(&format!("{fam} Bold 9")),
         title: Font::new(&format!("{fam} Bold 10")),
-        own: Font::new("Noto Sans Arabic 10.5"),
+        own: Font::new("Noto Sans Arabic, Faruma, Noto Sans Thaana 10.5"),
         icon: Font::new(&format!("{fam} 10.5")),
         clock: Font::new(&format!("{fam} Bold 26")),
         clock_small: Font::new(&format!("{fam} 12")),
@@ -264,15 +283,20 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         });
     }
     let k = Kit::new(cfg);
-    let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, tab: Tab::named(args.files.first().map(String::as_str)), cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
+    let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, tab: Tab::named(args.files.first().map(String::as_str)), globe: None, drift: false, since: Instant::now(), cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
     fetch(&tx, cfg, false);
 
     draw(&xc, win, gc, &mut st, &k)?;
     loop {
         // the clock ticks every second while the panel is open
-        let timeout = Duration::from_millis(1000 - Local::now().timestamp_subsec_millis() as u64 + 5);
+        let second = Duration::from_millis(1000 - Local::now().timestamp_subsec_millis() as u64 + 5);
+        let timeout = if st.drift { second.min(FRAME) } else { second };
         let msg = match rx.recv_timeout(timeout) {
             Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) if timeout < second => {
+                draw_drift(&xc, win, gc, &st, &k)?;
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(_) => break,
         };
@@ -663,6 +687,7 @@ fn right(cr: &cairo::Context, f: &Font, t: &str, rx: f64, cy: f64, c: Rgb) -> f6
 fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol::xproto::Gcontext, st: &mut St, k: &Kit) -> Res<()> {
     let surf = x::new_surface(st.w, st.h);
     st.hits.clear();
+    st.drift = st.tab == Tab::Nakaiy && !dusk_core::gamma::saver_on();
     {
         let cr = cairo::Context::new(&surf)?;
         draw_panel(&cr, st, k);
@@ -702,6 +727,18 @@ fn relative(d: NaiveDate, today: NaiveDate) -> String {
     } else {
         format!("in {span}")
     }
+}
+
+/// The next picture of the drifting wind; the rest of the panel stays.
+fn draw_drift(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol::xproto::Gcontext, st: &St, k: &Kit) -> Res<()> {
+    let surf = x::new_surface(GLOBE.w as u16, GLOBE.h as u16);
+    let cr = cairo::Context::new(&surf)?;
+    cr.translate(-GLOBE.x, -GLOBE.y);
+    draw_globe(&cr, st, &k.p);
+    drop(cr);
+    xc.put_surface(win, gc, &surf, GLOBE.x as i16, GLOBE.y as i16)?;
+    xc.conn.flush()?;
+    Ok(())
 }
 
 fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
@@ -751,6 +788,10 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
             draw_hijri(cr, st, p, y, today);
             draw_moon(cr, st, k, y + DAYS_H + GAP, now);
         }
+        Tab::Nakaiy => {
+            draw_nakaiy(cr, st, k, y, today);
+            draw_wind(cr, st, k, y + DAYS_H + GAP, now);
+        }
     }
     draw_footer(cr, st, k);
 }
@@ -775,7 +816,9 @@ fn month_head(cr: &cairo::Context, st: &mut St, p: &Palette, hy: f64, ty: f64, t
     let x0 = (w - st.f.bold.measure(cr, title).0 - own_w) / 2.0;
     let tw = st.f.bold.draw(cr, title, x0, ty, if hot { p.accent } else { p.text });
     if let Some(o) = own {
-        st.f.own.draw(cr, o, x0 + tw + 10.0, ty, p.overlay2);
+        // Faruma's letters sit high in their line
+        let low = if st.tab == Tab::Nakaiy { 1.75 } else { 0.0 };
+        st.f.own.draw(cr, o, x0 + tw + 10.0, ty + low, p.overlay2);
     }
     if away {
         // a dot: today isn't here, click to come back
@@ -857,7 +900,7 @@ fn draw_month(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, today: Naiv
             }
             // its nakaiy: a line in the colour of the monsoon, bright for the one the lit day is in
             let span = nakaiy(d);
-            let own = if span.iruvai() { p.yellow } else { p.teal };
+            let own = season(p, span);
             let (x0, x1) = (cell.x.round() + if d == span.first { 2.0 } else { 0.0 }, (cell.x + cw).round());
             x::set(cr, if span == lit_span { own } else { own.mix(st.card, 0.6) });
             cr.rectangle(x0, row_y + 35.0, x1 - x0, 2.0);
@@ -1055,19 +1098,29 @@ fn draw_lit_day(cr: &cairo::Context, st: &St, p: &Palette, y: f64, today: NaiveD
     right(cr, &st.f.small, NAKAIY[span.i].name, rx - dw, b, p.subtext1);
 }
 
-/// The days of a Hijri month, a week a row from `y`; before each, the date it starts on.
+/// The days of a Hijri month or a nakaiy, a week a row from `y`; before each, the date it starts on
+/// or the week's number.
 fn draw_days(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, (first, len): (NaiveDate, i64), today: NaiveDate) {
-    let gutter = 44.0;
+    let band = (st.tab == Tab::Nakaiy).then(|| season(p, nakaiy(first)).mix(st.card, 0.86));
+    let (gutter, rows, before) = if band.is_some() { (26.0, 3, "wk") } else { (44.0, 6, "from") };
     let gx = INSET + 8.0 + gutter;
     let cw = (st.w as f64 - gx - INSET - 8.0) / 7.0;
-    day_names(cr, st, p, (gx, cw, y - 14.0), "from");
+    day_names(cr, st, p, (gx, cw, y - 14.0), before);
     let monday = first - CDuration::days(first.weekday().num_days_from_monday() as i64);
     let (sel, shift, cur_hover) = (st.cal, st.shift(), st.hover);
-    for r in 0..6 {
+    for r in 0..rows {
         let cy = y + ROW_H * (r as f64 + 0.5);
         let week = monday + CDuration::days(r * 7);
         let this_week = (week..week + CDuration::days(7)).contains(&today);
-        centered(cr, &st.f.small, &week.format("%-d %b").to_string(), gx - gutter / 2.0, cy, if this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
+        let label = if band.is_some() { week.iso_week().week().to_string() } else { week.format("%-d %b").to_string() };
+        if let Some(c) = band {
+            let from = (first - week).num_days().clamp(0, 7);
+            let to = (first - week).num_days() + len;
+            if to > from {
+                fill_rounded(cr, gx + cw * from as f64 + 4.0, cy - 13.5, cw * (to.min(7) - from) as f64 - 8.0, 27.0, 13.5, c);
+            }
+        }
+        centered(cr, &st.f.small, &label, gx - gutter / 2.0, cy, if this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
         for c in 0..7 {
             let d = week + CDuration::days(c);
             let cx = gx + cw * (c as f64 + 0.5);
@@ -1096,8 +1149,9 @@ fn draw_days(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, (first, len)
                 cr.arc(cx, cy, if d == today { 16.5 } else { 13.5 }, 0.0, TAU);
                 let _ = cr.stroke();
             }
-            if let Some(h) = hijri(d, shift) {
-                centered(cr, if d == today || d == sel { &st.f.bold } else { &st.f.body }, &h.day.to_string(), cx, cy, fg);
+            let day = if band.is_some() { Some(d.day() as i64) } else { hijri(d, shift).map(|h| h.day) };
+            if let Some(n) = day {
+                centered(cr, if d == today || d == sel { &st.f.bold } else { &st.f.body }, &n.to_string(), cx, cy, fg);
             }
             st.hits.push((R { x: cx - cw / 2.0, y: cy - ROW_H / 2.0, w: cw, h: ROW_H }, Act::Day(d)));
         }
@@ -1118,6 +1172,109 @@ fn draw_hijri(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, today: Naiv
     month_head(cr, st, p, hy, hy, &format!("{} {}", HIJRI_MONTHS[h.month], h.year), Some(HIJRI_ARABIC[h.month]), away);
     draw_days(cr, st, p, y + 66.0, month, today);
     draw_lit_day(cr, st, p, y + 259.0, today);
+}
+
+fn season(p: &Palette, s: Span) -> Rgb {
+    if s.iruvai() { p.yellow } else { p.teal }
+}
+
+/// The nakaiy: its days, what to expect, and its place among all 27.
+fn draw_nakaiy(cr: &cairo::Context, st: &mut St, k: &Kit, y: f64, today: NaiveDate) {
+    let (p, w, span) = (&k.p, st.w as f64, nakaiy(st.cal));
+    let n = &NAKAIY[span.i];
+    fill_rounded(cr, INSET, y, w - INSET * 2.0, DAYS_H, RAD, st.card);
+    let hy = y + 22.0;
+    month_head(cr, st, p, hy, hy, n.name, Some(n.dhivehi), nakaiy(today) != span);
+    draw_days(cr, st, p, y + 66.0, (span.first, span.len), today);
+    k.caption(cr, EDGE, y + 175.0, "What to expect");
+    for (i, t) in n.expect.iter().enumerate() {
+        st.f.body.draw(cr, t, EDGE, y + 191.0 + 16.0 * i as f64, p.subtext1);
+    }
+
+    // the year of nakaiy from Mula on, this one bright, and where today is
+    let mut year = vec![span];
+    while year[0].i > 0 {
+        year.insert(0, nakaiy(year[0].first - CDuration::days(1)));
+    }
+    while year.len() < 27 {
+        let last = year[year.len() - 1];
+        year.push(nakaiy(last.first + CDuration::days(last.len)));
+    }
+    let start = year[0].first;
+    let px = (w - EDGE * 2.0) / year.iter().map(|s| s.len).sum::<i64>() as f64;
+    let at = |d: NaiveDate| EDGE + (d - start).num_days() as f64 * px;
+    for s in &year {
+        let c = season(p, *s);
+        fill_rounded(cr, at(s.first), y + 222.0, s.len as f64 * px - 1.5, 8.0, 2.0, if *s == span { c } else { c.mix(st.card, 0.6) });
+    }
+    if (start..year[26].first + CDuration::days(year[26].len)).contains(&today) {
+        fill_rounded(cr, at(today), y + 218.0, 2.0, 16.0, 1.0, p.text);
+    }
+    for (iruvai, t, x) in [(true, "Iruvai, north-east", EDGE), (false, "Hulhangu, south-west monsoon", at(year[9].first) + 4.0)] {
+        let this = iruvai == span.iruvai();
+        let f = if this { &st.f.small_bold } else { &st.f.small };
+        f.draw(cr, t, x, y + 244.0, if this { season(p, span) } else { p.overlay2 });
+    }
+    draw_lit_day(cr, st, p, y + 259.0, today);
+}
+
+/// The Earth over the Indian Ocean with its night, kept for the minute it shows, and the wind on it.
+struct GlobeCard {
+    of: (NaiveDate, u32),
+    earth: cairo::ImageSurface,
+    wind: Monsoon,
+    colour: Rgb,
+    maldives: (f64, f64),
+}
+
+fn draw_wind(cr: &cairo::Context, st: &mut St, k: &Kit, y: f64, now: DateTime<Local>) {
+    let (p, w, span) = (&k.p, st.w as f64, nakaiy(st.cal));
+    let n = &NAKAIY[span.i];
+    // the last one before Iruvai has its wind already
+    let north_east = span.iruvai() || span.i == 26;
+    fill_rounded(cr, INSET, y, w - INSET * 2.0, st.h as f64 - FOOT - 4.0 - y, RAD, st.card);
+    k.caption(cr, EDGE, y + 20.0, "The wind");
+    right(cr, &st.f.small_bold, if north_east { "from the north-east" } else { "from the west" }, w - EDGE, y + 20.0, season(p, span));
+
+    let of = (st.cal, now.hour() * 60 + now.minute());
+    if st.globe.as_ref().is_none_or(|g| g.of != of) {
+        let earth = x::new_surface(GLOBE.w as u16, GLOBE.h as u16);
+        let globe = Globe::over_maldives((GLOBE.x + GLOBE.w / 2.0, GLOBE.y + GLOBE.h / 2.0, 142.0));
+        if let Ok(cr) = cairo::Context::new(&earth) {
+            cr.translate(-GLOBE.x, -GLOBE.y);
+            x::set(&cr, st.card);
+            let _ = cr.paint();
+            globe.draw(&cr, p, st.card, moment(st.cal, now));
+            globe.equator(&cr, p.text);
+        }
+        st.globe = Some(GlobeCard { of, earth, wind: Monsoon::new(&globe, north_east, n.wind), colour: season(p, span), maldives: globe.place(4.2, 73.5) });
+    }
+    draw_globe(cr, st, p);
+
+    let force = match n.wind {
+        Wind::Light => "light",
+        Wind::Moderate => "moderate",
+        Wind::Strong => "strong",
+    };
+    let words = if north_east { format!("Dry, {force} wind down from Asia.") } else { format!("Wet, {force} wind off the open ocean.") };
+    st.f.body.draw(cr, &words, EDGE, y + 343.0, p.subtext1);
+    st.f.small.draw(cr, &format!("What {} usually brings, not a forecast.", n.name), EDGE, y + 363.0, p.overlay2);
+}
+
+fn draw_globe(cr: &cairo::Context, st: &St, p: &Palette) {
+    let Some(g) = &st.globe else { return };
+    let _ = cr.set_source_surface(&g.earth, GLOBE.x, GLOBE.y);
+    let _ = cr.paint();
+    g.wind.draw(cr, g.colour, st.drift.then(|| st.since.elapsed().as_secs_f64()));
+    let (x, y) = g.maldives;
+    for (r, c) in [(7.0, p.base), (3.5, p.text)] {
+        x::set(cr, c);
+        cr.new_sub_path();
+        cr.arc(x, y, r, 0.0, TAU);
+        let _ = cr.fill();
+    }
+    fill_rounded(cr, x + 11.0, y - 9.0, 60.0, 18.0, 5.0, p.base);
+    centered(cr, &st.f.small, "Maldives", x + 41.0, y, p.text);
 }
 
 /// The time of day it is now, on another day: for the sun and the moon.
@@ -1223,8 +1380,8 @@ mod tests {
     use super::*;
 
     /// DUSK_CLOCK_PNG=out.png cargo test -p dusk-pick panels::tests::picture
-    /// (uses the cached weather; DUSK_CLOCK_SKIES=1 also draws every kind of sky; DUSK_CLOCK_TAB=hijri
-    /// DUSK_CLOCK_DAY=2027-02-08 choose what's shown)
+    /// (uses the cached weather; DUSK_CLOCK_SKIES=1 also draws every kind of sky; DUSK_CLOCK_TAB=nakaiy
+    /// DUSK_CLOCK_DAY=2027-02-08 choose what's shown, DUSK_CLOCK_DRIFT=1 has the wind on its way)
     #[test]
     fn picture() {
         let Ok(out) = std::env::var("DUSK_CLOCK_PNG") else { return };
@@ -1234,7 +1391,7 @@ mod tests {
         let day = std::env::var("DUSK_CLOCK_DAY").ok().and_then(|d| d.parse().ok());
         let (w, h) = (W as u16, panel_h() as u16);
         let k = Kit::new(&cfg);
-        let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, tab: Tab::named(std::env::var("DUSK_CLOCK_TAB").ok().as_deref()), cal: day.unwrap_or(Local::now().date_naive() + CDuration::days(3)), hover: None, hits: vec![], note: None, w, h };
+        let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, tab: Tab::named(std::env::var("DUSK_CLOCK_TAB").ok().as_deref()), globe: None, drift: std::env::var("DUSK_CLOCK_DRIFT").is_ok(), since: Instant::now(), cal: day.unwrap_or(Local::now().date_naive() + CDuration::days(3)), hover: None, hits: vec![], note: None, w, h };
         let surf = x::new_surface(w, h);
         {
             let cr = cairo::Context::new(&surf).unwrap();

@@ -1,6 +1,7 @@
-//! The moon and the Earth for the clock panel: where the sun and the moon are (short formulas,
-//! right to about an hour), and drawing them. Times are days since noon on 1 January 2000, UTC.
+//! The moon, the Earth and the monsoon for the clock panel: where the sun and the moon are (short
+//! formulas, right to about an hour), and drawing them. Times are days since noon on 1 January 2000, UTC.
 
+use dusk_core::calendars::Wind;
 use dusk_core::x;
 use dusk_core::{Palette, Rgb};
 use std::f64::consts::{PI, TAU};
@@ -187,6 +188,12 @@ impl Globe {
         Globe::new([cos(lon), sin(lon), 0.0], [0.0, 0.0, 1.0], at)
     }
 
+    /// From above the Indian Ocean, the Maldives near the middle.
+    pub fn over_maldives(centre: (f64, f64, f64)) -> Globe {
+        let lon = 74.0;
+        Globe::new([-sin(lon), cos(lon), 0.0], at(6.0, lon), centre)
+    }
+
     /// On a disc of radius 1: x, y (down), and how much it faces us (under 0: behind).
     fn project(&self, q: V3) -> (f64, f64, f64) {
         (dot(q, self.right), -dot(q, self.up), dot(q, self.under))
@@ -223,6 +230,17 @@ impl Globe {
         cr.close_path();
         set_alpha(cr, p.base, 0.6);
         let _ = cr.fill();
+    }
+
+    pub fn equator(&self, cr: &cairo::Context, c: Rgb) {
+        cr.new_path();
+        for lon in (-15..=163).step_by(3) {
+            let (x, y) = self.place(0.0, lon as f64);
+            cr.line_to(x, y);
+        }
+        set_alpha(cr, c, 0.2);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
     }
 
     /// Adds a piece of land to the path; where it goes behind, it follows the edge.
@@ -272,6 +290,122 @@ fn land() -> &'static [Vec<V3>] {
     })
 }
 
+// ---------------------------------------------------------------- the monsoon
+
+/// Which way the wind blows (east, north) at some latitudes: out of the north-east and turning at
+/// the equator, or up from the south and over the Maldives from the west.
+const NORTH_EAST: [(f64, f64, f64); 6] = [(-12.0, 0.6, -0.45), (-5.0, 0.35, -0.7), (0.0, -0.2, -0.75), (5.0, -0.72, -0.52), (15.0, -0.72, -0.58), (34.0, -0.45, -0.72)];
+const WEST: [(f64, f64, f64); 8] =
+    [(-30.0, -0.65, 0.4), (-12.0, -0.62, 0.58), (-3.0, -0.05, 0.72), (1.0, 0.5, 0.5), (5.0, 0.88, 0.12), (12.0, 0.88, 0.32), (20.0, 0.72, 0.55), (34.0, 0.4, 0.6)];
+
+fn flow(from: &[(f64, f64, f64)], lat: f64) -> (f64, f64) {
+    let i = from.iter().position(|k| lat <= k.0).unwrap_or(from.len() - 1).max(1);
+    let (a, b) = (from[i - 1], from[i]);
+    let t = ((lat - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    (a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+}
+
+/// How many points a wind line drifts to each side of its place.
+const DRIFT: usize = 3;
+
+/// The wind as lines on the globe, each `DRIFT` points longer at both ends than what's drawn.
+pub struct Monsoon {
+    lines: Vec<Vec<(f64, f64)>>,
+    /// Seconds for a line to drift by, fade out and start again.
+    period: f64,
+}
+
+impl Monsoon {
+    pub fn new(g: &Globe, north_east: bool, strength: Wind) -> Monsoon {
+        const STEP: f64 = 1.3;
+        let (most, len, period) = match strength {
+            Wind::Light => (30, 5, 11.0),
+            Wind::Moderate => (48, 8, 8.5),
+            Wind::Strong => (70, 11, 6.5),
+        };
+        let from: &[_] = if north_east { &NORTH_EAST } else { &WEST };
+        // some by the Maldives first, then all over in a scattered order
+        let near: &[(f64, f64)] = if north_east {
+            &[(17.2, 82.5), (13.0, 66.0), (-1.5, 70.0), (18.0, 95.0), (-2.0, 82.0)]
+        } else {
+            &[(4.6, 55.5), (10.5, 63.0), (-8.0, 76.0), (-9.0, 86.0), (11.0, 84.0)]
+        };
+        let (low, high) = if north_east { (-14.0, 36.0) } else { (-30.0, 32.0) };
+        let (rows, cols) = (((high - low) / 5.0) as usize, 18);
+        let all = (0..rows * cols).map(|k| {
+            // 71 shares no factor with the number of places, so each comes up once
+            let i = k * 71 % (rows * cols);
+            let off = |m: f64| (k as f64 * m).fract() * 4.0 - 2.0;
+            (low + 5.0 * (i / cols) as f64 + off(0.618034), 24.0 + 6.0 * (i % cols) as f64 + off(0.754878))
+        });
+        let (mx, my) = g.place(4.2, 73.5);
+        let mut lines: Vec<Vec<(f64, f64)>> = vec![];
+        for (lat, lon) in near.iter().copied().chain(all) {
+            let (mut a, mut b) = (lat, lon);
+            for _ in 0..DRIFT {
+                let (e, n) = flow(from, a);
+                (a, b) = (a - n * STEP, b - e * STEP);
+            }
+            let (mut line, mut seen) = (vec![], true);
+            for i in 0..len + 2 * DRIFT {
+                let (x, y, z) = g.project(at(a, b));
+                seen &= !(DRIFT..DRIFT + len).contains(&i) || (z >= 0.3 && (low - 3.0..=high + 3.0).contains(&a));
+                line.push(g.px(x, y));
+                let (e, n) = flow(from, a);
+                (a, b) = (a + n * STEP, b + e * STEP);
+            }
+            let shown = |l: &Vec<(f64, f64)>| l[DRIFT..DRIFT + len].to_vec();
+            // clear of the others, and of the Maldives and their name
+            let free = shown(&line).iter().all(|(x, y)| {
+                let named = (mx - 14.0..mx + 74.0).contains(x) && (my - 14.0..my + 14.0).contains(y);
+                !named && lines.iter().flat_map(shown).all(|(px, py)| (px - x).hypot(py - y) >= 10.5)
+            });
+            if seen && free {
+                lines.push(line);
+            }
+            if lines.len() >= most {
+                break;
+            }
+        }
+        Monsoon { lines, period }
+    }
+
+    /// The wind `secs` after it started to drift; None: standing still.
+    pub fn draw(&self, cr: &cairo::Context, c: Rgb, secs: Option<f64>) {
+        cr.set_line_width(1.2);
+        for (i, line) in self.lines.iter().enumerate() {
+            let (from, alpha) = match secs {
+                None => (DRIFT as f64, 1.0),
+                Some(s) => {
+                    let gone = (s / self.period + i as f64 * 0.618034).fract();
+                    (gone * 2.0 * DRIFT as f64, (gone.min(1.0 - gone) * 4.0).min(1.0))
+                }
+            };
+            let point = |k: usize| {
+                let at = from + k as f64;
+                let (j, t) = (at as usize, at.fract());
+                let (a, b) = (line[j], line[(j + 1).min(line.len() - 1)]);
+                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+            };
+            let n = line.len() - 2 * DRIFT;
+            // drawing text leaves a point behind that the line would start from
+            cr.new_path();
+            for k in 0..n {
+                let (x, y) = point(k);
+                cr.line_to(x, y);
+            }
+            // the arrowhead
+            let ((x0, y0), (x1, y1)) = (point(n - 3), point(n - 1));
+            let a = (y1 - y0).atan2(x1 - x0);
+            cr.move_to(x1 - 5.0 * (a + 0.5).cos(), y1 - 5.0 * (a + 0.5).sin());
+            cr.line_to(x1, y1);
+            cr.line_to(x1 - 5.0 * (a - 0.5).cos(), y1 - 5.0 * (a - 0.5).sin());
+            set_alpha(cr, c, alpha);
+            let _ = cr.stroke();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +433,33 @@ mod tests {
         assert!((lat + 23.43).abs() < 0.05, "midwinter: {lat}");
         assert!(lon.abs() < 1.5, "noon in Greenwich: {lon}");
         assert!(subsolar(utc(2027, 3, 20, 20, 25)).0.abs() < 0.1, "spring");
+    }
+
+    #[test]
+    fn the_monsoon_blows_the_right_way() {
+        let g = Globe::over_maldives((0.0, 0.0, 142.0));
+        for (north_east, strength, most) in [(true, Wind::Strong, 70), (false, Wind::Strong, 70), (true, Wind::Light, 30), (false, Wind::Moderate, 48)] {
+            let m = Monsoon::new(&g, north_east, strength);
+            assert!((25..=most).contains(&m.lines.len()), "{north_east} {strength:?}: {}", m.lines.len());
+            let picture = |secs: Option<f64>| {
+                let mut surf = x::new_surface(284, 284);
+                let cr = cairo::Context::new(&surf).unwrap();
+                cr.translate(142.0, 142.0);
+                m.draw(&cr, MOON, secs);
+                drop(cr);
+                let d = surf.data().unwrap().to_vec();
+                d
+            };
+            assert!(picture(None) == picture(None) && picture(Some(1.0)) != picture(Some(1.5)), "it drifts");
+            for l in &m.lines {
+                assert!(l[DRIFT..l.len() - DRIFT].iter().all(|(x, y)| x.hypot(*y) < 142.0), "on the globe");
+                let (from, to) = (l[0], l[l.len() - 1]);
+                // just north of the equator: towards the south-west, or towards the east
+                if (-60.0..-5.0).contains(&from.1) && (-60.0..-5.0).contains(&to.1) {
+                    assert!(if north_east { to.0 < from.0 && to.1 > from.1 } else { to.0 > from.0 }, "{from:?} {to:?}");
+                }
+            }
+        }
     }
 
     #[test]
