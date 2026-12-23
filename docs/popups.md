@@ -77,9 +77,10 @@
   cleans the ticked ones (it asks first; the password ones share one prompt).
   **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
   share, `l` in, `h` out; at the right a map of the lit folder, each thing in it as big as its
-  size (a folder that's more than half of it is shown by what's in it). **Big files** lists everything of 50 MB or more. Both delete with
-  `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,
-  `.local` and your keys can't be deleted from here. Files and folders under 1 MB are one line
+  size (a folder that's more than half of it is shown by what's in it). **Big files** lists everything of 50 MB or more. On both,
+  `x` moves the item to the Trash and `u` brings it back, and `o` shows it in the file manager;
+  your home folder, `.config`, `.local` and your keys can't be thrown away from here. What's in
+  the Trash still takes its space: `E` empties it (twice, for good). Files and folders under 1 MB are one line
   ("16 smaller"). Looking takes about half a second for half a million files.
 - **Terminal** (Settings → Terminal): kitty's background opacity, and zsh with Dusk's prompt:
   the folder and git (branch, ahead / behind, staged, changed, new files) as coloured text, no

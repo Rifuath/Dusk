@@ -28,6 +28,7 @@ pub mod storage;
 pub mod sys;
 pub mod theme;
 pub mod tone;
+pub mod trash;
 pub mod ui;
 pub mod updates;
 pub mod volume;

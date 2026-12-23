@@ -15,7 +15,7 @@ use cairo::{Context, Format, ImageSurface};
 use dusk_core::notebook::{self, Dated, Note};
 use dusk_core::ui::{BtnKind, FieldState, Keys, Kit, RowState, ANYWHERE, BTN, G_ALERT, G_CHECK, G_SEARCH};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
-use dusk_core::{ctx, Config, Palette, Rgb};
+use dusk_core::{ctx, trash, Config, Palette, Rgb};
 use dusk_notes::claude::{self, Scope};
 use dusk_notes::cards::{self, Card, Deck};
 use dusk_notes::math::{self, Formula};
@@ -1174,7 +1174,7 @@ impl App {
             self.open = None;
             self.focus = Focus::List;
         }
-        match trash(path) {
+        match trash::put(path) {
             Ok(to) => {
                 self.binned = Some((path.to_path_buf(), to, title.to_string()));
                 self.reload();
@@ -1194,12 +1194,8 @@ impl App {
             self.say(format!("There's a new note in its place; “{title}” stays in the bin"), true);
             return;
         }
-        match std::fs::rename(&from, &path) {
+        match trash::back(&from, &path) {
             Ok(()) => {
-                let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                if let Some(bin) = from.parent().and_then(Path::parent) {
-                    let _ = std::fs::remove_file(bin.join("info").join(format!("{name}.trashinfo")));
-                }
                 self.reload();
                 self.reveal(&path);
                 if let Some(i) = self.rows().iter().position(|r| matches!(r, Row::Note(n) if n.path == path)) {
@@ -1627,37 +1623,6 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Move a file to the bin (the freedesktop Trash that file managers show, with where it came
-/// from, so “Restore” puts it back).
-fn trash(path: &Path) -> std::io::Result<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| dusk_core::config::home().join(".local/share")).join("Trash");
-    let (files, info) = (base.join("files"), base.join("info"));
-    std::fs::create_dir_all(&files)?;
-    std::fs::create_dir_all(&info)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "note.md".into());
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((a, b)) => (a.to_string(), format!(".{b}")),
-        None => (name.clone(), String::new()),
-    };
-    let mut pick = name.clone();
-    let mut n = 2;
-    while files.join(&pick).exists() || info.join(format!("{pick}.trashinfo")).exists() {
-        pick = format!("{stem}.{n}{ext}");
-        n += 1;
-    }
-    let enc: String = path
-        .to_string_lossy()
-        .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect();
-    std::fs::write(info.join(format!("{pick}.trashinfo")), format!("[Trash Info]\nPath={enc}\nDeletionDate={}\n", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")))?;
-    if let Err(e) = std::fs::rename(path, files.join(&pick)) {
-        let _ = std::fs::remove_file(info.join(format!("{pick}.trashinfo")));
-        return Err(e);
-    }
-    Ok(files.join(&pick))
 }
 
 /// A picture's line under the cursor (on it, when the line is empty); `name` is next to the note.
@@ -3762,24 +3727,6 @@ mod tests {
         std::fs::write(dir.join("cat.png"), "").unwrap();
         std::fs::write(dir.join("cat 2.png"), "").unwrap();
         assert_eq!(free_name(&dir, "cat.png"), "cat 3.png");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn deleting_goes_to_the_bin() {
-        let dir = std::env::temp_dir().join(format!("dusk-notes-trash-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("a b")).unwrap();
-        std::env::set_var("XDG_DATA_HOME", dir.join("share"));
-        for _ in 0..2 {
-            std::fs::write(dir.join("a b/Notes.md"), "x").unwrap();
-            trash(&dir.join("a b/Notes.md")).unwrap();
-        }
-        assert!(!dir.join("a b/Notes.md").exists());
-        let bin = dir.join("share/Trash");
-        assert!(bin.join("files/Notes.md").exists() && bin.join("files/Notes.2.md").exists());
-        let info = std::fs::read_to_string(bin.join("info/Notes.md.trashinfo")).unwrap();
-        assert!(info.contains("a%20b/Notes.md"), "{info}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -4,6 +4,7 @@ Notes has its own version, apart from Dusk's (`dusk-notes --version`). Newest fi
 
 | Version | What changed |
 |---|---|
+| 1.14.5 | Moving a note to the bin and back is now shared with Dusk’s Storage; nothing changes in how it works |
 | 1.14.4 | “Claude couldn't finish” has the sound for things that are wrong (Dusk 0.97.0) |
 | 1.14.3 | Its notification and help text name Super+N, the new key that shows Notes (was Super+Y) |
 | 1.14.2 | Moving the mouse redraws the window only when the pointer moves onto another tab, row, button or grid cell (it redrew everything on every move: about 12% CPU, and more for Xorg) |

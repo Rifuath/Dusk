@@ -285,6 +285,8 @@ fn add_up(root: &Path, haul: Haul, files: u64) -> Scan {
     }
     drop(links);
     let mut big: Vec<BigFile> = kept.iter().filter(|f| f.size >= BIG_FILE).map(|f| BigFile { path: path(&dirs, f.dir).join(&f.name), size: f.size, modified: f.modified }).collect();
+    // what you threw away is one thing: the Trash
+    big.retain(|b| !b.path.starts_with(crate::trash::dir()));
     big.sort_by_key(|x| std::cmp::Reverse(x.size));
     // the folders worth keeping, by number
     let mut keep: std::collections::HashMap<u32, Dir> = Default::default();
@@ -343,26 +345,42 @@ impl Dir {
         self.at(&parts)
     }
 
-    /// `rel` was deleted: take it out, and its size off every folder above it.
-    pub fn forget(&mut self, rel: &Path) -> u64 {
-        fn go(d: &mut Dir, parts: &[String]) -> u64 {
-            let Some((first, rest)) = parts.split_first() else { return 0 };
+    /// `rel` is gone from there: take it out, and its size and files off every folder above it.
+    /// Returns those.
+    pub fn forget(&mut self, rel: &Path) -> (u64, u64) {
+        fn go(d: &mut Dir, parts: &[String]) -> (u64, u64) {
+            let Some((first, rest)) = parts.split_first() else { return (0, 0) };
             let gone = if rest.is_empty() {
                 if let Some(i) = d.dirs.iter().position(|x| &x.name == first) {
-                    d.dirs.remove(i).size
+                    let d = d.dirs.remove(i);
+                    (d.size, d.count)
                 } else if let Some(i) = d.files.iter().position(|x| &x.0 == first) {
-                    d.files.remove(i).1
+                    (d.files.remove(i).1, 1)
                 } else {
-                    0
+                    (0, 0)
                 }
             } else {
-                d.dirs.iter_mut().find(|x| &x.name == first).map(|s| go(s, rest)).unwrap_or(0)
+                d.dirs.iter_mut().find(|x| &x.name == first).map(|s| go(s, rest)).unwrap_or((0, 0))
             };
-            d.size = d.size.saturating_sub(gone);
+            d.size = d.size.saturating_sub(gone.0);
+            d.count = d.count.saturating_sub(gone.1);
             gone
         }
         let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         go(self, &parts)
+    }
+
+    /// This much came to `rel`: add it to the folders on the way that the walk saw.
+    pub fn grow(&mut self, rel: &Path, (size, count): (u64, u64)) {
+        self.size += size;
+        self.count += count;
+        let mut d = self;
+        for c in rel.components() {
+            let Some(x) = d.dirs.iter_mut().find(|x| *x.name == *c.as_os_str().to_string_lossy()) else { return };
+            x.size += size;
+            x.count += count;
+            d = x;
+        }
     }
 }
 
@@ -626,7 +644,7 @@ pub fn measure(id: &str) -> Option<(u64, String)> {
             let (names, size) = orphans();
             return Some((size, format!("{}{}", names.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if names.len() > 3 { format!(" and {} more", names.len() - 3) } else { String::new() })));
         }
-        "trash" => du(&h.join(".local/share/Trash/files")) + du(&h.join(".local/share/Trash/info")),
+        "trash" => du(&crate::trash::dir().join("files")),
         _ => return None,
     };
     Some((size, String::new()))
@@ -679,7 +697,7 @@ pub fn clean_user(id: &str) -> Result<(), String> {
         "aur" => empty(&h.join(".cache/yay")),
         "thumbs" => empty(&h.join(".cache/thumbnails")),
         "temp" => each(&old_temp(), remove),
-        "trash" => empty(&h.join(".local/share/Trash/files")).and(empty(&h.join(".local/share/Trash/info"))),
+        "trash" => empty(&crate::trash::dir().join("files")).and(empty(&crate::trash::dir().join("info"))),
         _ => Ok(()),
     };
     // a file in use or someone else's in the way: the rest is gone, that's fine
@@ -714,7 +732,7 @@ pub fn clean_root(ids: &[&str]) -> Result<bool, String> {
     }
 }
 
-/// Folders and files Dusk won't delete from the Space and Big files lists: your home itself,
+/// Folders and files Dusk won't take away from the Space and Big files lists: your home itself,
 /// and where settings and keys live.
 pub fn protected(path: &Path) -> bool {
     let h = home();
@@ -725,14 +743,6 @@ pub fn protected(path: &Path) -> bool {
     let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
     [".config", ".local", ".ssh", ".gnupg", ".mozilla", ".password-store"].contains(&first.as_str()) && rel.components().count() == 1
         || rel.components().any(|c| c.as_os_str() == ".ssh" || c.as_os_str() == ".gnupg")
-}
-
-/// Delete a file or folder for good.
-pub fn delete(path: &Path) -> Result<(), String> {
-    if protected(path) {
-        return Err("Dusk won't delete that: your settings or keys live there".into());
-    }
-    remove(path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -774,9 +784,12 @@ mod tests {
         let mut root = s.root.clone();
         let before = root.size;
         let gone = root.forget(Path::new("proj/target/debug"));
-        assert_eq!(gone, debug);
-        assert_eq!(root.size, before - debug);
+        assert_eq!(gone, (debug, 2));
+        assert_eq!((root.size, root.count), (before - debug, 3));
         assert_eq!(root.find(Path::new("proj")).unwrap().size, s.root.find(Path::new("proj")).unwrap().size - debug);
+        root.grow(Path::new("proj/not/seen"), gone);
+        assert_eq!((root.size, root.count), (before, 5));
+        assert_eq!(root.find(Path::new("proj")).unwrap().size, s.root.find(Path::new("proj")).unwrap().size);
         let _ = std::fs::remove_dir_all(&d);
     }
 

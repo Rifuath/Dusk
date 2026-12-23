@@ -1,13 +1,14 @@
 //! Storage (the bar's disk icon, mod+Shift+d): what can go, what takes the space, the biggest
-//! files; clean the first, delete from the other two. The list is on the left, what's in the
+//! files; clean the first, throw away from the other two. The list is on the left, what's in the
 //! lit row on the right.
 //!
 //!   1 2 3 / Tab   Clean · Space · Big files
 //!   j k  g G      move          Ctrl+D / Ctrl+U   page
 //!   Clean:        Space tick · a tick all that comes back by itself · c or ⏎ clean (twice: it asks first) · j past the end: the button
 //!                 l / h to each project's builds or app's cache at the right, and back
-//!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x delete (twice)
-//!   Big files:    ⏎ open · o show in Files · x delete (twice)
+//!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x to the Trash
+//!   Big files:    ⏎ open · o show in Files · x to the Trash
+//!   u bring back what x took · E empty the Trash (twice)
 //!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
@@ -17,7 +18,7 @@ use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Rgb};
+use dusk_core::{trash, Config, Rgb};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -46,15 +47,15 @@ const CLEAN_KEYS: &[ui::Keys] = &[
 ];
 const SPACE_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("l", "into the folder"), ("h", "up a folder"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
-    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "delete (twice)")]),
+    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "to the Trash")]),
     ("Anywhere", ANY),
 ];
 const BIG_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
-    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "delete (twice)")]),
+    ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "to the Trash")]),
     ("Anywhere", ANY),
 ];
-const ANY: &[(&str, &str)] = &[("r", "look again"), ("?", "this list"), ("Esc", "back, then close"), ("q", "close")];
+const ANY: &[(&str, &str)] = &[("u", "undo the last x"), ("E", "empty the Trash (twice)"), ("r", "look again"), ("?", "this list"), ("Esc", "back, then close"), ("q", "close")];
 
 const G_DISK: &str = "\u{f02ca}";
 const G_FOLDER: &str = "\u{f024b}";
@@ -81,7 +82,13 @@ enum Msg {
     Cleaning(String),
     /// Cleaning done: freed bytes, what didn't work.
     Cleaned(u64, Vec<String>),
-    Deleted(PathBuf, Result<(), String>),
+}
+
+/// Asked once; the same key again does it.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Clean,
+    Empty,
 }
 
 /// How much of a cleaner is ticked.
@@ -121,9 +128,12 @@ struct St {
     /// The keyboard is on the Clean button.
     on_btn: bool,
     hot_btn: bool,
-    /// Asked once; the same key again does it ("x" on a row, the Clean button).
-    armed: Option<(Tab, usize)>,
-    /// Cleaning or deleting now: what.
+    armed: Option<Ask>,
+    /// What x took, last one last: where it was, and where it is in the Trash.
+    thrown: Vec<(PathBuf, PathBuf)>,
+    /// Brought back: the row to light once it's in the list again.
+    back: Option<PathBuf>,
+    /// Looking or cleaning now: what.
     busy: Option<String>,
     note: Option<(String, bool, Instant)>,
     disk: storage::Space,
@@ -178,6 +188,22 @@ impl St {
         let n = self.lit_parts().len();
         self.side &= n > 0;
         self.psel = self.psel.min(n.saturating_sub(1));
+    }
+
+    fn say(&mut self, t: impl Into<String>, err: bool) {
+        self.note = Some((t.into(), err, Instant::now()));
+    }
+
+    /// What's in the Trash.
+    fn in_trash(&self) -> u64 {
+        self.cleaners.iter().find(|c| c.id == "trash").and_then(|c| c.size).unwrap_or(0)
+    }
+
+    /// The size of the cleaners with parts.
+    fn sum_parts(&mut self) {
+        for c in self.cleaners.iter_mut().filter(|c| IN_PARTS.contains(&c.id)) {
+            c.size = Some(self.parts.iter().filter(|p| p.of == c.id).map(|p| p.size).sum());
+        }
     }
 
     /// Look at everything again.
@@ -444,31 +470,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }),
             Msg::Cleaning(what) => st.busy = Some(what),
             Msg::Cleaned(freed, errs) => {
-                st.note = Some(match errs.first() {
-                    None => (if freed > 0 { format!("Freed {}", human(freed)) } else { "Clean".to_string() }, false, Instant::now()),
-                    Some(e) => (if freed > 0 { format!("Freed {} · {e}", human(freed)) } else { e.clone() }, true, Instant::now()),
-                });
-                st.again(&tx);
-            }
-            Msg::Deleted(path, r) => {
-                st.busy = None;
-                match r {
-                    Ok(()) => {
-                        let mut gone = 0;
-                        if let Some(s) = st.scan.as_mut() {
-                            if let Ok(rel) = path.strip_prefix(&s.root_path) {
-                                gone = s.root.forget(rel);
-                            }
-                            s.big.retain(|b| !b.path.starts_with(&path));
-                        }
-                        st.disk = space_now();
-                        st.note = Some((format!("Deleted {} · {}", tilde_path(&path), human(gone)), false, Instant::now()));
-                        let n = count(&st);
-                        let i = st.i();
-                        st.sel[i] = st.sel[i].min(n.saturating_sub(1));
-                    }
-                    Err(e) => st.note = Some((e, true, Instant::now())),
+                match errs.first() {
+                    None => st.say(if freed > 0 { format!("Freed {}", human(freed)) } else { "Clean".to_string() }, false),
+                    Some(e) => st.say(if freed > 0 { format!("Freed {} · {e}", human(freed)) } else { e.clone() }, true),
                 }
+                // emptied: those don't come back
+                st.thrown.retain(|t| t.1.symlink_metadata().is_ok());
+                st.again(&tx);
             }
             Msg::X(Event::Expose(_)) => {}
             Msg::X(Event::KeyPress(e)) => {
@@ -493,6 +501,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     (Key::Tab, _) => go(&mut st, TABS[(i + 1) % 3].0),
                     (Key::Char(c @ '1'..='3'), false) => go(&mut st, TABS[c as usize - '1' as usize].0),
                     (Key::Char('r'), false) if st.busy.is_none() => st.again(&tx),
+                    (Key::Char('u'), false) if st.busy.is_none() => undo(&mut st, &tx),
+                    (Key::Char('E'), false) if st.busy.is_none() => press_empty(&mut st, armed, &tx),
                     (Key::Char('c'), false) if st.tab == Tab::Clean => {
                         st.side = false;
                         st.on_btn = true;
@@ -553,7 +563,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                             break;
                         }
                     }
-                    (Key::Char('x') | Key::Delete, false) if st.tab != Tab::Clean && st.busy.is_none() => press_delete(&mut st, armed, &tx),
+                    (Key::Char('x') | Key::Delete, false) if st.tab != Tab::Clean && st.busy.is_none() => throw(&mut st),
                     _ => {}
                 }
             }
@@ -655,10 +665,14 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 fn scanned(st: &mut St, s: Scan, parts: Vec<Part>) {
     st.files_seen = s.files;
     st.relit(|st| {
-        for c in st.cleaners.iter_mut().filter(|c| IN_PARTS.contains(&c.id)) {
-            c.size = Some(parts.iter().filter(|p| p.of == c.id).map(|p| p.size).sum());
+        // your own ticks stay when it looks again
+        let was = std::mem::replace(&mut st.parts, parts);
+        for p in &mut st.parts {
+            if let Some(w) = was.iter().find(|w| (w.of, &w.name, w.kind) == (p.of, &p.name, p.kind)) {
+                p.on = w.on;
+            }
         }
-        st.parts = parts;
+        st.sum_parts();
     });
     st.scan = Some(s);
     st.busy = None;
@@ -666,6 +680,23 @@ fn scanned(st: &mut St, s: Scan, parts: Vec<Part>) {
     // the folder shown may be gone after a clean
     while !st.cwd.is_empty() && st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).is_none() {
         st.cwd.pop();
+    }
+    if let Some(p) = st.back.take() {
+        light(st, &p);
+    }
+}
+
+/// The keyboard to the row of `p`, on the Space and Big files tabs.
+fn light(st: &mut St, p: &Path) {
+    match st.tab {
+        Tab::Space => {
+            let Some(up) = p.parent().and_then(|u| u.strip_prefix(home()).ok()) else { return };
+            st.cwd = up.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            st.sel[1] = entries(st).iter().position(|e| matches!(e, Entry::Dir(n, _) | Entry::File(n, _) if *n == name)).unwrap_or(0);
+        }
+        Tab::Big => st.sel[2] = st.scan.as_ref().and_then(|s| s.big.iter().position(|b| b.path == p)).unwrap_or(st.sel[2]),
+        Tab::Clean => {}
     }
 }
 
@@ -736,19 +767,19 @@ fn tick_part(st: &mut St) {
     }
 }
 
-fn press_clean(st: &mut St, armed: Option<(Tab, usize)>, tx: &Sender<Msg>) {
+fn press_clean(st: &mut St, armed: Option<Ask>, tx: &Sender<Msg>) {
     if st.busy.is_some() {
         return;
     }
     if st.gain() == 0 {
-        st.note = Some(("Tick something with something in it first (Space)".into(), true, Instant::now()));
+        st.say("Tick something with something in it first (Space)", true);
         return;
     }
-    if armed == Some((Tab::Clean, usize::MAX)) {
+    if armed == Some(Ask::Clean) {
         st.busy = Some("Cleaning".into());
         clean(tx, st);
     } else {
-        st.armed = Some((Tab::Clean, usize::MAX));
+        st.armed = Some(Ask::Clean);
     }
 }
 
@@ -763,26 +794,93 @@ fn selected_path(st: &St) -> Option<PathBuf> {
     }
 }
 
-fn press_delete(st: &mut St, armed: Option<(Tab, usize)>, tx: &Sender<Msg>) {
-    let i = st.i();
+fn in_trash_now(name: &str, size: u64) -> String {
+    format!("{name} is in the Trash: {} when you empty it", human(size))
+}
+
+/// Why x leaves something where it is.
+fn stays(path: &Path) -> Option<&'static str> {
+    if storage::protected(path) {
+        Some("Dusk won't take that away: your settings or keys live there")
+    } else if path.starts_with(trash::dir()) || trash::dir().starts_with(path) {
+        Some("That's where the Trash is: E empties it")
+    } else {
+        None
+    }
+}
+
+/// `x`: the lit file or folder to the Trash. `u` brings it back.
+fn throw(st: &mut St) {
     let Some(path) = selected_path(st) else { return };
     if st.tab == Tab::Space && matches!(entries(st).get(st.sel[1]), Some(Entry::Small(..))) {
         return;
     }
-    if storage::protected(&path) {
-        st.note = Some(("Dusk won't delete that: your settings or keys live there".into(), true, Instant::now()));
-        return;
+    if let Some(why) = stays(&path) {
+        return st.say(why, true);
     }
-    if armed != Some((st.tab, st.sel[i])) {
-        st.armed = Some((st.tab, st.sel[i]));
-        return;
+    match trash::put(&path) {
+        Ok(at) => {
+            let gone = thrown(st, &path);
+            st.thrown.push((path.clone(), at));
+            st.say(in_trash_now(&path.file_name().unwrap_or_default().to_string_lossy(), gone), false);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => st.say("It's on another disk than the Trash: delete it in Files (o)", true),
+        Err(e) => st.say(format!("Couldn't move it to the Trash: {e}"), true),
     }
-    st.busy = Some(format!("Deleting {}", tilde_path(&path)));
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        let r = storage::delete(&path);
-        let _ = tx.send(Msg::Deleted(path, r));
+}
+
+/// `path` went to the Trash: out of the lists, and its size over there. Returns that.
+fn thrown(st: &mut St, path: &Path) -> u64 {
+    let mut gone = (0, 0);
+    if let Some(s) = st.scan.as_mut() {
+        if let Ok(rel) = path.strip_prefix(&s.root_path) {
+            gone = s.root.forget(rel);
+        }
+        if let Ok(rel) = trash::dir().strip_prefix(&s.root_path) {
+            s.root.grow(&rel.join("files"), gone);
+        }
+        s.big.retain(|b| !b.path.starts_with(path));
+    }
+    st.relit(|st| {
+        st.parts.retain(|p| !p.paths.iter().all(|x| x.starts_with(path)));
+        st.sum_parts();
+        if let Some(n) = st.cleaners.iter_mut().find(|c| c.id == "trash").and_then(|c| c.size.as_mut()) {
+            *n += gone.0;
+        }
     });
+    let (i, n) = (st.i(), count(st));
+    st.sel[i] = st.sel[i].min(n.saturating_sub(1));
+    gone.0
+}
+
+/// `u`: what x took last, back where it was.
+fn undo(st: &mut St, tx: &Sender<Msg>) {
+    let Some((path, at)) = st.thrown.pop() else { return st.say("Nothing to bring back", false) };
+    match trash::back(&at, &path) {
+        Ok(()) => {
+            st.again(tx);
+            st.say(format!("Back in {}", path.parent().map(tilde_path).unwrap_or_default()), false);
+            st.back = Some(path);
+        }
+        Err(e) => st.say(format!("Couldn't bring it back, it stays in the Trash: {e}"), true),
+    }
+}
+
+/// `E`, twice: empty the Trash.
+fn press_empty(st: &mut St, armed: Option<Ask>, tx: &Sender<Msg>) {
+    if st.in_trash() == 0 {
+        st.say("The Trash is empty already", false);
+    } else if armed != Some(Ask::Empty) {
+        st.armed = Some(Ask::Empty);
+    } else {
+        st.busy = Some("Emptying the Trash".into());
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let before = space_now().free;
+            let r = storage::clean_user("trash");
+            let _ = tx.send(Msg::Cleaned(space_now().free.saturating_sub(before), r.err().into_iter().collect()));
+        });
+    }
 }
 
 fn follow(st: &mut St) {
@@ -919,15 +1017,17 @@ fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
     let p = &k.p;
     let foot = |left: &str, c: Rgb, keys: &[(&str, &str)]| k.foot(cr, W, H, left, c, keys);
     let name = || selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-    if let Some((t, err, _)) = &st.note {
-        return foot(t, if *err { p.red } else { p.green }, &[("?", "all keys")]);
-    }
-    if let Some((tab, _)) = st.armed {
-        if tab == Tab::Clean {
+    match st.armed {
+        Some(Ask::Clean) => {
             let root = (0..st.cleaners.len()).any(|c| st.cleaners[c].root && st.ticked(c).1 > 0);
             return foot(if root { "Press again to clean for good (asks your password)" } else { "Press again to clean for good" }, p.red, &[("c", "clean"), ("Esc", "keep")]);
         }
-        return foot(&format!("Press again: deletes {} for good", name()), p.red, &[("x", "delete"), ("Esc", "keep")]);
+        Some(Ask::Empty) => return foot(&format!("Press again to empty the Trash for good: {}", human(st.in_trash())), p.red, &[("E", "empty"), ("Esc", "keep")]),
+        None => {}
+    }
+    if let Some((t, err, _)) = &st.note {
+        let keys: &[(&str, &str)] = if st.thrown.is_empty() { &[("?", "all keys")] } else { &[("u", "undo"), ("E", "empty it"), ("?", "all keys")] };
+        return foot(t, if *err { p.red } else { p.green }, keys);
     }
     if let Some(b) = &st.busy {
         return foot(&format!("{b}…"), p.accent, &[("?", "all keys")]);
@@ -949,8 +1049,8 @@ fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
             match entries(st).get(st.sel[1]) {
                 Some(e) => {
                     let keys: &[(&str, &str)] = match e {
-                        Entry::Dir(..) => &[("l", "open"), ("h", "up"), ("x", "delete"), ("?", "all keys")],
-                        Entry::File(..) => &[("⏎", "open"), ("x", "delete"), ("?", "all keys")],
+                        Entry::Dir(..) => &[("l", "open"), ("h", "up"), ("x", "to the Trash"), ("?", "all keys")],
+                        Entry::File(..) => &[("⏎", "open"), ("x", "to the Trash"), ("?", "all keys")],
                         Entry::Small(..) => &[("o", "show in Files"), ("?", "all keys")],
                     };
                     let (_, c, name) = look_of(e, k);
@@ -959,18 +1059,8 @@ fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
                 None => foot("", p.accent, &[("h", "up"), ("?", "all keys")]),
             }
         }
-        Tab::Big => foot(&name(), p.subtext0, &[("⏎", "open"), ("o", "show in Files"), ("x", "delete"), ("?", "all keys")]),
+        Tab::Big => foot(&name(), p.subtext0, &[("⏎", "open"), ("o", "show in Files"), ("x", "to the Trash"), ("?", "all keys")]),
     }
-}
-
-/// A row's fill at the left; red when the next x deletes it.
-fn row_bg(cr: &cairo::Context, k: &Kit, y: f64, h: f64, s: RowState, armed: bool) -> Rgb {
-    if armed {
-        let c = k.p.red.mix(k.p.base, 0.8);
-        fill_rounded(cr, INSET, y, LIST_W, h, 8.0, c);
-        return c;
-    }
-    k.row(cr, INSET, y, LIST_W, h, s)
 }
 
 /// The top of the card at the right: a name and its size.
@@ -988,7 +1078,7 @@ fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) {
         let (lit, cy) = (r == st.sel[0], y + ROW / 2.0);
         // the row whose parts you're in keeps a quiet fill
         let s = RowState::of(lit && !st.on_btn && !st.side, st.hover == Some(r) || lit && st.side);
-        row_bg(cr, k, y, ROW, s, false);
+        k.row(cr, INSET, y, LIST_W, ROW, s);
         let (tick, gain) = st.ticked(rows[r]);
         match tick {
             Tick::Some => k.tick_some(cr, EDGE, y + 15.0),
@@ -1048,7 +1138,7 @@ fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) {
 
     // ---- the button
     let n = st.gain();
-    let armed = st.armed == Some((Tab::Clean, usize::MAX));
+    let armed = st.armed == Some(Ask::Clean);
     let (label, kind) = if let Some(what) = &st.busy {
         (format!("{what}…"), BtnKind::Off)
     } else if n == 0 {
@@ -1082,12 +1172,11 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
     if es.is_empty() {
         k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
     }
-    let armed = st.armed.filter(|a| a.0 == Tab::Space).map(|a| a.1);
     for (n, r) in (st.top[1]..es.len()).take(visible(Tab::Space)).enumerate() {
         let y = list_y(Tab::Space) + n as f64 * ROW1;
         let cy = y + ROW1 / 2.0;
         let s = RowState::of(r == st.sel[1], st.hover == Some(r));
-        row_bg(cr, k, y, ROW1, s, armed == Some(r));
+        k.row(cr, INSET, y, LIST_W, ROW1, s);
         let (g, c, name) = look_of(&es[r], k);
         k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
         let size = size_of(&es[r]);
@@ -1230,7 +1319,6 @@ fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) {
     }
     k.caption(cr, EDGE, PATH_Y, "50 MB or more");
     k.right(cr, &sc.big.len().to_string(), LIST_R, PATH_Y, k.quiet);
-    let armed = st.armed.filter(|a| a.0 == Tab::Big).map(|a| a.1);
     let name = |b: &storage::BigFile| b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = |b: &storage::BigFile| b.path.parent().map(tilde_path).unwrap_or_default();
     for (n, r) in (st.top[2]..sc.big.len()).take(visible(Tab::Big)).enumerate() {
@@ -1238,7 +1326,7 @@ fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) {
         let y = list_y(Tab::Big) + n as f64 * ROW;
         let cy = y + ROW / 2.0;
         let s = RowState::of(r == st.sel[2], st.hover == Some(r));
-        let bg = row_bg(cr, k, y, ROW, s, armed == Some(r));
+        let bg = k.row(cr, INSET, y, LIST_W, ROW, s);
         k.circle(cr, (EDGE + 16.0, cy, 16.0), G_FILE, p.sky, bg);
         let size = human(b.size);
         let sw = k.b.measure(cr, &size).0;
@@ -1340,6 +1428,40 @@ mod tests {
     }
 
     #[test]
+    fn thrown_away_goes_to_the_trash() {
+        let mut st = some();
+        let (home_size, vids) = (st.scan.as_ref().unwrap().root.size, home().join("Videos"));
+        st.parts.push(part("rust", "Videos/app", RELEASE, 5_000_000, 0, false));
+        st.sum_parts();
+        go(&mut st, Tab::Space);
+        st.sel[1] = count(&st) - 2;
+        assert_eq!(selected_path(&st), Some(vids.clone()));
+        assert_eq!(thrown(&mut st, &vids), 363_000_000);
+        assert_eq!(st.in_trash(), 363_000_000, "the Trash is a row to clean now");
+        assert!(st.parts.iter().all(|p| p.name != "Videos/app") && st.cleaners[0].size == Some(9_552_000_000), "nor is a build in it");
+        assert!(!entries(&st).iter().any(|e| matches!(e, Entry::Dir(n, _) if n == "Videos")));
+        assert_eq!(st.scan.as_ref().unwrap().root.size, home_size, "it still takes its space");
+        light(&mut st, &home().join(".local/share"));
+        assert_eq!((tilde(&st.cwd), st.sel[1]), ("~/.local".into(), 0));
+        // your own ticks stay when it looks again
+        st.parts[1].on = true;
+        let (s, parts) = (st.scan.take().unwrap(), some().parts);
+        scanned(&mut st, s, parts);
+        assert!(st.parts[1].on);
+        // the last ones, big files too
+        go(&mut st, Tab::Big);
+        st.sel[2] = 2;
+        let p = selected_path(&st).unwrap();
+        thrown(&mut st, &p);
+        assert_eq!((count(&st), st.sel[2]), (2, 1));
+        // never the Trash itself, nor where your settings are
+        for p in [trash::dir(), trash::dir().join("files/x"), home().join(".local/share"), home().join(".config"), home()] {
+            assert!(stays(&p).is_some(), "{}", p.display());
+        }
+        assert_eq!(stays(&vids), None);
+    }
+
+    #[test]
     fn map_is_to_size() {
         let at = (10.0, 20.0, 356.0, 368.0);
         for sizes in [&[3462, 2747, 980, 572, 293, 200, 185, 77, 139][..], &[5], &[1, 1, 1, 1], &[1_000_000, 1], &[]] {
@@ -1387,15 +1509,19 @@ mod tests {
             save("1-clean", &st);
             (st.sel[0], st.side, st.psel) = (1, true, 1);
             save("2-side", &st);
-            (st.side, st.on_btn, st.armed) = (false, true, Some((Tab::Clean, usize::MAX)));
+            (st.side, st.on_btn, st.armed) = (false, true, Some(Ask::Clean));
             save("3-armed", &st);
             let mut st = some();
             go(&mut st, Tab::Space);
             st.sel[1] = 1;
             save("4-space", &st);
-            st.sel[1] = 9;
-            st.armed = Some((Tab::Space, 9));
-            save("5-space-delete", &st);
+            st.sel[1] = 11;
+            follow(&mut st);
+            st.thrown = vec![(home().join("Videos"), home().join("x"))];
+            st.say(in_trash_now("Video", 199_000_000), false);
+            save("5-thrown", &st);
+            st.armed = Some(Ask::Empty);
+            save("5-empty", &st);
             let mut st = some();
             go(&mut st, Tab::Big);
             st.sel[2] = 2;
@@ -1405,7 +1531,7 @@ mod tests {
                 st.parts.clear();
                 st.cleaners.iter_mut().for_each(|c| c.size = Some(0));
             });
-            st.note = Some(("Freed 1.2 GB".into(), false, Instant::now()));
+            st.say("Freed 1.2 GB", false);
             save("7-nothing", &st);
         }
     }
