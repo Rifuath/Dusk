@@ -10,7 +10,7 @@
 //!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
-use dusk_core::storage::{self, human, Cleaner, RustBuild, Scan};
+use dusk_core::storage::{self, human, Cleaner, RustBuild, Scan, FROM_WALK};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
@@ -247,8 +247,19 @@ fn ago(t: u64) -> String {
     }
 }
 
-/// Look at everything (on a thread): the walk of home, then each cleaner.
+/// Look at everything (on threads): the walk of home, and what isn't in it meanwhile.
 fn look(tx: &Sender<Msg>) {
+    let tell = |tx: &Sender<Msg>, id: &'static str, scan: Option<&Scan>| {
+        if let Some((size, sub)) = storage::measure(id, scan) {
+            let _ = tx.send(Msg::Measured(id, size, sub));
+        }
+    };
+    let rest = tx.clone();
+    std::thread::spawn(move || {
+        for c in storage::cleaners().iter().filter(|c| !FROM_WALK.contains(&c.id)) {
+            tell(&rest, c.id, None);
+        }
+    });
     let tx = tx.clone();
     std::thread::spawn(move || {
         let mut last = Instant::now();
@@ -258,14 +269,10 @@ fn look(tx: &Sender<Msg>) {
                 let _ = tx.send(Msg::Progress(n));
             }
         });
-        let _ = tx.send(Msg::Scanned(Box::new(s.clone())));
-        for c in storage::cleaners() {
-            if let Some((size, sub)) = storage::measure(c.id, Some(&s)) {
-                if tx.send(Msg::Measured(c.id, size, sub)).is_err() {
-                    return;
-                }
-            }
+        for id in FROM_WALK {
+            tell(&tx, id, Some(&s));
         }
+        let _ = tx.send(Msg::Scanned(Box::new(s)));
     });
 }
 
@@ -815,7 +822,7 @@ fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
                     let (name, c, keys): (String, Rgb, &[(&str, &str)]) = match e {
                         Entry::Dir(n, _) => (n.clone(), p.blue, &[("l", "open"), ("h", "up"), ("x", "delete"), ("?", "all keys")]),
                         Entry::File(n, _) => (n.clone(), p.subtext0, &[("⏎", "open"), ("x", "delete"), ("?", "all keys")]),
-                        Entry::Small(n, _) => (format!("{n} small files"), p.subtext0, &[("o", "show in Files"), ("?", "all keys")]),
+                        Entry::Small(n, _) => (format!("{n} smaller"), p.subtext0, &[("o", "show in Files"), ("?", "all keys")]),
                     };
                     k.foot(cr, W, H, &format!("{name} · {:.0} %", size_of(e) as f64 / here.max(1) as f64 * 100.0), c, keys);
                 }
@@ -935,7 +942,7 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         let (g, c, name) = match &es[r] {
             Entry::Dir(nm, _) => (G_FOLDER, p.blue, nm.clone()),
             Entry::File(nm, _) => (G_FILE, k.quiet, nm.clone()),
-            Entry::Small(n, _) => (G_FILES, k.quiet, format!("{n} small files")),
+            Entry::Small(n, _) => (G_FILES, k.quiet, format!("{n} smaller")),
         };
         k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
         let size = size_of(&es[r]);

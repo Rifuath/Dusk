@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.12.1 | Storage looks about five times faster (half a million files in 0.4 seconds, before 1.9) and uses less than a third of the memory for it: several threads look at once, packages and logs are measured meanwhile, and only folders of 1 MB or more are kept. Smaller ones are one line on the *Space* tab, “16 smaller” |
 | 1.12.0 | Installing asks once if you want Remote. Yes also installs Tailscale and starts its service, so only signing in is left; no leaves out Remote, its key and Tailscale. `./bootstrap.sh --remote yes` or `no` changes it later |
 | 1.11.0 | Remote (mod+Shift+o): your other computers on Tailscale in a popup. Enter opens the screen of one that runs TailRemote, in a window of its own; one that’s asleep is woken first, with a ring that counts and, if it doesn’t wake, what to check. `o` shows its screen, whether it’s on this network, and whether remote unlock is on |
 | 1.10.0 | The bar can show the nakaiy: its name in Dhivehi after a star in a ring that fills over its days, yellow in Iruvai and teal in Hulhangu. A click opens the clock panel’s *Nakaiy* tab. Off until you add *Nakaiy* in Settings › Top bar |

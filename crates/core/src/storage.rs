@@ -1,14 +1,15 @@
 //! Storage: what takes the space, what can go, and cleaning it up (`dusk-pick storage`).
 //!
-//! One walk of your home folder (on a thread; ~1 s) gives the size of every folder, the
-//! biggest files, and the Rust build folders. The rest is measured where it lives: pacman's
-//! download cache (paccache), the system journal, crash dumps, packages nothing needs.
+//! One walk of your home folder (several threads) gives the size of every folder of 1 MB or
+//! more, the biggest files, and the Rust build folders. The rest is measured where it lives:
+//! pacman's download cache (paccache), the system journal, crash dumps, packages nothing needs.
 //! Sizes are disk blocks used, like `du`; a hard-linked file counts once.
 
-use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex};
 
 /// Space on the filesystem holding `path`: (total, free for you) in bytes.
 pub fn usage(path: &Path) -> Option<(u64, u64)> {
@@ -43,10 +44,11 @@ pub fn human(b: u64) -> String {
 pub struct Dir {
     pub name: String,
     pub size: u64,
+    /// Folders of 1 MB or more here, biggest first.
     pub dirs: Vec<Dir>,
     /// Files of 1 MB or more here (name, size), biggest first.
     pub files: Vec<(String, u64)>,
-    /// The rest of the files here: how many, and their size together.
+    /// The smaller files and folders here: how many, and their size together.
     pub small: (u64, u64),
 }
 
@@ -70,75 +72,207 @@ pub struct Scan {
     pub files: u64,
 }
 
-const KEEP_FILE: u64 = 1_000_000;
+/// Files and folders smaller than this aren't kept one by one.
+const KEEP: u64 = 1_000_000;
 const BIG_FILE: u64 = 50_000_000;
-const BIG_MAX: usize = 60;
+/// Threads for the walk, at most.
+const THREADS: usize = 8;
 
-struct Walk<'a> {
-    dev: u64,
-    seen: HashSet<(u64, u64)>,
-    big: Vec<BigFile>,
-    rust: Vec<(PathBuf, u64)>,
-    files: u64,
-    progress: &'a mut dyn FnMut(u64),
+/// A folder as the walk finds it, before the sizes below it are added up.
+struct Found {
+    id: u32,
+    parent: u32,
+    name: Box<str>,
+    size: u64,
+    small: (u64, u64),
+}
+
+/// A file worth its own line (1 MB or more, or with more than one name).
+struct File {
+    dir: u32,
+    name: String,
+    size: u64,
+    modified: u64,
+    /// For a file with more than one name (a hard link), what tells it's the same one.
+    inode: Option<u64>,
+}
+
+/// Folders still to look in, shared by the threads.
+struct Todo {
+    dirs: Vec<(PathBuf, u32, u32)>,
+    /// Threads looking in a folder now: they may find more.
+    busy: usize,
+    /// The next folder's number: always higher than its parent's.
+    next: u32,
+}
+
+/// What one thread found.
+#[derive(Default)]
+struct Part {
+    dirs: Vec<Found>,
+    files: Vec<File>,
+    rust: Vec<(PathBuf, u32)>,
 }
 
 /// Walk `root` (not into other filesystems, not along symlinks). `progress` hears the count
-/// of files so far, now and then.
+/// of files so far, after each folder.
 pub fn scan(root: &Path, progress: &mut dyn FnMut(u64)) -> Scan {
     let dev = std::fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
-    let mut w = Walk { dev, seen: HashSet::new(), big: vec![], rust: vec![], files: 0, progress };
-    let mut d = walk(&mut w, root, root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()));
-    sort(&mut d);
-    w.big.sort_by_key(|x| std::cmp::Reverse(x.size));
-    w.rust.sort_by_key(|x| std::cmp::Reverse(x.1));
-    Scan { root: d, root_path: root.to_path_buf(), big: w.big, rust: w.rust, files: w.files }
+    let todo = Mutex::new(Todo { dirs: vec![(root.to_path_buf(), 0, 0)], busy: 0, next: 1 });
+    let (wake, count) = (Condvar::new(), AtomicU64::new(0));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(THREADS);
+    let mut all = Part::default();
+    std::thread::scope(|sc| {
+        let more: Vec<_> = (1..threads).map(|_| sc.spawn(|| work(dev, &todo, &wake, &count, &mut |_| {}))).collect();
+        all = work(dev, &todo, &wake, &count, progress);
+        for t in more {
+            let p = t.join().expect("a storage thread");
+            all.dirs.extend(p.dirs);
+            all.files.extend(p.files);
+            all.rust.extend(p.rust);
+        }
+    });
+    let s = add_up(root, all, count.into_inner());
+    // SAFETY: gives the threads' freed memory back to the system; no arguments that matter.
+    unsafe { libc::malloc_trim(0) };
+    s
 }
 
-fn walk(w: &mut Walk, path: &Path, name: String) -> Dir {
-    let mut d = Dir { name, ..Default::default() };
-    let Ok(rd) = std::fs::read_dir(path) else { return d };
-    for e in rd.flatten() {
-        let Ok(m) = e.metadata() else { continue }; // symlink_metadata: DirEntry doesn't follow
-        let p = e.path();
-        let n = e.file_name().to_string_lossy().into_owned();
-        if m.is_dir() {
-            if m.dev() != w.dev {
-                continue; // a drive mounted in here: not this disk
-            }
-            let sub = walk(w, &p, n);
-            d.size += sub.size;
-            d.dirs.push(sub);
-        } else {
-            w.files += 1;
-            if w.files.is_multiple_of(4096) {
-                (w.progress)(w.files);
-            }
-            if m.nlink() > 1 && !w.seen.insert((m.dev(), m.ino())) {
-                continue; // a hard link to something already counted
-            }
-            let size = m.blocks() * 512;
-            d.size += size;
-            if size >= KEEP_FILE && m.is_file() {
-                d.files.push((n, size));
-            } else {
-                d.small.0 += 1;
-                d.small.1 += size;
-            }
-            if size >= BIG_FILE && m.is_file() {
-                w.big.push(BigFile { path: p, size, modified: m.mtime().max(0) as u64 });
-                if w.big.len() > BIG_MAX * 2 {
-                    w.big.sort_by_key(|x| std::cmp::Reverse(x.size));
-                    w.big.truncate(BIG_MAX);
+/// One thread: look in folders until there are none left.
+fn work(dev: u64, todo: &Mutex<Todo>, wake: &Condvar, count: &AtomicU64, progress: &mut dyn FnMut(u64)) -> Part {
+    let mut part = Part::default();
+    let mut subs = vec![];
+    loop {
+        let (path, id, parent) = {
+            let mut t = todo.lock().unwrap();
+            loop {
+                if let Some(d) = t.dirs.pop() {
+                    t.busy += 1;
+                    break d;
                 }
+                if t.busy == 0 {
+                    return part;
+                }
+                t = wake.wait(t).unwrap();
             }
+        };
+        let n = look_in(dev, &path, id, parent, &mut part, &mut subs);
+        progress(count.fetch_add(n, Relaxed) + n);
+        let mut t = todo.lock().unwrap();
+        t.busy -= 1;
+        let new = subs.len();
+        for p in subs.drain(..) {
+            let n = t.next;
+            t.dirs.push((p, n, id));
+            t.next += 1;
+        }
+        let over = t.busy == 0 && t.dirs.is_empty();
+        drop(t);
+        // this thread takes one itself
+        if new > 1 || over {
+            wake.notify_all();
         }
     }
-    // a Rust project's build folder
-    if d.name == "target" && path.join("CACHEDIR.TAG").exists() && path.parent().is_some_and(|p| p.join("Cargo.toml").exists()) {
-        w.rust.push((path.to_path_buf(), d.size));
+}
+
+/// What's in one folder; the folders in it go to `subs`. Returns how many files.
+fn look_in(dev: u64, path: &Path, id: u32, parent: u32, part: &mut Part, subs: &mut Vec<PathBuf>) -> u64 {
+    let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy().into());
+    let mut d = Found { id, parent, name, size: 0, small: (0, 0) };
+    let (mut n, mut tag) = (0, false);
+    for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let Ok(m) = e.metadata() else { continue }; // symlink_metadata: DirEntry doesn't follow
+        if m.is_dir() {
+            if m.dev() == dev {
+                subs.push(e.path()); // else a drive mounted in here: not this disk
+            }
+            continue;
+        }
+        n += 1;
+        let size = m.blocks() * 512;
+        let inode = (m.nlink() > 1).then(|| m.ino());
+        if inode.is_some() || size >= KEEP && m.is_file() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            part.files.push(File { dir: id, name, size, modified: m.mtime().max(0) as u64, inode });
+        } else {
+            d.size += size;
+            d.small.0 += 1;
+            d.small.1 += size;
+        }
+        tag |= e.file_name() == "CACHEDIR.TAG";
     }
-    d
+    // a Rust project's build folder
+    if tag && &*d.name == "target" && path.parent().is_some_and(|p| p.join("Cargo.toml").exists()) {
+        part.rust.push((path.to_path_buf(), id));
+    }
+    part.dirs.push(d);
+    n
+}
+
+/// Every folder's size, from the deepest up; the small ones become a part of the folder they're in.
+fn add_up(root: &Path, part: Part, files: u64) -> Scan {
+    let mut dirs = part.dirs;
+    dirs.sort_unstable_by_key(|d| d.id);
+    let path = |dirs: &[Found], mut i: u32| {
+        let mut names = vec![];
+        while i != 0 {
+            names.push(&*dirs[i as usize].name);
+            i = dirs[i as usize].parent;
+        }
+        root.join(names.iter().rev().collect::<PathBuf>())
+    };
+    // a file with several names counts once, at the first of its paths, whichever thread was first
+    let (mut kept, mut links): (Vec<File>, Vec<File>) = part.files.into_iter().partition(|f| f.inode.is_none());
+    links.sort_unstable_by_key(|f| f.inode);
+    for same in links.chunk_by_mut(|a, b| a.inode == b.inode) {
+        let i = if same.len() == 1 { 0 } else { (0..same.len()).min_by_key(|&i| path(&dirs, same[i].dir).join(&same[i].name)).unwrap_or(0) };
+        let f = File { name: std::mem::take(&mut same[i].name), ..same[i] };
+        if f.size >= KEEP {
+            kept.push(f);
+        } else {
+            let d = &mut dirs[f.dir as usize];
+            d.size += f.size;
+            d.small.0 += 1;
+            d.small.1 += f.size;
+        }
+    }
+    drop(links);
+    let mut big: Vec<BigFile> = kept.iter().filter(|f| f.size >= BIG_FILE).map(|f| BigFile { path: path(&dirs, f.dir).join(&f.name), size: f.size, modified: f.modified }).collect();
+    big.sort_by_key(|x| std::cmp::Reverse(x.size));
+    // the folders worth keeping, by number
+    let mut keep: std::collections::HashMap<u32, Dir> = Default::default();
+    for f in kept {
+        dirs[f.dir as usize].size += f.size;
+        keep.entry(f.dir).or_default().files.push((f.name, f.size));
+    }
+    // a folder's number is higher than its parent's: going down, each is complete when it's its turn
+    let mut rust: Vec<(PathBuf, u64)> = vec![];
+    for i in (0..dirs.len()).rev() {
+        let f = &dirs[i];
+        let (size, small, parent) = (f.size, f.small, f.parent as usize);
+        if let Some((p, _)) = part.rust.iter().find(|r| r.1 as usize == i) {
+            rust.push((p.clone(), size));
+        }
+        if i != 0 {
+            dirs[parent].size += size;
+            if size < KEEP {
+                dirs[parent].small.0 += 1;
+                dirs[parent].small.1 += size;
+                continue;
+            }
+        }
+        let mut d = keep.remove(&(i as u32)).unwrap_or_default();
+        (d.name, d.size, d.small) = (dirs[i].name.to_string(), size, small);
+        d.dirs.shrink_to_fit();
+        d.files.shrink_to_fit();
+        if i == 0 {
+            sort(&mut d);
+            rust.sort_by_key(|x| std::cmp::Reverse(x.1));
+            return Scan { root: d, root_path: root.to_path_buf(), big, rust, files };
+        }
+        keep.entry(parent as u32).or_default().dirs.push(d);
+    }
+    Scan { root_path: root.to_path_buf(), ..Default::default() }
 }
 
 fn sort(d: &mut Dir) {
@@ -159,7 +293,7 @@ impl Dir {
         Some(d)
     }
 
-    /// Size of the folder at `rel` (a path below this one), if the walk saw it.
+    /// Size of the folder at `rel` (a path below this one), if it's there and 1 MB or more.
     pub fn size_of(&self, rel: &Path) -> Option<u64> {
         let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         self.at(&parts).map(|d| d.size)
@@ -266,7 +400,7 @@ pub struct RustBuild {
     pub size: u64,
 }
 
-/// Each project's test builds and release build (empty ones left out), biggest project first.
+/// Each project's test builds and release build (those of 1 MB or more), biggest project first.
 pub fn rust_builds(s: &Scan) -> Vec<RustBuild> {
     let size = |p: &PathBuf| s.root.size_of(p.strip_prefix(&s.root_path).unwrap_or(p)).unwrap_or_else(|| du(p));
     let mut v = vec![];
@@ -274,7 +408,7 @@ pub fn rust_builds(s: &Scan) -> Vec<RustBuild> {
         let release: Vec<PathBuf> = Some(t.join("release")).filter(|p| p.exists()).into_iter().collect();
         for (is_release, paths) in [(false, rust_parts(t)), (true, release)] {
             let n: u64 = paths.iter().map(size).sum();
-            if n > 0 {
+            if n >= KEEP {
                 v.push(RustBuild { project: t.parent().unwrap_or(t).to_path_buf(), release: is_release, paths, size: n });
             }
         }
@@ -386,7 +520,10 @@ fn crash_size() -> u64 {
     du(Path::new("/var/lib/systemd/coredump"))
 }
 
-/// Measure one cleaner (some take a second: paccache, pacman). `scan`: the walk of home.
+/// The cleaners that need the walk of home; the others can be measured while it's on.
+pub const FROM_WALK: [&str; 4] = ["rust", "aur", "thumbs", "caches"];
+
+/// Measure one cleaner (some take a moment: paccache, pacman). `scan`: the walk of home.
 pub fn measure(id: &str, scan: Option<&Scan>) -> Option<(u64, String)> {
     let h = home();
     let rel = |p: &str| scan.and_then(|s| s.root.size_of(Path::new(p)));
@@ -409,8 +546,11 @@ pub fn measure(id: &str, scan: Option<&Scan>) -> Option<(u64, String)> {
         "crash" => (crash_size(), String::new()),
         "caches" => {
             let dirs = cache_dirs();
-            let size = dirs.iter().map(|p| p.strip_prefix(&h).ok().and_then(|r| rel(&r.to_string_lossy())).unwrap_or_else(|| du(p))).sum();
-            let mut named: Vec<(String, u64)> = dirs.iter().map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), du(p))).collect();
+            let mut named: Vec<(String, u64)> = dirs
+                .iter()
+                .map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p.strip_prefix(&h).ok().and_then(|r| rel(&r.to_string_lossy())).unwrap_or_else(|| du(p))))
+                .collect();
+            let size = named.iter().map(|x| x.1).sum();
             named.sort_by_key(|x| std::cmp::Reverse(x.1));
             let top: Vec<String> = named.iter().take(3).filter(|(_, s)| *s > 1_000_000).map(|(n, _)| n.clone()).collect();
             (size, if top.is_empty() { String::new() } else { format!("Biggest: {} · apps fetch them again", top.join(", ")) })
@@ -568,12 +708,38 @@ mod tests {
         assert_eq!(b[0].size, debug);
         assert!((1_500_000..1_600_000).contains(&b[1].size), "release: {}", b[1].size);
         assert_eq!(b[1].project, d.join("proj"));
+        assert_eq!((s.root.at(&["proj".into()]).unwrap().small, s.files), ((1, 0), 5), "the empty Cargo.toml");
         let mut root = s.root.clone();
         let before = root.size;
         let gone = root.forget(Path::new("proj/target/debug"));
         assert_eq!(gone, debug);
         assert_eq!(root.size, before - debug);
         assert_eq!(root.size_of(Path::new("proj")).unwrap(), s.root.size_of(Path::new("proj")).unwrap() - debug);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn walk_folds_small_and_places_links() {
+        let d = std::env::temp_dir().join(format!("dusk-storage-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for p in ["b/deep/er", "a", "tiny/x", "tiny/y"] {
+            std::fs::create_dir_all(d.join(p)).unwrap();
+        }
+        std::fs::write(d.join("b/deep/er/film"), vec![1u8; 3_000_000]).unwrap();
+        std::fs::hard_link(d.join("b/deep/er/film"), d.join("a/film")).unwrap();
+        std::fs::write(d.join("b/deep/own"), vec![1u8; 2_000_000]).unwrap();
+        std::fs::write(d.join("tiny/x/note"), vec![1u8; 9_000]).unwrap();
+        // the same answer every time, whichever thread got there first
+        for _ in 0..20 {
+            let s = scan(&d, &mut |_| {});
+            assert_eq!(s.root.dirs.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["a", "b"], "biggest first, the small one folded");
+            assert_eq!(s.root.at(&["a".into()]).unwrap().files[0].0, "film", "a linked file is at the first of its paths");
+            let deep = s.root.at(&["b".into(), "deep".into()]).unwrap();
+            assert_eq!((deep.files.len(), deep.small, deep.dirs.len()), (1, (1, 0), 0), "`er` holds nothing of its own");
+            assert_eq!((s.root.small.0, s.files), (1, 4));
+            assert!((9_000..20_000).contains(&s.root.small.1), "{}", s.root.small.1);
+            assert_eq!(s.root.size, s.root.dirs.iter().map(|x| x.size).sum::<u64>() + s.root.small.1);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -593,5 +759,23 @@ mod tests {
         assert_eq!(root_script(&["rust", "pacman"]), "paccache -rk1 -q; paccache -ruk0 -q");
         assert!(root_script(&["crash", "logs"]).contains("journalctl"));
         assert_eq!(root_script(&["trash"]), "");
+    }
+
+    /// What looking costs on your real home folder (reads only):
+    /// `cargo test --release -p dusk-core home_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn home_cost() {
+        let kb = |k: &str| std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix(k).map(|r| r.trim().trim_end_matches(" kB").parse::<u64>().unwrap())).unwrap();
+        let before = kb("VmRSS:");
+        let t = std::time::Instant::now();
+        let rest = std::thread::spawn(|| cleaners().iter().filter(|c| !FROM_WALK.contains(&c.id)).for_each(|c| drop(measure(c.id, None))));
+        let s = scan(&home(), &mut |_| {});
+        let walked = t.elapsed();
+        for id in FROM_WALK {
+            measure(id, Some(&s));
+        }
+        rest.join().unwrap();
+        println!("{} bytes, {} files, walk {walked:.2?}, all {:.2?}, memory +{} KB, peak +{} KB", s.root.size, s.files, t.elapsed(), kb("VmRSS:") - before, kb("VmHWM:") - before);
     }
 }

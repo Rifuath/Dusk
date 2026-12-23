@@ -72,8 +72,8 @@
   **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
   share, `l` in, `h` out. **Big files** lists everything of 50 MB or more. Both delete with
   `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,
-  `.local` and your keys can't be deleted from here. Looking takes about a quarter of a
-  second.
+  `.local` and your keys can't be deleted from here. Files and folders under 1 MB are one line
+  ("16 smaller"). Looking takes about half a second for half a million files.
 - **Terminal** (Settings → Terminal): kitty's background opacity, and zsh with Dusk's prompt:
   the folder and git (branch, ahead / behind, staged, changed, new files) as coloured text, no
   filled blocks, no clock; the arrow turns red after a failed command. Two lines or one. Plus
