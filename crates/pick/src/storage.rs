@@ -4,7 +4,7 @@
 //!
 //!   1 2 3 / Tab   Clean · Space · Big files
 //!   j k  g G      move          Ctrl+D / Ctrl+U   page
-//!   Clean:        Space tick · c or ⏎ clean (twice: it asks first) · j past the end: the button
+//!   Clean:        Space tick · a tick all that comes back by itself · c or ⏎ clean (twice: it asks first) · j past the end: the button
 //!                 l / h to each project's builds or app's cache at the right, and back
 //!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x delete (twice)
 //!   Big files:    ⏎ open · o show in Files · x delete (twice)
@@ -41,7 +41,7 @@ const PATH_Y: f64 = 174.0;
 
 const CLEAN_KEYS: &[ui::Keys] = &[
     ("Move", &[("j/k", "down, up"), ("l/h", "each one in it, back"), ("g/G", "first, the button"), ("Tab", "next view"), ("1-3", "that view")]),
-    ("Clean", &[("Space", "tick it"), ("c", "clean (twice)")]),
+    ("Clean", &[("Space", "tick it"), ("a", "all that comes back"), ("c", "clean (twice)")]),
     ("Anywhere", ANY),
 ];
 const SPACE_KEYS: &[ui::Keys] = &[
@@ -498,6 +498,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         st.on_btn = true;
                         press_clean(&mut st, armed, &tx);
                     }
+                    (Key::Char('a'), false) if st.tab == Tab::Clean => tick_all(&mut st),
                     // ---- the parts at the right
                     (c, ctrl) if st.side => side_key(&mut st, c, ctrl),
                     (Key::Down | Key::Char('j'), false) => {
@@ -715,14 +716,19 @@ fn tick(st: &mut St) {
         return;
     }
     let on = st.ticked(c).0 == Tick::No;
-    let some = parts.iter().any(|&p| st.parts[p].kind != RELEASE);
+    let some = parts.iter().any(|&p| st.parts[p].again);
     for p in parts {
-        st.parts[p].on = on && (!some || st.parts[p].kind != RELEASE);
+        st.parts[p].on = on && (!some || st.parts[p].again);
     }
 }
 
-/// The kind of part that doesn't come back by itself.
-const RELEASE: &str = "release build";
+/// Tick everything that comes back by itself, also what was used today.
+fn tick_all(st: &mut St) {
+    st.parts.iter_mut().for_each(|p| p.on |= p.again);
+    for (c, new) in st.cleaners.iter_mut().zip(storage::cleaners()) {
+        c.on |= new.on;
+    }
+}
 
 fn tick_part(st: &mut St) {
     if let Some(&p) = st.lit_parts().get(st.psel) {
@@ -934,8 +940,8 @@ fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
             foot(&at, p.subtext0, &[("Space", if part.is_some_and(|a| a.on) { "untick" } else { "tick" }), ("h", "back"), ("c", "clean"), ("?", "all keys")])
         }
         Tab::Clean => match st.lit() {
-            Some(c) if !st.parts_of(c).is_empty() => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("l", "each one"), ("c", "clean"), ("?", "all keys")]),
-            Some(c) => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
+            Some(c) if !st.parts_of(c).is_empty() => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("l", "each one"), ("a", "tick all"), ("c", "clean"), ("?", "all keys")]),
+            Some(c) => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("a", "tick all"), ("c", "clean"), ("?", "all keys")]),
             None => foot("", p.subtext0, &[("r", "look again"), ("?", "all keys")]),
         },
         Tab::Space => {
@@ -1168,9 +1174,11 @@ mod tests {
         assert_eq!((files(1), files(999), files(1_000), files(1_233_199)), ("1 file".into(), "999 files".into(), "1,000 files".into(), "1,233,199 files".into()));
     }
 
+    const RELEASE: &str = "release build";
+
     fn part(of: &'static str, name: &str, kind: &'static str, size: u64, days: u64, on: bool) -> Part {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        Part { of, name: name.into(), kind, paths: vec![home().join(name)], size, used: now - days * 86400, on }
+        Part { of, name: name.into(), kind, paths: vec![home().join(name)], size, used: now - days * 86400, again: kind != RELEASE, on }
     }
 
     /// Two projects and two caches, measured.
@@ -1188,12 +1196,13 @@ mod tests {
             root: dir("me", 34_000 * mb, 533_540, dirs, (16, 70 * mb)),
             root_path: home(),
             big: vec![big(".local/bin/agy", 370), big(".local/share/claude/versions/2.1.357", 326), big("Downloads/Video/India Group A - Final UPDATEd.mp4", 199)],
-            rust: vec![],
+            builds: vec![],
             files: 533_540,
         };
         scanned(&mut st, scan, vec![
             part("rust", "Dusk", "test builds", 7100 * mb, 0, true),
             part("rust", "Dusk", RELEASE, 1500 * mb, 0, false),
+            part("rust", "Rvim/dist/arch", "test builds", 952 * mb, 4, false),
             part("caches", "mozilla", "", 1129 * mb, 0, false),
             part("caches", "ms-playwright", "", 677 * mb, 2, false),
             part("caches", "ort.pyke.io", "", 112 * mb, 11, false),
@@ -1208,17 +1217,22 @@ mod tests {
     fn parts_tick_on_their_own() {
         let mut st = some();
         assert_eq!(st.rows().len(), 6, "the empty ones aren't rows");
-        assert_eq!(st.ticked(0), (Tick::Some, 7_100_000_000), "test builds only, to start with");
+        assert_eq!(st.ticked(0), (Tick::Some, 7_100_000_000), "some of it, to start with");
         st.side = true;
         side_key(&mut st, Key::Char('j'), false);
         side_key(&mut st, Key::Char(' '), false);
-        assert_eq!(st.ticked(0), (Tick::All, 8_600_000_000), "the release build when you ask for it");
+        side_key(&mut st, Key::Char('G'), false);
+        side_key(&mut st, Key::Char(' '), false);
+        assert_eq!(st.ticked(0), (Tick::All, 9_552_000_000), "the release build when you ask for it");
         side_key(&mut st, Key::Char('h'), false);
         assert!(!st.side);
         tick(&mut st);
         assert_eq!(st.ticked(0), (Tick::No, 0), "the row unticks all in it");
         tick(&mut st);
-        assert_eq!(st.ticked(0), (Tick::Some, 7_100_000_000), "and ticks the test builds, not the release build");
+        assert_eq!(st.ticked(0), (Tick::Some, 8_052_000_000), "and ticks the test builds, not the release build");
+        tick_all(&mut st);
+        assert_eq!((st.ticked(0).0, st.ticked(1).0), (Tick::Some, Tick::All), "a: the caches too, a release build never");
+        assert!(!st.cleaners.iter().any(|c| c.on && ["orphans", "logs", "trash"].contains(&c.id)));
         // a row that empties: the keyboard stays where it was
         st.sel[0] = 3;
         let was = st.lit();

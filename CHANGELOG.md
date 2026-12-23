@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.14.0 | Storage finds more and ticks with more sense: build folders by the mark cargo leaves in them, wherever they are and whatever they’re called, and also what bun and cargo downloaded. Test builds start ticked only when you didn’t use them for 3 days, before also the one you built a minute ago, and app caches after 15 days. `a` ticks everything that comes back by itself. Release builds for other platforms are no longer cleaned with the test builds |
 | 1.13.0 | Storage has two sides: the list at the left, and at the right what’s in the lit row. On *Clean* that’s each project’s builds and now also each app’s cache, with its own tick and when it was last used (`l` goes there, `h` back); on the other tabs what’s in the folder, or where the file is. The line at the top shows the system, your files and what can go, and what has nothing in it is one line. A click lights a row, a second one opens it |
 | 1.12.1 | Storage looks about five times faster (half a million files in 0.4 seconds, before 1.9) and uses less than a third of the memory for it: several threads look at once, packages and logs are measured meanwhile, and only folders of 1 MB or more are kept. Smaller ones are one line on the *Space* tab, “16 smaller” |
 | 1.12.0 | Installing asks once if you want Remote. Yes also installs Tailscale and starts its service, so only signing in is left; no leaves out Remote, its key and Tailscale. `./bootstrap.sh --remote yes` or `no` changes it later |
