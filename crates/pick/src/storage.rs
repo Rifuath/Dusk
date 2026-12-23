@@ -350,6 +350,13 @@ fn ago(t: u64) -> String {
     }
 }
 
+/// "16 December", with the year when it isn't this one.
+fn day(t: u64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    let Some(d) = Local.timestamp_opt(t as i64, 0).single() else { return String::new() };
+    d.format(if d.year() == Local::now().year() { "%-d %B" } else { "%-d %B %Y" }).to_string()
+}
+
 /// "1 file", "233,199 files".
 fn files(n: u64) -> String {
     let digits = n.to_string();
@@ -378,12 +385,13 @@ fn look(tx: &Sender<Msg>) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         let mut last = Instant::now();
-        let s = storage::scan(&home(), &mut |n| {
+        let mut s = storage::scan(&home(), &mut |n| {
             if last.elapsed() > Duration::from_millis(120) {
                 last = Instant::now();
                 let _ = tx.send(Msg::Progress(n));
             }
         });
+        storage::remember(&mut s);
         let parts = storage::parts(&s);
         let _ = tx.send(Msg::Scanned(Box::new(s), parts));
     });
@@ -1283,6 +1291,7 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
     let sw = k.b.measure(cr, &size).0;
     k.b.draw(cr, &size, LIST_R - sw, PATH_Y, p.text);
     k.b.draw_clipped(cr, &tilde(&st.cwd), x0, PATH_Y, LIST_R - sw - x0 - 12.0, p.text);
+    let grew = |e: &Entry| if let Entry::Dir(n, _) = e { d.dirs.iter().find(|x| x.name == *n).map_or(0, |x| x.grew) } else { 0 };
     let es = entries(st);
     if es.is_empty() {
         k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
@@ -1304,7 +1313,9 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
         if share > 0.0 {
             fill_rounded(cr, bx, cy - 3.0, (bw * share).max(6.0), 6.0, 3.0, c);
         }
-        k.one(cr, 48.0, cy, bx - 48.0 - 12.0, &name, s);
+        let grew = grew(&es[r]);
+        let gw = if grew > 0 { k.right(cr, &format!("+{}", human(grew)), bx - 12.0, cy, p.peach) + 8.0 } else { 0.0 };
+        k.one(cr, 48.0, cy, bx - 48.0 - 12.0 - gw, &name, s);
     }
 
     // ---- the lit one: what's in it
@@ -1314,8 +1325,17 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
     match e {
         Entry::Dir(n, _) => {
             let Some(sub) = d.dirs.iter().find(|x| x.name == *n) else { return };
-            fact(&format!("{} · last used {}", files(sub.count), ago(sub.used)));
-            paint_map(cr, k, sub, (SIDE_X, 188.0, SIDE_R - SIDE_X, SIDE.1 + SIDE.3 - 12.0 - 188.0));
+            let (about, mut bottom) = (format!("{} · last used {}", files(sub.count), ago(sub.used)), SIDE.1 + SIDE.3 - 12.0);
+            match st.scan.as_ref().and_then(|s| s.since) {
+                // how it grew comes first, the rest goes under the map
+                Some(t) if sub.grew > 0 => {
+                    k.s.draw(cr, &format!("{} more than on {}", human(sub.grew), day(t)), SIDE_X, 170.0, p.peach);
+                    k.s.draw(cr, &about, SIDE_X, bottom - 5.0, k.quiet);
+                    bottom -= 24.0;
+                }
+                _ => drop(fact(&about)),
+            }
+            paint_map(cr, k, sub, (SIDE_X, 188.0, SIDE_R - SIDE_X, bottom - 188.0));
         }
         Entry::File(n, _) => drop(fact(&format!("{}/{n}", tilde(&st.cwd)))),
         Entry::Small(..) => drop(fact("Files and folders under 1 MB each. o shows them in Files.")),
@@ -1519,6 +1539,7 @@ mod tests {
         assert_eq!(tilde(&[]), "~");
         assert_eq!(tilde(&["Dev".into(), "rust".into()]), "~/Dev/rust");
         assert_eq!(tilde_path(&home().join("Downloads/x.iso")), "~/Downloads/x.iso");
+        assert_eq!(day(1_000_000_000), "9 September 2001");
         assert_eq!(ago(0), format!("{} years ago", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86400 / 365));
         assert_eq!((files(1), files(999), files(1_000), files(1_233_199)), ("1 file".into(), "999 files".into(), "1,000 files".into(), "1,233,199 files".into()));
     }
@@ -1536,10 +1557,13 @@ mod tests {
         let dir = |name: &str, size, count, dirs, small| Dir { name: name.into(), size, count, dirs, small, used: part("", "", "", 0, 0, false).used, ..Default::default() };
         let mb = 1_000_000;
         let share = dir("share", 8006 * mb, 230_000, vec![dir("pnpm", 3462 * mb, 9, vec![], (0, 0)), dir("nodejs", 2747 * mb, 9, vec![], (0, 0)), dir("claude", 980 * mb, 3, vec![], (0, 0)), dir("filmcraft", 293 * mb, 9, vec![], (0, 0))], (40, 524 * mb));
-        let local = dir(".local", 8655 * mb, 233_199, vec![share, dir("bin", 572 * mb, 12, vec![], (0, 0)), dir("arke.app", 77 * mb, 3, vec![], (0, 0))], (0, 0));
+        let mut local = dir(".local", 8655 * mb, 233_199, vec![share, dir("bin", 572 * mb, 12, vec![], (0, 0)), dir("arke.app", 77 * mb, 3, vec![], (0, 0))], (0, 0));
         let names = [(".cache", 3683), (".config", 2528), (".rustup", 1698), (".npm", 1596), (".cargo", 1472), (".bun", 1247), (".claude", 1115), ("a-folder-with-a-very-long-name", 599), (".claude-mem", 483), ("Videos", 363)];
+        local.grew = 1900 * mb;
         let mut dirs = vec![dir("Dev", 10375 * mb, 60_000, vec![], (0, 0)), local];
         dirs.extend(names.map(|(n, s)| dir(n, s * mb, 1, vec![], (0, 0))));
+        dirs[8].grew = 310 * mb;
+        dirs[9].grew = 599 * mb;
         let big = |p: &str, size| BigFile { path: home().join(p), size: size * mb, modified: part("", "", "", 0, 4, false).used };
         let scan = Scan {
             root: dir("me", 34_000 * mb, 533_540, dirs, (16, 70 * mb)),
@@ -1547,6 +1571,7 @@ mod tests {
             big: vec![big(".local/bin/agy", 370), big(".local/share/claude/versions/2.1.357", 326), big("Downloads/Video/India Group A - Final UPDATEd.mp4", 199)],
             builds: vec![],
             alike: vec![],
+            since: Some(part("", "", "", 0, 7, false).used),
             files: 533_540,
         };
         scanned(&mut st, scan, vec![

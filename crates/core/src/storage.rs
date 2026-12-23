@@ -63,6 +63,8 @@ pub struct Dir {
     pub count: u64,
     /// When one of them was last opened or changed (unix seconds).
     pub used: u64,
+    /// Bigger than at `Scan::since` by this much, when that's worth saying.
+    pub grew: u64,
 }
 
 /// A file among the biggest.
@@ -85,6 +87,8 @@ pub struct Scan {
     /// Files of yours as long as another one, the oldest first in each set: `copies` says which
     /// are really the same.
     pub alike: Vec<Vec<BigFile>>,
+    /// When the sizes were kept that `Dir::grew` is about (unix seconds).
+    pub since: Option<u64>,
     pub files: u64,
 }
 
@@ -316,6 +320,67 @@ impl BigFile {
     }
 }
 
+/// Say in `s` which folders grew since a week or two ago, and keep today's sizes for a later
+/// look. Two lists are kept, the older one to compare with: when the newer is a week old it
+/// becomes the older. Nothing runs in between, so after a long time without a look the older
+/// one is older than that; `since` says when it's from.
+pub fn remember(s: &mut Scan) {
+    let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state")).join("dusk");
+    if let Err(e) = remember_in(&dir, s, now()) {
+        eprintln!("dusk: can't keep the folder sizes: {e}");
+    }
+}
+
+fn remember_in(dir: &Path, s: &mut Scan, now: u64) -> std::io::Result<()> {
+    let (older, newer) = (dir.join("storage-older"), dir.join("storage-newer"));
+    // the first line is when, then a size and a folder on each
+    let read = |p: &Path| -> Option<(u64, String)> {
+        let t = std::fs::read_to_string(p).ok()?;
+        let when = t.lines().next()?.parse().ok().filter(|w| *w <= now)?;
+        Some((when, t))
+    };
+    let last = read(&newer);
+    if last.as_ref().is_none_or(|l| now - l.0 >= 7 * DAY) {
+        let mut t = format!("{now}\n");
+        list(&s.root, "", &mut t);
+        std::fs::create_dir_all(dir)?;
+        let part = dir.join("storage-part");
+        std::fs::write(&part, t)?;
+        if last.is_some() {
+            std::fs::rename(&newer, &older)?;
+        }
+        std::fs::rename(&part, &newer)?;
+    }
+    if let Some((when, t)) = read(&older) {
+        let was = t.lines().skip(1).filter_map(|l| l.split_once(' ').and_then(|(n, p)| Some((p, n.parse().ok()?)))).collect();
+        compare(&mut s.root, "", &was);
+        s.since = Some(when);
+    }
+    Ok(())
+}
+
+fn below(at: &str, name: &str) -> String {
+    if at.is_empty() { name.into() } else { format!("{at}/{name}") }
+}
+
+fn list(d: &Dir, at: &str, to: &mut String) {
+    for x in d.dirs.iter().filter(|x| !x.name.contains('\n')) {
+        let p = below(at, &x.name);
+        to.push_str(&format!("{} {p}\n", x.size));
+        list(x, &p, to);
+    }
+}
+
+fn compare(d: &mut Dir, at: &str, was: &std::collections::HashMap<&str, u64>) {
+    // in a smaller one nothing can have grown that much
+    for x in d.dirs.iter_mut().filter(|x| x.size >= GREW) {
+        let p = below(at, &x.name);
+        // not in the list: it was under 1 MB, or not there
+        x.grew = Some(x.size.saturating_sub(was.get(p.as_str()).copied().unwrap_or(0))).filter(|g| *g >= GREW).unwrap_or(0);
+        compare(x, &p, was);
+    }
+}
+
 /// Every folder's size, from the deepest up; the small ones become a part of the folder they're in.
 fn add_up(root: &Path, haul: Haul, files: u64) -> Scan {
     let mut dirs = haul.dirs;
@@ -382,7 +447,7 @@ fn add_up(root: &Path, haul: Haul, files: u64) -> Scan {
         d.files.shrink_to_fit();
         if i == 0 {
             sort(&mut d);
-            return Scan { root: d, root_path: root.to_path_buf(), big, builds, alike, files };
+            return Scan { root: d, root_path: root.to_path_buf(), big, builds, alike, since: None, files };
         }
         keep.entry(parent as u32).or_default().dirs.push(d);
     }
@@ -519,6 +584,8 @@ const DAY: u64 = 86400;
 const TEMP_AGE: u64 = 3 * DAY;
 const BUILD_AGE: u64 = 3 * DAY;
 const CACHE_AGE: u64 = 15 * DAY;
+/// A folder that got this much bigger is worth saying.
+const GREW: u64 = 100_000_000;
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -971,8 +1038,15 @@ mod tests {
         let before = kb("VmRSS:");
         let t = std::time::Instant::now();
         let rest = std::thread::spawn(|| cleaners().iter().for_each(|c| drop(measure(c.id))));
-        let s = scan(&home(), &mut |_| {});
+        let mut s = scan(&home(), &mut |_| {});
         let walked = t.elapsed();
+        // the sizes kept, and compared with a week ago's
+        let (d, t2) = (std::env::temp_dir().join(format!("dusk-storage-cost-{}", std::process::id())), std::time::Instant::now());
+        for ago in [8 * DAY, 0] {
+            remember_in(&d, &mut s, now() - ago).unwrap();
+        }
+        println!("sizes kept twice and compared once in {:.2?}: {} each", t2.elapsed(), human(du(&d) / 2));
+        let _ = std::fs::remove_dir_all(&d);
         for p in parts(&s) {
             println!("{} {:8} {} {} · {} days", if p.on { "[x]" } else { "[ ]" }, human(p.size), p.name, p.kind, now().saturating_sub(p.used) / DAY);
         }
@@ -985,6 +1059,33 @@ mod tests {
         for set in same {
             println!("{} to win: {:?}", human(to_win(&set)), set.iter().map(|f| &f.path).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn growth_is_since_a_week_or_two_ago() {
+        let d = std::env::temp_dir().join(format!("dusk-storage-grew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        const MB: u64 = 1_000_000;
+        // share/pnpm in .local, and Videos, as big as this
+        let look = |day: u64, pnpm: u64, videos: u64| {
+            let dir = |name: &str, size, dirs| Dir { name: name.into(), size: size * MB, dirs, ..Default::default() };
+            let local = dir(".local", pnpm + 500, vec![dir("a share", pnpm, vec![])]);
+            let mut s = Scan { root: dir("me", pnpm + videos + 500, vec![local, dir("Videos", videos, vec![])]), ..Default::default() };
+            remember_in(&d, &mut s, 1_000_000_000 + day * DAY).unwrap();
+            let grew = [&s.root.dirs[0], &s.root.dirs[0].dirs[0], &s.root.dirs[1]].map(|x| x.grew / MB);
+            (s.since.map(|t| (t - 1_000_000_000) / DAY), grew)
+        };
+        assert_eq!(look(0, 1000, 300), (None, [0, 0, 0]), "the first look: nothing to compare with");
+        assert_eq!(look(3, 1500, 300), (None, [0, 0, 0]));
+        assert_eq!(look(7, 2000, 399), (Some(0), [1000, 1000, 0]), "a week later; 99 MB isn't worth saying");
+        assert_eq!(look(13, 2000, 400), (Some(0), [1000, 1000, 100]));
+        assert_eq!(look(14, 2100, 100), (Some(7), [100, 100, 0]), "since the last week's; what shrank isn't said");
+        assert_eq!(look(60, 2100, 100), (Some(14), [0, 0, 0]), "nobody looked for long: since the last look that was kept");
+        // a list that can't be read is made again
+        std::fs::write(d.join("storage-newer"), "?").unwrap();
+        assert_eq!(look(61, 2100, 100).0, Some(14));
+        assert_eq!(look(68, 2300, 100), (Some(61), [200, 200, 0]));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
