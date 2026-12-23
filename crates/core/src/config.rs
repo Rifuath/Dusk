@@ -18,6 +18,8 @@ pub struct Config {
     pub accent: String,
     /// Take the accent from the wallpaper's colours (Settings keeps `accent` in step).
     pub accent_from_wallpaper: bool,
+    /// Remote (your other PCs' screens) is installed, with its key. None: `dusk install` hasn't asked yet.
+    pub remote: Option<bool>,
     pub i3: I3Config,
     pub bar: BarConfig,
     pub wallpaper: WallConfig,
@@ -508,6 +510,7 @@ impl Default for Config {
             terminal: "kitty".into(),
             accent: "pink".into(),
             accent_from_wallpaper: false,
+            remote: None,
             i3: I3Config::default(),
             bar: BarConfig::default(),
             wallpaper: WallConfig::default(),
@@ -766,6 +769,14 @@ pub fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod greeter_sync_tests {
     use super::*;
+
+    #[test]
+    fn the_remote_answer_is_kept() {
+        for remote in [None, Some(false), Some(true)] {
+            let c: Config = toml::from_str(&Config { remote, accent: "blue".into(), ..Config::default() }.to_toml()).unwrap();
+            assert_eq!((c.remote, c.accent.as_str()), (remote, "blue"));
+        }
+    }
 
     #[test]
     fn thunar_launcher_becomes_the_file_manager() {

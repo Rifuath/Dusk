@@ -119,6 +119,10 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
         .replace("{{clip_line}}", if cfg.panels.clipboard { "exec_always --no-startup-id dusk-clip" } else { "exec_always --no-startup-id pkill -x dusk-clip" })
         // Alt+Tab switches windows; with Super as mod, Super+Tab does too
         .replace("{{alt_tab}}", if modkey(cfg, hw) == "Mod4" { "bindsym Mod1+Tab exec --no-startup-id dusk-pick windows\n" } else { "" })
+        .replace(
+            "{{remote_line}}",
+            if cfg.remote == Some(true) { "# remote: open your other PCs' screens, wake them first if they sleep\nbindsym $mod+Shift+o exec --no-startup-id dusk-remote" } else { "" },
+        )
         .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
     cfg.palette().render(&out)
 }
@@ -549,6 +553,11 @@ mod tests {
         assert!(render(T_I3, &c2, &hw).contains("i3lock -n -u -e -f -c 20262c"));
         c2.accent = "blue".into();
         assert!(render(T_I3, &c2, &hw).contains("set $accent    #7aa9e6"));
+        // Remote's key is there only when Remote is
+        for (answer, key) in [(None, false), (Some(false), false), (Some(true), true)] {
+            c2.remote = answer;
+            assert_eq!(render(T_I3, &c2, &hw).contains("bindsym $mod+Shift+o exec --no-startup-id dusk-remote\n"), key, "{answer:?}");
+        }
         let css = cfg.palette().render(T_GTK_CSS);
         assert!(!css.contains("{{"), "unrendered placeholder in gtk.css");
     }

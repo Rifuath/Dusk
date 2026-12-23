@@ -24,5 +24,5 @@ apps/remote    dusk-remote (popup over `tailscale status` and TailRemote's statu
 templates/     i3, kitty, zsh, picom, btop, xinitrc, greetd — rendered with your settings
 ```
 
-To build: `cargo build --release` (everything, Notes, Music and Remote too; `bootstrap.sh` does the same). Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
+To build: `cargo build --release` (everything, Notes, Music and Remote too; `bootstrap.sh` does the same; `dusk install` then leaves Remote out if you don't want it). Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
 No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/pam.rs`.

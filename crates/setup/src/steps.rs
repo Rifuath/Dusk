@@ -175,7 +175,28 @@ impl<'a> Ctx<'a> {
         if self.want_nvidia() && !self.hw.nvidia_legacy {
             p.extend(["nvidia-open", "nvidia-utils", "nvidia-prime"]);
         }
+        if self.remote() {
+            p.push("tailscale");
+        }
         p
+    }
+
+    /// Remote is wanted (`install` asked, or it was answered before).
+    fn remote(&self) -> bool {
+        self.cfg.remote == Some(true)
+    }
+
+    fn ask_remote(&self) -> bool {
+        match (self.o.remote.as_deref(), self.cfg.remote) {
+            (Some(now), _) => now == "yes",
+            (None, Some(before)) => before,
+            (None, None) => self.confirm("Do you want Remote, to open your other PCs' screens from here? It also installs Tailscale (about 52 MB)."),
+        }
+    }
+
+    /// Tailscale is there for Remote (`--no-packages` doesn't install it).
+    fn tailscale(&self) -> bool {
+        self.remote() && (!self.o.no_packages || crate::detect::has("tailscale"))
     }
 
     fn want_nvidia(&self) -> bool {
@@ -202,6 +223,9 @@ impl<'a> Ctx<'a> {
         step("Installing dusk binaries to /usr/local/bin");
         let here = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
         for b in BINARIES {
+            if b == "dusk-remote" && !self.remote() {
+                continue;
+            }
             let src = here.join(b);
             if !src.exists() {
                 return Err(format!("{} not found — run `cargo build --release` first and start dusk from target/release", src.display()).into());
@@ -215,7 +239,13 @@ impl<'a> Ctx<'a> {
         // so Music can be chosen to open songs (Default apps, file managers)
         self.write_root("/usr/local/share/applications/dusk-music.desktop", MUSIC_DESKTOP, "644")?;
         self.write_root("/usr/local/share/icons/hicolor/scalable/apps/dusk-music.svg", MUSIC_SVG, "644")?;
-        self.write_root("/usr/local/share/applications/dusk-remote.desktop", REMOTE_DESKTOP, "644")?;
+        let (remote, desktop) = ("/usr/local/bin/dusk-remote", "/usr/local/share/applications/dusk-remote.desktop");
+        if self.remote() {
+            self.write_root(desktop, REMOTE_DESKTOP, "644")?;
+        } else if Path::new(remote).exists() {
+            // (Tailscale stays: you may use it for other things)
+            self.sudo(&["rm", "-f", remote, desktop])?;
+        }
         // apps that ask zenity for a file picker or a message box get Dusk's (the real
         // zenity, if it's ever installed, takes over); never over someone else's zenity
         let shim = Path::new("/usr/local/bin/zenity");
@@ -429,6 +459,13 @@ impl<'a> Ctx<'a> {
         if self.hw.is_virtualbox() {
             self.sudo(&["systemctl", "enable", "vboxservice.service"])?;
         }
+        if self.tailscale() {
+            self.sudo(&["systemctl", "enable", "tailscaled.service"])?;
+            // now too, so you can sign in; it can't after a kernel update, until you restart
+            if self.sudo(&["systemctl", "start", "tailscaled.service"]).is_err() {
+                info("\x1b[33mnote:\x1b[0m Tailscale didn't start, it will after a restart");
+            }
+        }
         // other internal disks at startup, never Windows (Settings › System turns it off)
         let user = std::env::var("USER").unwrap_or_default();
         if !user.is_empty() && user != "root" {
@@ -495,11 +532,12 @@ pub fn install(o: &Opts) -> Res {
     }
     step("Detected");
     hw.report();
-    let ctx = Ctx::new(o, &hw)?;
+    let mut ctx = Ctx::new(o, &hw)?;
     info(&format!("modifier key: {}", if render::modkey(&ctx.cfg, &hw) == "Mod1" { "Alt" } else { "Super" }));
     if !ctx.confirm("Continue?") {
         return Ok(());
     }
+    ctx.cfg.remote = Some(ctx.ask_remote());
     if !o.no_packages {
         ctx.install_packages()?;
         ctx.install_yay()?;
@@ -522,6 +560,10 @@ pub fn install(o: &Opts) -> Res {
     step("Done");
     info("Reboot to see the new login screen, or if you're already in i3 press mod+Shift+r.");
     info("Open Dusk Settings any time with mod+comma (or run `dusk`).");
+    // (a dry run doesn't look whether you're signed in)
+    if ctx.tailscale() && (o.dry_run || !dusk_core::sys::run_ok("tailscale", &["status"])) {
+        info("For Remote, sign in to Tailscale: sudo tailscale up");
+    }
     Ok(())
 }
 

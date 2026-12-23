@@ -105,6 +105,9 @@ pub struct Opts {
     /// NVIDIA setup: auto, yes, no
     #[arg(long, default_value = "auto")]
     pub nvidia: String,
+    /// Remote, to open your other PCs' screens (it installs Tailscale): yes or no. Asked once, then remembered
+    #[arg(long, value_parser = ["yes", "no"])]
+    pub remote: Option<String>,
     /// Background darkening, 0.0 – 0.9 (0.3 = 30% darker than Mocha)
     #[arg(long)]
     pub darken: Option<f64>,

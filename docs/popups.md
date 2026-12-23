@@ -410,6 +410,9 @@ It goes on with the queue it had last. `dusk-music start` and `dusk-music stop` 
 **Super+Shift+O** lists your other computers. Enter opens the screen of the lit one in a window of its
 own, to use it from here with the mouse and the keyboard.
 
+- **Installing it:** `./bootstrap.sh` asks if you want Remote. Yes also installs Tailscale on this laptop and
+  starts its service; then sign in once with `sudo tailscale up`. To change your mind, run
+  `./bootstrap.sh --remote yes` or `--remote no`. No takes Remote and its key away and leaves Tailscale.
 - **What a PC needs:** [Tailscale](https://tailscale.com), signed in to the same account as this laptop, and
   [TailRemote](https://tailremote.com) running. It then shows up by itself; there is nothing to add or type.
   Phones, and computers that others share with you, aren't listed.
