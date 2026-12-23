@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.22.0 | Swipe with three fingers on the touchpad: left goes to the next workspace on that monitor, right to the one before, up opens the window switcher. One step per swipe; the switch is in Settings › Mouse & touchpad |
 | 1.21.0 | Scroll speed for the touchpad: Settings › Mouse & touchpad › *Scroll speed*, 30 to 150 % of the driver's own (it goes no faster) |
 | 1.20.0 | Right-click by pressing the touchpad down with two fingers, anywhere on it, instead of finding its bottom right corner: Settings › Mouse & touchpad › *Right-click*. Three fingers are a middle click then. It stays on *Corner* until you change it |
 | 1.19.0 | While you type, and for a second after your last letter, a built-in touchpad does nothing, so a resting palm can't click or move the pointer in a pause (the driver gives it back after half a second). *Wait after typing* in Settings › Mouse & touchpad sets it, 0.5 to 2 s. One letter alone, or a shortcut with Ctrl, Alt or Super, doesn't turn it off |

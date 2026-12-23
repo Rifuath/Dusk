@@ -6,15 +6,16 @@
 //!   driver gives it back after 0.5 s, soon enough for a resting palm to click in a pause, and
 //!   has no setting for it. So the bar holds the pad itself (an X grab: nobody else gets its
 //!   events). X lets go of it if the bar stops.
+//! - Three-finger swipes: left and right change the workspace, up opens the window switcher.
 
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xinput::{self, ConnectionExt as _, GrabOwner, HierarchyMask, XIEventMask};
+use dusk_core::x::x11rb::protocol::xinput::{self, ConnectionExt as _, GrabMode22, GrabOwner, GrabType, HierarchyMask, ModifierMask, XIEventMask};
 use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, GrabStatus, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::x11rb::rust_connection::RustConnection;
 use dusk_core::x::x11rb::{CURRENT_TIME, NONE};
 use dusk_core::x::{Res, Xc};
-use dusk_core::{input, Config};
+use dusk_core::{input, sys, Config};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ const ALL: u16 = 0;
 const ALL_MASTER: u16 = 1;
 /// The driver's own wait after a letter, in seconds: no need to hold the pad for that.
 const DRIVER_WAIT: f64 = 0.5;
+/// How far a swipe goes before it does something: about 15 mm on the pad (the driver counts
+/// 10.5 a millimetre, whatever the pointer speed).
+const SWIPE: f64 = 160.0;
 
 pub fn spawn() {
     std::thread::spawn(|| {
@@ -40,17 +44,23 @@ fn watch() -> Res<()> {
     let wait = Duration::from_millis((wait * 1000.0) as u64);
 
     let xc = Xc::connect()?;
-    // (from 2.1 on, keys also arrive while a popup has the keyboard)
-    xc.conn.xinput_xi_query_version(2, 2)?.reply()?;
+    // (from 2.1 on, keys also arrive while a popup has the keyboard; swipes came with 2.4)
+    xc.conn.xinput_xi_query_version(2, 4)?.reply()?;
     let mut masks = vec![xinput::EventMask { deviceid: ALL, mask: vec![XIEventMask::HIERARCHY] }];
     if holds {
         masks.push(xinput::EventMask { deviceid: ALL_MASTER, mask: vec![XIEventMask::RAW_KEY_PRESS] });
     }
     xc.conn.xinput_xi_select_events(xc.root, &masks)?.check()?;
+    if tp.swipes {
+        if let Err(e) = take_swipes(&xc) {
+            eprintln!("dusk-bar: no touchpad swipes: {e}");
+        }
+    }
 
     let mut pads = if holds { input::built_in_touchpads() } else { vec![] };
     let mut typing = Typing::default();
     let mut held = false;
+    let mut swipe = Swipe::default();
     loop {
         let Some(event) = next(&xc.conn, typing.until)? else {
             typing.until = None;
@@ -82,6 +92,17 @@ fn watch() -> Res<()> {
                     held = hold(&xc, &pads)?;
                 }
             }
+            Event::XinputGestureSwipeBegin(_) => swipe = Swipe::default(),
+            Event::XinputGestureSwipeUpdate(e) => {
+                let px = |v: i32| v as f64 / 65536.0;
+                match swipe.moved(px(e.delta_unaccel_x), px(e.delta_unaccel_y)) {
+                    Some(_) if sys::locked() => {}
+                    Some(Way::Left) => crate::i3_cmd("workspace next_on_output"),
+                    Some(Way::Right) => crate::i3_cmd("workspace prev_on_output"),
+                    Some(Way::Up) => sys::spawn("dusk-pick windows"),
+                    Some(Way::Down) | None => {}
+                }
+            }
             _ => {}
         }
     }
@@ -111,6 +132,52 @@ impl Typing {
         }
         typing
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// One swipe, from the fingers' first move until they lift.
+#[derive(Default)]
+struct Swipe {
+    x: f64,
+    y: f64,
+    done: bool,
+}
+
+impl Swipe {
+    /// The fingers moved. Says which way once, as soon as they've gone far enough.
+    fn moved(&mut self, dx: f64, dy: f64) -> Option<Way> {
+        self.x += dx;
+        self.y += dy;
+        if self.done || self.x.abs().max(self.y.abs()) < SWIPE {
+            return None;
+        }
+        self.done = true;
+        Some(match (self.x.abs() > self.y.abs(), self.x < 0.0, self.y < 0.0) {
+            (true, true, _) => Way::Left,
+            (true, false, _) => Way::Right,
+            (false, _, true) => Way::Up,
+            (false, _, false) => Way::Down,
+        })
+    }
+}
+
+/// Have swipes (three fingers or more) come here, whatever window is under the pointer.
+fn take_swipes(xc: &Xc) -> Res<()> {
+    let mut mask = [0u32; 2];
+    for ev in [xinput::GESTURE_SWIPE_BEGIN_EVENT, xinput::GESTURE_SWIPE_UPDATE_EVENT, xinput::GESTURE_SWIPE_END_EVENT] {
+        mask[ev as usize / 32] |= 1 << (ev % 32);
+    }
+    let any = [ModifierMask::ANY.into()];
+    let r = xc.conn.xinput_xi_passive_grab_device(CURRENT_TIME, xc.root, NONE, 0, ALL_MASTER, GrabType::GESTURE_SWIPE_BEGIN, GrabMode22::ASYNC, GrabMode::ASYNC, GrabOwner::NO_OWNER, &mask, &any)?.reply()?;
+    // (what's listed is what failed)
+    if r.modifiers.is_empty() { Ok(()) } else { Err("another program has them".into()) }
 }
 
 /// Take the pads: X takes a grabbed device off the pointer until it's let go. True if one was.
@@ -163,6 +230,19 @@ mod tests {
         for k in [0, 9, 23, 37, 50, 62, 64, 133, 66, 67, 111, 113] {
             assert!(!is_letter(k), "{k}");
         }
+    }
+
+    #[test]
+    fn a_swipe_does_one_thing_the_way_it_went_most() {
+        let swipe = |dx, dy| {
+            let mut s = Swipe::default();
+            (0..40).filter_map(|_| s.moved(dx, dy)).collect::<Vec<_>>()
+        };
+        assert_eq!(swipe(-20.0, 5.0), [Way::Left], "once, however far it goes");
+        assert_eq!(swipe(20.0, -5.0), [Way::Right]);
+        assert_eq!(swipe(3.0, -20.0), [Way::Up]);
+        assert_eq!(swipe(3.0, 20.0), [Way::Down]);
+        assert_eq!(swipe(1.0, 1.0), [], "a twitch does nothing");
     }
 
     #[test]

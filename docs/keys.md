@@ -54,6 +54,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+q` | close window |
 | `mod+h/j/k/l` or arrows | focus; add Shift to move |
 | `mod+1…0` | workspaces |
+| three fingers left / right on the touchpad | the monitor's next / previous workspace; up opens the window switcher (Settings › Mouse & touchpad) |
 | `mod+r` | resize mode |
 
 Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and shows

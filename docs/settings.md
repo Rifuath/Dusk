@@ -45,7 +45,8 @@ reloads in place.
   150 %), natural scrolling and pointer speed for the touchpad and for mice. While you type, and
   for a second after your last letter (*Wait after typing*, 0.5 to 2 s), a built-in touchpad
   does nothing, so a resting palm can't click. One letter alone, or a shortcut with Ctrl, Alt or
-  Super, doesn't turn it off. Applied with `xinput` at login, on Apply, and when one is plugged
+  Super, doesn't turn it off. *Three-finger swipes*: left goes to the monitor's next workspace,
+  right to the one before, up opens the window switcher. Applied with `xinput` at login, on Apply, and when one is plugged
   in or a system update makes X add it again (`dusk input` does it by hand).
 - **Displays:** each connected monitor on or off, its resolution and refresh rate (*Best* is
   the one it prefers), where it sits next to the other one (left, right, above, or mirrored),

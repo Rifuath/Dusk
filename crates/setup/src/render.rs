@@ -447,7 +447,7 @@ pub fn reload_session(old: &Config, cfg: &Config, log: &[String]) {
             run("dusk display");
         }
         // what dusk-bar and dusk-wall read at start (they replace their older copy)
-        if mons || differ(|c| format!("{:?}{:?}{:?}{:?}{:?}{}{:?}{}{}{}{}{}", c.bar, c.keyboard, c.power, c.night, c.i3, c.touchpad.disable_while_typing, c.touchpad.typing_wait, c.theme, c.accent, c.accent_from_wallpaper, c.darken, c.font)) {
+        if mons || differ(|c| format!("{:?}{:?}{:?}{:?}{:?}{}{:?}{}{}{}{}{}{}", c.bar, c.keyboard, c.power, c.night, c.i3, c.touchpad.disable_while_typing, c.touchpad.typing_wait, c.touchpad.swipes, c.theme, c.accent, c.accent_from_wallpaper, c.darken, c.font)) {
             dusk_core::sys::spawn("dusk-bar");
         }
         if mons || differ(|c| format!("{:?}{}{}{}", c.wallpaper, c.theme, c.accent, c.darken)) {

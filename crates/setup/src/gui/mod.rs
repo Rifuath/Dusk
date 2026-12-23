@@ -2046,6 +2046,8 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
     if ui.stepper("tpscroll", right(area), cy, &mut tenths, 3.0, 15.0, 1.0, &|v| format!("{} %", v * 10.0)) {
         app.cfg.touchpad.scroll_speed = tenths / 10.0;
     }
+    let cy = row(ui, area, &mut y, "Three-finger swipes", "Left or right: the next or previous workspace; up: your windows");
+    ui.toggle("tpswipes", right(area), cy, &mut app.cfg.touchpad.swipes);
     let cy = row(ui, area, &mut y, "Pointer speed", "Touchpad");
     speed_stepper(ui, "tpspeed", cy, area, &mut app.cfg.touchpad.speed);
     y += 12.0;
