@@ -11,6 +11,7 @@ const TAP_MAP: &str = "libinput Tapping Button Mapping Enabled";
 const CLICK: &str = "libinput Click Method Enabled";
 const DWT: &str = "libinput Disable While Typing Enabled";
 const NATURAL: &str = "libinput Natural Scrolling Enabled";
+const SCROLL: &str = "libinput Scrolling Pixel Distance";
 const SPEED: &str = "libinput Accel Speed";
 
 #[derive(Debug, PartialEq)]
@@ -55,6 +56,12 @@ fn speed(v: f64) -> String {
     format!("{:.2}", v.clamp(-1.0, 1.0))
 }
 
+/// How far two fingers move for one step of the wheel, in the driver's pixels: 15 at normal
+/// speed, and it takes 10 (150 %) to 50 (30 %).
+fn scroll_distance(v: f64) -> String {
+    format!("{}", (15.0 / v).clamp(10.0, 50.0).round())
+}
+
 /// The (property, values) to set on one device, given its `xinput list-props` output.
 pub fn plan(props: &str, tp: &TouchpadConfig, mouse: &MouseConfig) -> Vec<(&'static str, Vec<String>)> {
     let mut out = vec![];
@@ -68,6 +75,7 @@ pub fn plan(props: &str, tp: &TouchpadConfig, mouse: &MouseConfig) -> Vec<(&'sta
             out.push((CLICK, vec![b(!fingers), b(fingers)]));
             out.push((DWT, vec![b(tp.disable_while_typing)]));
             out.push((NATURAL, vec![b(tp.natural_scroll)]));
+            out.push((SCROLL, vec![scroll_distance(tp.scroll_speed)]));
             out.push((SPEED, vec![speed(tp.speed)]));
         }
         Some(Kind::Mouse) => {
@@ -120,6 +128,7 @@ mod tests {
 \tlibinput Tapping Button Mapping Enabled (309):\t1, 0
 \tlibinput Natural Scrolling Enabled (316):\t0
 \tlibinput Click Method Enabled (360):\t1, 0
+\tlibinput Scrolling Pixel Distance (346):\t15
 \tlibinput Disable While Typing Enabled (330):\t1
 \tlibinput Accel Speed (322):\t0.000000";
 
@@ -141,7 +150,18 @@ mod tests {
         assert_eq!(get(TAP_MAP).as_deref(), Some("1 0")); // 1 = left, 2 = right, 3 = middle
         assert_eq!(get(CLICK).as_deref(), Some("1 0")); // the corner
         assert_eq!(get(DWT).as_deref(), Some("1"));
+        assert_eq!(get(SCROLL).as_deref(), Some("15"));
         assert_eq!(get(SPEED).as_deref(), Some("0.00"));
+    }
+
+    /// Each step of the setting scrolls differently, faster is a shorter way, and nothing goes
+    /// past what the driver takes.
+    #[test]
+    fn scroll_speed_steps() {
+        let d: Vec<u32> = (3..=15).map(|t| scroll_distance(t as f64 / 10.0).parse().unwrap()).collect();
+        assert!(d.windows(2).all(|w| w[0] > w[1]), "{d:?}");
+        assert_eq!((d[0], d[7], d[12]), (50, 15, 10));
+        assert_eq!([scroll_distance(0.0), scroll_distance(9.0)], ["50", "10"]);
     }
 
     #[test]

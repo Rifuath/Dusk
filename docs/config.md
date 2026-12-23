@@ -73,7 +73,8 @@ right_click = "corner"      # press the bottom right corner, or "fingers": press
 disable_while_typing = true
 typing_wait = 1.0           # … and this long after your last letter, in seconds (0.5 … 2)
 natural_scroll = false
-speed = 0.0                 # -1.0 … 1.0
+scroll_speed = 1.0          # two fingers: 0.3 … 1.5
+speed = 0.0                 # the pointer: -1.0 … 1.0
 
 [mouse]
 natural_scroll = false

@@ -2041,6 +2041,11 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
     }
     let cy = row(ui, area, &mut y, "Natural scrolling", "Content follows your fingers, like a phone");
     ui.toggle("tpnatural", right(area), cy, &mut app.cfg.touchpad.natural_scroll);
+    let cy = row(ui, area, &mut y, "Scroll speed", "How far two fingers scroll");
+    let mut tenths = (app.cfg.touchpad.scroll_speed * 10.0).round();
+    if ui.stepper("tpscroll", right(area), cy, &mut tenths, 3.0, 15.0, 1.0, &|v| format!("{} %", v * 10.0)) {
+        app.cfg.touchpad.scroll_speed = tenths / 10.0;
+    }
     let cy = row(ui, area, &mut y, "Pointer speed", "Touchpad");
     speed_stepper(ui, "tpspeed", cy, area, &mut app.cfg.touchpad.speed);
     y += 12.0;

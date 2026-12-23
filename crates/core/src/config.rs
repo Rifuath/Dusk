@@ -246,13 +246,15 @@ pub struct TouchpadConfig {
     pub typing_wait: f64,
     /// Content follows your fingers (like a phone).
     pub natural_scroll: bool,
+    /// How far two fingers scroll: 0.3 … 1.5 (the driver goes no faster); 1 = normal.
+    pub scroll_speed: f64,
     /// Pointer speed, -1.0 (slow) … 1.0 (fast); 0 = libinput default.
     pub speed: f64,
 }
 
 impl Default for TouchpadConfig {
     fn default() -> Self {
-        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), right_click: "corner".into(), disable_while_typing: true, typing_wait: 1.0, natural_scroll: false, speed: 0.0 }
+        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), right_click: "corner".into(), disable_while_typing: true, typing_wait: 1.0, natural_scroll: false, scroll_speed: 1.0, speed: 0.0 }
     }
 }
 
