@@ -1,38 +1,47 @@
-//! Storage (the bar's disk icon, mod+Shift+d): what can go, what takes the space, the
-//! biggest files; clean the first, delete from the other two.
+//! Storage (the bar's disk icon, mod+Shift+d): what can go, what takes the space, the biggest
+//! files; clean the first, delete from the other two. The list is on the left, what's in the
+//! lit row on the right.
 //!
 //!   1 2 3 / Tab   Clean · Space · Big files
 //!   j k  g G      move          Ctrl+D / Ctrl+U   page
 //!   Clean:        Space tick · c or ⏎ clean (twice: it asks first) · j past the end: the button
-//!                 l / h on Rust build files: each project's test and release builds, to tick
+//!                 l / h to each project's builds or app's cache at the right, and back
 //!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x delete (twice)
 //!   Big files:    ⏎ open · o show in Files · x delete (twice)
 //!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
-use dusk_core::storage::{self, human, Cleaner, RustBuild, Scan, FROM_WALK};
+use dusk_core::storage::{self, human, Cleaner, Dir, Part, Scan, IN_PARTS};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::{Config, Rgb};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const W: f64 = 520.0;
-const H: f64 = 736.0;
-const PAD: f64 = EDGE;
-const BAR_Y: f64 = TOP;
-const TABS_Y: f64 = 120.0;
+const W: f64 = 780.0;
+const H: f64 = 620.0;
+/// The list at the left: its rows, and where their text ends.
+const LIST_W: f64 = 372.0;
+const LIST_R: f64 = INSET + LIST_W - 12.0;
+/// The card at the right, its text, and the rows in it.
+const SIDE: (f64, f64, f64, f64) = (392.0, 124.0, 380.0, H - FOOT - 12.0 - 124.0);
+const SIDE_X: f64 = SIDE.0 + 12.0;
+const SIDE_R: f64 = SIDE.0 + SIDE.2 - 12.0;
+const PART_Y: f64 = 212.0;
+const PARTS: usize = 9;
+const TABS_Y: f64 = 124.0;
+const TABS_W: f64 = LIST_R - EDGE;
 /// The folder you're in (or what a list is), above the rows.
 const PATH_Y: f64 = 174.0;
 
 const CLEAN_KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, the button"), ("Tab", "next view"), ("1-3", "that view")]),
-    ("Clean", &[("Space", "tick it"), ("l/h", "each Rust project, fold"), ("c", "clean (twice)")]),
+    ("Move", &[("j/k", "down, up"), ("l/h", "each one in it, back"), ("g/G", "first, the button"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Clean", &[("Space", "tick it"), ("c", "clean (twice)")]),
     ("Anywhere", ANY),
 ];
 const SPACE_KEYS: &[ui::Keys] = &[
@@ -52,11 +61,10 @@ const G_FOLDER: &str = "\u{f024b}";
 const G_FILE: &str = "\u{f0214}";
 const G_FILES: &str = "\u{f0222}";
 const G_UP: &str = "\u{f0141}";
-const G_OPEN: &str = "\u{f0143}";
-const G_SHUT: &str = "\u{f0140}";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 enum Tab {
+    #[default]
     Clean,
     Space,
     Big,
@@ -67,7 +75,7 @@ const TABS: [(Tab, &str); 3] = [(Tab::Clean, "Clean"), (Tab::Space, "Space"), (T
 enum Msg {
     X(Event),
     Progress(u64),
-    Scanned(Box<Scan>),
+    Scanned(Box<Scan>, Vec<Part>),
     Measured(&'static str, u64, String),
     /// Cleaning: now on this one.
     Cleaning(String),
@@ -76,11 +84,12 @@ enum Msg {
     Deleted(PathBuf, Result<(), String>),
 }
 
-/// A row of the Clean list: a cleaner, or (folded open under Rust) one project's builds.
+/// How much of a cleaner is ticked.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum CRow {
-    Cleaner(usize),
-    Build(usize),
+enum Tick {
+    No,
+    Some,
+    All,
 }
 
 /// A row of the Space list.
@@ -91,21 +100,24 @@ enum Entry {
     Small(u64, u64),
 }
 
+#[derive(Default)]
 struct St {
     tab: Tab,
     scan: Option<Scan>,
     files_seen: u64,
     cleaners: Vec<Cleaner>,
-    ticked: Vec<bool>,
-    /// Each Rust project's test and release builds, ticked or not.
-    builds: Vec<(RustBuild, bool)>,
-    /// The builds shown under Rust build files.
-    rust_open: bool,
+    /// Every project's builds and app's cache, with their own ticks.
+    parts: Vec<Part>,
+    /// The keyboard is on the parts at the right, and on which.
+    side: bool,
+    psel: usize,
+    ptop: usize,
     /// The folder shown on the Space tab, below home.
     cwd: Vec<String>,
     sel: [usize; 3],
     top: [usize; 3],
     hover: Option<usize>,
+    phover: Option<usize>,
     /// The keyboard is on the Clean button.
     on_btn: bool,
     hot_btn: bool,
@@ -114,12 +126,65 @@ struct St {
     /// Cleaning or deleting now: what.
     busy: Option<String>,
     note: Option<(String, bool, Instant)>,
-    free: (u64, u64),
+    disk: storage::Space,
 }
 
 impl St {
     fn i(&self) -> usize {
         self.tab as usize
+    }
+
+    /// The cleaners with something in them (or not measured yet), as rows.
+    fn rows(&self) -> Vec<usize> {
+        (0..self.cleaners.len()).filter(|&i| self.cleaners[i].size != Some(0)).collect()
+    }
+
+    /// The lit cleaner.
+    fn lit(&self) -> Option<usize> {
+        self.rows().get(self.sel[0]).copied()
+    }
+
+    /// The parts of cleaner `c`.
+    fn parts_of(&self, c: usize) -> Vec<usize> {
+        (0..self.parts.len()).filter(|&i| self.parts[i].of == self.cleaners[c].id).collect()
+    }
+
+    /// The parts at the right: those of the lit cleaner.
+    fn lit_parts(&self) -> Vec<usize> {
+        self.lit().map(|c| self.parts_of(c)).unwrap_or_default()
+    }
+
+    /// How much of cleaner `c` is ticked, and the bytes that would free (measured so far).
+    fn ticked(&self, c: usize) -> (Tick, u64) {
+        let (parts, cl) = (self.parts_of(c), &self.cleaners[c]);
+        if parts.is_empty() {
+            return if cl.on { (Tick::All, cl.size.unwrap_or(0)) } else { (Tick::No, 0) };
+        }
+        let on: Vec<u64> = parts.iter().filter(|&&p| self.parts[p].on).map(|&p| self.parts[p].size).collect();
+        (if on.is_empty() { Tick::No } else if on.len() < parts.len() { Tick::Some } else { Tick::All }, on.iter().sum())
+    }
+
+    /// Bytes the ticked ones would free (measured so far).
+    fn gain(&self) -> u64 {
+        (0..self.cleaners.len()).map(|c| self.ticked(c).1).sum()
+    }
+
+    /// Change the cleaners; the keyboard stays on the one it's on while others come and go.
+    fn relit(&mut self, f: impl FnOnce(&mut St)) {
+        let was = self.lit();
+        f(self);
+        let rows = self.rows();
+        self.sel[0] = rows.iter().position(|r| Some(*r) == was).unwrap_or(self.sel[0].min(rows.len().saturating_sub(1)));
+        let n = self.lit_parts().len();
+        self.side &= n > 0;
+        self.psel = self.psel.min(n.saturating_sub(1));
+    }
+
+    /// Look at everything again.
+    fn again(&mut self, tx: &Sender<Msg>) {
+        self.busy = Some("Looking".into());
+        self.relit(|st| st.cleaners.iter_mut().for_each(|c| c.size = None));
+        look(tx);
     }
 }
 
@@ -133,9 +198,9 @@ fn row_h(t: Tab) -> f64 {
 
 fn list_y(t: Tab) -> f64 {
     if t == Tab::Clean {
-        160.0
+        172.0
     } else {
-        194.0
+        192.0
     }
 }
 
@@ -173,7 +238,11 @@ fn tilde_path(p: &Path) -> String {
 }
 
 fn entries(st: &St) -> Vec<Entry> {
-    let Some(d) = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)) else { return vec![] };
+    st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).map(inside).unwrap_or_default()
+}
+
+/// What's in a folder, biggest first; the small things last, as one.
+fn inside(d: &Dir) -> Vec<Entry> {
     let mut v: Vec<Entry> = d.dirs.iter().map(|x| Entry::Dir(x.name.clone(), x.size)).chain(d.files.iter().map(|(n, s)| Entry::File(n.clone(), *s))).collect();
     v.sort_by_key(|e| std::cmp::Reverse(size_of(e)));
     if d.small.0 > 0 {
@@ -188,51 +257,21 @@ fn size_of(e: &Entry) -> u64 {
     }
 }
 
-fn rust_i(st: &St) -> Option<usize> {
-    st.cleaners.iter().position(|c| c.id == "rust")
-}
-
-fn clean_rows(st: &St) -> Vec<CRow> {
-    let mut v = vec![];
-    for (i, c) in st.cleaners.iter().enumerate() {
-        v.push(CRow::Cleaner(i));
-        if c.id == "rust" && st.rust_open {
-            v.extend((0..st.builds.len()).map(CRow::Build));
-        }
+/// Its icon, colour and name.
+fn look_of(e: &Entry, k: &Kit) -> (&'static str, Rgb, String) {
+    match e {
+        Entry::Dir(n, _) => (G_FOLDER, k.p.blue, n.clone()),
+        Entry::File(n, _) => (G_FILE, k.quiet, n.clone()),
+        Entry::Small(n, _) => (G_FILES, k.quiet, format!("{n} smaller")),
     }
-    v
-}
-
-/// The keyboard is on Rust build files or one of its builds.
-fn on_rust(st: &St) -> bool {
-    match clean_rows(st).get(st.sel[0]) {
-        Some(CRow::Cleaner(i)) => Some(*i) == rust_i(st),
-        Some(CRow::Build(_)) => true,
-        None => false,
-    }
-}
-
-/// Show or hide the builds under Rust build files; the keyboard stays on its row (or the
-/// Rust one, when its build folds away).
-fn fold(st: &mut St, open: bool) {
-    let was = clean_rows(st).get(st.sel[0]).copied();
-    st.rust_open = open && !st.builds.is_empty();
-    let rows = clean_rows(st);
-    st.sel[0] = rows.iter().position(|r| Some(*r) == was).or_else(|| rust_i(st)).unwrap_or(0);
 }
 
 fn count(st: &St) -> usize {
     match st.tab {
-        Tab::Clean => clean_rows(st).len(),
+        Tab::Clean => st.rows().len(),
         Tab::Space => entries(st).len(),
         Tab::Big => st.scan.as_ref().map(|s| s.big.len()).unwrap_or(0),
     }
-}
-
-/// Bytes the ticked ones would free (measured so far).
-fn ticked_size(st: &St) -> u64 {
-    let rust = st.builds.iter().filter(|b| b.1).map(|b| b.0.size).sum();
-    st.cleaners.iter().zip(&st.ticked).filter(|(_, t)| **t).filter_map(|(c, _)| if c.id == "rust" && !st.builds.is_empty() { Some(rust) } else { c.size }).sum()
 }
 
 fn ago(t: u64) -> String {
@@ -247,17 +286,29 @@ fn ago(t: u64) -> String {
     }
 }
 
+/// "1 file", "233,199 files".
+fn files(n: u64) -> String {
+    let digits = n.to_string();
+    let mut s = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            s.push(',');
+        }
+        s.push(c);
+    }
+    format!("{s} file{}", if n == 1 { "" } else { "s" })
+}
+
 /// Look at everything (on threads): the walk of home, and what isn't in it meanwhile.
 fn look(tx: &Sender<Msg>) {
-    let tell = |tx: &Sender<Msg>, id: &'static str, scan: Option<&Scan>| {
-        if let Some((size, sub)) = storage::measure(id, scan) {
-            let _ = tx.send(Msg::Measured(id, size, sub));
-        }
-    };
     let rest = tx.clone();
     std::thread::spawn(move || {
-        for c in storage::cleaners().iter().filter(|c| !FROM_WALK.contains(&c.id)) {
-            tell(&rest, c.id, None);
+        for c in storage::cleaners() {
+            if let Some((size, sub)) = storage::measure(c.id) {
+                if rest.send(Msg::Measured(c.id, size, sub)).is_err() {
+                    return;
+                }
+            }
         }
     });
     let tx = tx.clone();
@@ -269,45 +320,40 @@ fn look(tx: &Sender<Msg>) {
                 let _ = tx.send(Msg::Progress(n));
             }
         });
-        for id in FROM_WALK {
-            tell(&tx, id, Some(&s));
-        }
-        let _ = tx.send(Msg::Scanned(Box::new(s)));
+        let parts = storage::parts(&s);
+        let _ = tx.send(Msg::Scanned(Box::new(s), parts));
     });
 }
 
-fn free_now() -> (u64, u64) {
-    storage::usage(&home()).unwrap_or((0, 0))
+fn space_now() -> storage::Space {
+    storage::usage(&home()).unwrap_or_default()
 }
 
 /// Clean the ticked ones (on a thread): yours first, then the password ones together.
 fn clean(tx: &Sender<Msg>, st: &St) {
-    let ids: Vec<(&'static str, &'static str, bool)> = st.cleaners.iter().zip(&st.ticked).filter(|(c, t)| **t && c.size.unwrap_or(0) > 0).map(|(c, _)| (c.id, c.title, c.root)).collect();
-    let builds: Vec<PathBuf> = st.builds.iter().filter(|b| b.1).flat_map(|b| b.0.paths.clone()).collect();
+    let jobs: Vec<(Cleaner, Vec<PathBuf>)> = (0..st.cleaners.len())
+        .filter(|&c| st.ticked(c).1 > 0)
+        .map(|c| (st.cleaners[c].clone(), st.parts_of(c).into_iter().filter(|&p| st.parts[p].on).flat_map(|p| st.parts[p].paths.clone()).collect()))
+        .collect();
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let before = free_now().1;
+        let before = space_now().free;
         let mut errs = vec![];
-        for (id, title, root) in &ids {
-            if *root {
-                continue;
-            }
-            let _ = tx.send(Msg::Cleaning(title.to_string()));
-            if *id == "orphans" {
+        for (c, paths) in jobs.iter().filter(|j| !j.0.root) {
+            let _ = tx.send(Msg::Cleaning(c.title.to_string()));
+            let r = if c.id == "orphans" {
                 let (names, _) = storage::orphans();
-                if !names.is_empty() {
-                    if let Err(e) = dusk_pkg::submit(dusk_pkg::Job::new("remove", names, false)) {
-                        errs.push(format!("Unused packages: {e}"));
-                    }
-                }
-                continue;
-            }
-            let r = if *id == "rust" { storage::remove_all(&builds) } else { storage::clean_user(id) };
+                if names.is_empty() { Ok(()) } else { dusk_pkg::submit(dusk_pkg::Job::new("remove", names, false)).map(drop).map_err(|e| e.to_string()) }
+            } else if IN_PARTS.contains(&c.id) {
+                storage::clean_parts(c.id, paths)
+            } else {
+                storage::clean_user(c.id)
+            };
             if let Err(e) = r {
-                errs.push(format!("{title}: {e}"));
+                errs.push(format!("{}: {e}", c.title));
             }
         }
-        let root: Vec<&str> = ids.iter().filter(|x| x.2).map(|x| x.0).collect();
+        let root: Vec<&str> = jobs.iter().filter(|j| j.0.root).map(|j| j.0.id).collect();
         if !root.is_empty() {
             let _ = tx.send(Msg::Cleaning("Waiting for your password".into()));
             match storage::clean_root(&root) {
@@ -316,7 +362,7 @@ fn clean(tx: &Sender<Msg>, st: &St) {
                 Err(e) => errs.push(e),
             }
         }
-        let _ = tx.send(Msg::Cleaned(free_now().1.saturating_sub(before), errs));
+        let _ = tx.send(Msg::Cleaned(space_now().free.saturating_sub(before), errs));
     });
 }
 
@@ -337,14 +383,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
         });
     }
-    let cleaners = storage::cleaners();
-    let ticked = cleaners.iter().map(|c| c.default_on).collect();
-    let start = match args.cmd.as_deref() {
+    let tab = match args.cmd.as_deref() {
         Some("space") => Tab::Space,
         Some("big") => Tab::Big,
         _ => Tab::Clean,
     };
-    let mut st = St { tab: start, scan: None, files_seen: 0, cleaners, ticked, builds: vec![], rust_open: false, cwd: vec![], sel: [0; 3], top: [0; 3], hover: None, on_btn: false, hot_btn: false, armed: None, busy: Some("Looking".into()), note: None, free: free_now() };
+    let mut st = St { tab, cleaners: storage::cleaners(), busy: Some("Looking".into()), disk: space_now(), ..Default::default() };
     look(&tx);
 
     let draw = |st: &St| -> Res<()> {
@@ -389,40 +433,22 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         match msg {
             Msg::Progress(n) => st.files_seen = n,
-            Msg::Scanned(s) => {
-                st.files_seen = s.files;
-                // test builds ticked (when Rust is), release builds not
-                let on = rust_i(&st).is_some_and(|i| st.ticked[i]);
-                st.builds = storage::rust_builds(&s).into_iter().map(|b| { let t = on && !b.release; (b, t) }).collect();
-                let open = st.rust_open;
-                fold(&mut st, open);
-                st.scan = Some(*s);
-                st.busy = None;
-                st.free = free_now();
-                // the folder shown may be gone after a clean
-                while !st.cwd.is_empty() && st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).is_none() {
-                    st.cwd.pop();
-                }
-            }
-            Msg::Measured(id, size, sub) => {
+            Msg::Scanned(s, parts) => scanned(&mut st, *s, parts),
+            Msg::Measured(id, size, sub) => st.relit(|st| {
                 if let Some(c) = st.cleaners.iter_mut().find(|c| c.id == id) {
                     c.size = Some(size);
                     if !sub.is_empty() {
                         c.sub = sub;
                     }
                 }
-            }
+            }),
             Msg::Cleaning(what) => st.busy = Some(what),
             Msg::Cleaned(freed, errs) => {
-                st.busy = Some("Looking".into());
                 st.note = Some(match errs.first() {
                     None => (if freed > 0 { format!("Freed {}", human(freed)) } else { "Clean".to_string() }, false, Instant::now()),
                     Some(e) => (if freed > 0 { format!("Freed {} · {e}", human(freed)) } else { e.clone() }, true, Instant::now()),
                 });
-                for c in &mut st.cleaners {
-                    c.size = None;
-                }
-                look(&tx);
+                st.again(&tx);
             }
             Msg::Deleted(path, r) => {
                 st.busy = None;
@@ -435,7 +461,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                             }
                             s.big.retain(|b| !b.path.starts_with(&path));
                         }
-                        st.free = free_now();
+                        st.disk = space_now();
                         st.note = Some((format!("Deleted {} · {}", tilde_path(&path), human(gone)), false, Instant::now()));
                         let n = count(&st);
                         let i = st.i();
@@ -456,28 +482,24 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     (Key::Char('?'), _) => k.open_help(&xc, win, "Storage", [CLEAN_KEYS, SPACE_KEYS, BIG_KEYS][i])?,
                     // Esc keeps what was about to go
                     (Key::Escape, _) if armed.is_some() => {}
-                    // Esc: up a folder on the Space tab, else close; q always closes
+                    // Esc: back to the list, up a folder on the Space tab, else close; q always closes
+                    (Key::Escape, _) if st.side => st.side = false,
                     (Key::Escape, _) if st.tab == Tab::Space && !st.cwd.is_empty() => {
                         st.cwd.pop();
                         st.sel[i] = 0;
                         st.top[i] = 0;
                     }
                     (Key::Escape | Key::Char('q'), _) | (Key::Char('c' | '['), true) => break,
-                    (Key::Tab, _) => {
-                        st.tab = TABS[(i + 1) % 3].0;
-                        st.on_btn = false;
+                    (Key::Tab, _) => go(&mut st, TABS[(i + 1) % 3].0),
+                    (Key::Char(c @ '1'..='3'), false) => go(&mut st, TABS[c as usize - '1' as usize].0),
+                    (Key::Char('r'), false) if st.busy.is_none() => st.again(&tx),
+                    (Key::Char('c'), false) if st.tab == Tab::Clean => {
+                        st.side = false;
+                        st.on_btn = true;
+                        press_clean(&mut st, armed, &tx);
                     }
-                    (Key::Char(c @ '1'..='3'), false) => {
-                        st.tab = TABS[c as usize - '1' as usize].0;
-                        st.on_btn = false;
-                    }
-                    (Key::Char('r'), false) if st.busy.is_none() => {
-                        st.busy = Some("Looking".into());
-                        for c in &mut st.cleaners {
-                            c.size = None;
-                        }
-                        look(&tx);
-                    }
+                    // ---- the parts at the right
+                    (c, ctrl) if st.side => side_key(&mut st, c, ctrl),
                     (Key::Down | Key::Char('j'), false) => {
                         if st.sel[i] < last {
                             st.sel[i] += 1;
@@ -504,29 +526,15 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     }
                     // ---- Clean: Space / ⏎ tick a row; c, or ⏎ on the button, cleans (twice)
                     (Key::Enter | Key::Char(' '), _) if st.tab == Tab::Clean && st.on_btn => press_clean(&mut st, armed, &tx),
-                    (Key::Enter | Key::Char(' '), _) if st.tab == Tab::Clean => {
-                        let r = st.sel[0];
-                        tick(&mut st, r);
-                    }
-                    (Key::Char('l') | Key::Right, false) if st.tab == Tab::Clean && on_rust(&st) => fold(&mut st, true),
-                    (Key::Char('h') | Key::Left, false) if st.tab == Tab::Clean && on_rust(&st) => fold(&mut st, false),
-                    (Key::Char('c'), false) if st.tab == Tab::Clean => {
-                        st.on_btn = true;
-                        press_clean(&mut st, armed, &tx);
-                    }
+                    (Key::Enter | Key::Char(' '), _) if st.tab == Tab::Clean => tick(&mut st),
+                    (Key::Char('l') | Key::Right, false) if st.tab == Tab::Clean => st.side = !st.on_btn && !st.lit_parts().is_empty(),
                     // ---- Space
-                    (Key::Enter | Key::Char('l') | Key::Right, _) if st.tab == Tab::Space => match entries(&st).get(st.sel[1]) {
-                        Some(Entry::Dir(name, _)) => {
-                            st.cwd.push(name.clone());
-                            st.sel[1] = 0;
-                            st.top[1] = 0;
-                        }
-                        Some(Entry::File(name, _)) => {
-                            open_after = Some(("open", home().join(st.cwd.join("/")).join(name)));
+                    (Key::Enter | Key::Char('l') | Key::Right, _) if st.tab == Tab::Space => {
+                        if let Some(p) = enter(&mut st) {
+                            open_after = Some(("open", p));
                             break;
                         }
-                        _ => {}
-                    },
+                    }
                     (Key::Char('h') | Key::Backspace | Key::Left, _) if st.tab == Tab::Space => {
                         if let Some(name) = st.cwd.pop() {
                             st.sel[1] = entries(&st).iter().position(|e| matches!(e, Entry::Dir(n, _) if *n == name)).unwrap_or(0);
@@ -547,9 +555,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     (Key::Char('x') | Key::Delete, false) if st.tab != Tab::Clean && st.busy.is_none() => press_delete(&mut st, armed, &tx),
                     _ => {}
                 }
-                if st.tab != Tab::Clean {
-                    st.on_btn = false;
-                }
             }
             Msg::X(Event::ButtonPress(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
@@ -559,32 +564,34 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 let i = st.i();
                 let armed = st.armed.take();
                 match e.detail {
-                    4 => st.top[i] = st.top[i].saturating_sub(2),
-                    5 => st.top[i] = (st.top[i] + 2).min(count(&st).saturating_sub(visible(st.tab))),
+                    4 | 5 => {
+                        let by = |at: usize, n: usize, view: usize| if e.detail == 4 { at.saturating_sub(2) } else { (at + 2).min(n.saturating_sub(view)) };
+                        if x < SIDE.0 {
+                            st.top[i] = by(st.top[i], count(&st), visible(st.tab));
+                        } else if st.tab == Tab::Clean {
+                            st.ptop = by(st.ptop, st.lit_parts().len(), PARTS);
+                        }
+                    }
                     1 | 3 => {
                         if let Some(t) = tab_at(x, y) {
-                            st.tab = t;
-                            st.on_btn = false;
+                            go(&mut st, t);
                         } else if st.tab == Tab::Clean && in_btn(x, y) {
+                            st.side = false;
                             st.on_btn = true;
                             press_clean(&mut st, armed, &tx);
-                        } else if let Some(r) = row_at(&st, y) {
-                            st.sel[i] = r;
-                            st.on_btn = false;
+                        } else if let Some(r) = part_at(&st, x, y) {
+                            (st.side, st.on_btn, st.psel) = (true, false, r);
+                            tick_part(&mut st);
+                        } else if let Some(r) = row_at(&st, x, y) {
+                            // a click lights a row, one on the lit row does what Enter does
+                            let again = st.sel[i] == r && !st.on_btn && !st.side;
+                            if st.sel[i] != r {
+                                (st.psel, st.ptop) = (0, 0);
+                            }
+                            (st.side, st.on_btn, st.sel[i]) = (false, false, r);
                             match (st.tab, e.detail) {
-                                // the arrow at the right of Rust build files folds
-                                (Tab::Clean, _) if x >= W - EDGE - 24.0 && clean_rows(&st)[r] == CRow::Cleaner(rust_i(&st).unwrap_or(usize::MAX)) => {
-                                    let open = !st.rust_open;
-                                    fold(&mut st, open);
-                                }
-                                (Tab::Clean, _) => tick(&mut st, r),
-                                (Tab::Space, 1) => {
-                                    if let Some(Entry::Dir(name, _)) = entries(&st).get(r) {
-                                        st.cwd.push(name.clone());
-                                        st.sel[1] = 0;
-                                        st.top[1] = 0;
-                                    }
-                                }
+                                (Tab::Clean, _) if again || x < EDGE + 26.0 => tick(&mut st),
+                                (Tab::Clean, _) => {}
                                 // right-click: show it in the file manager
                                 (_, 3) => {
                                     if let Some(p) = selected_path(&st) {
@@ -592,7 +599,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                                         break;
                                     }
                                 }
-                                (Tab::Big, _) => {
+                                (Tab::Space, _) if again => {
+                                    if let Some(p) = enter(&mut st) {
+                                        open_after = Some(("open", p));
+                                        break;
+                                    }
+                                }
+                                (Tab::Big, _) if again => {
                                     if let Some(p) = selected_path(&st) {
                                         open_after = Some(("open", p));
                                         break;
@@ -600,7 +613,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                                 }
                                 _ => {}
                             }
-                        } else if st.tab == Tab::Space && (PATH_Y - 14.0..list_y(Tab::Space)).contains(&y) && !st.cwd.is_empty() {
+                        } else if st.tab == Tab::Space && x < SIDE.0 && (PATH_Y - 14.0..list_y(Tab::Space)).contains(&y) && !st.cwd.is_empty() {
                             // the path line: up one
                             st.cwd.pop();
                             st.sel[1] = 0;
@@ -614,12 +627,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                let (h, b) = (row_at(&st, y), st.tab == Tab::Clean && in_btn(x, y));
-                if (h, b) == (st.hover, st.hot_btn) {
+                let at = (row_at(&st, x, y), part_at(&st, x, y), st.tab == Tab::Clean && in_btn(x, y));
+                if at == (st.hover, st.phover, st.hot_btn) {
                     continue;
                 }
-                st.hover = h;
-                st.hot_btn = b;
+                (st.hover, st.phover, st.hot_btn) = at;
                 draw(&st)?;
                 continue;
             }
@@ -638,26 +650,83 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     Ok(())
 }
 
-/// Tick row `r` of the Clean list. Rust build files ticks its projects' test builds (or
-/// none); a build ticks itself, and Rust build files is ticked while any build is.
-fn tick(st: &mut St, r: usize) {
-    let Some(i) = rust_i(st) else { return };
-    match clean_rows(st).get(r) {
-        Some(&CRow::Build(b)) => {
-            st.builds[b].1 = !st.builds[b].1;
-            st.ticked[i] = st.builds.iter().any(|b| b.1);
+/// The walk is done.
+fn scanned(st: &mut St, s: Scan, parts: Vec<Part>) {
+    st.files_seen = s.files;
+    st.relit(|st| {
+        for c in st.cleaners.iter_mut().filter(|c| IN_PARTS.contains(&c.id)) {
+            c.size = Some(parts.iter().filter(|p| p.of == c.id).map(|p| p.size).sum());
         }
-        Some(&CRow::Cleaner(c)) if st.cleaners[c].size != Some(0) => {
-            st.ticked[c] = !st.ticked[c];
-            if c == i && !st.builds.is_empty() {
-                let on = st.ticked[i];
-                for b in &mut st.builds {
-                    b.1 = on && !b.0.release;
-                }
-                st.ticked[i] = st.builds.iter().any(|b| b.1);
-            }
+        st.parts = parts;
+    });
+    st.scan = Some(s);
+    st.busy = None;
+    st.disk = space_now();
+    // the folder shown may be gone after a clean
+    while !st.cwd.is_empty() && st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).is_none() {
+        st.cwd.pop();
+    }
+}
+
+fn go(st: &mut St, t: Tab) {
+    st.tab = t;
+    st.on_btn = false;
+    st.side = false;
+    (st.hover, st.phover) = (None, None);
+}
+
+/// Into the lit folder of the Space list; the path when it's a file, to open.
+fn enter(st: &mut St) -> Option<PathBuf> {
+    match entries(st).get(st.sel[1])? {
+        Entry::Dir(name, _) => {
+            st.cwd.push(name.clone());
+            st.sel[1] = 0;
+            st.top[1] = 0;
+            None
         }
+        Entry::File(..) => selected_path(st),
+        Entry::Small(..) => None,
+    }
+}
+
+/// A key while the keyboard is on the parts at the right.
+fn side_key(st: &mut St, c: Key, ctrl: bool) {
+    let last = st.lit_parts().len().saturating_sub(1);
+    match (c, ctrl) {
+        (Key::Down | Key::Char('j'), false) => st.psel = (st.psel + 1).min(last),
+        (Key::Up | Key::Char('k'), false) => st.psel = st.psel.saturating_sub(1),
+        (Key::Char('d'), true) | (Key::PageDown, _) => st.psel = (st.psel + PARTS / 2).min(last),
+        (Key::Char('u'), true) | (Key::PageUp, _) => st.psel = st.psel.saturating_sub(PARTS / 2),
+        (Key::Char('g') | Key::Home, _) => st.psel = 0,
+        (Key::Char('G') | Key::End, _) => st.psel = last,
+        (Key::Enter | Key::Char(' '), _) => tick_part(st),
+        (Key::Char('h') | Key::Left | Key::Backspace, _) => st.side = false,
         _ => {}
+    }
+}
+
+/// Tick or untick the lit cleaner. One with parts: none of them when any was ticked, else
+/// those that come back by themselves (all, when none does).
+fn tick(st: &mut St) {
+    let Some(c) = st.lit() else { return };
+    let parts = st.parts_of(c);
+    if parts.is_empty() {
+        st.cleaners[c].on = !st.cleaners[c].on;
+        return;
+    }
+    let on = st.ticked(c).0 == Tick::No;
+    let some = parts.iter().any(|&p| st.parts[p].kind != RELEASE);
+    for p in parts {
+        st.parts[p].on = on && (!some || st.parts[p].kind != RELEASE);
+    }
+}
+
+/// The kind of part that doesn't come back by itself.
+const RELEASE: &str = "release build";
+
+fn tick_part(st: &mut St) {
+    if let Some(&p) = st.lit_parts().get(st.psel) {
+        st.parts[p].on = !st.parts[p].on;
     }
 }
 
@@ -665,7 +734,7 @@ fn press_clean(st: &mut St, armed: Option<(Tab, usize)>, tx: &Sender<Msg>) {
     if st.busy.is_some() {
         return;
     }
-    if ticked_size(st) == 0 {
+    if st.gain() == 0 {
         st.note = Some(("Tick something with something in it first (Space)".into(), true, Instant::now()));
         return;
     }
@@ -712,21 +781,20 @@ fn press_delete(st: &mut St, armed: Option<(Tab, usize)>, tx: &Sender<Msg>) {
 
 fn follow(st: &mut St) {
     let i = st.i();
-    let v = visible(st.tab);
-    if st.sel[i] < st.top[i] {
-        st.top[i] = st.sel[i];
+    let into = |sel: usize, top: usize, v: usize| top.min(sel).max((sel + 1).saturating_sub(v));
+    st.top[i] = into(st.sel[i], st.top[i], visible(st.tab));
+    if !st.side {
+        (st.psel, st.ptop) = (0, 0);
     }
-    if st.sel[i] >= st.top[i] + v {
-        st.top[i] = st.sel[i] + 1 - v;
-    }
+    st.ptop = into(st.psel, st.ptop, PARTS);
 }
 
 fn tab_at(x: f64, y: f64) -> Option<Tab> {
-    Kit::tab_at(PAD, TABS_Y, W - PAD * 2.0, 3, x, y).map(|i| TABS[i].0)
+    Kit::tab_at(EDGE, TABS_Y, TABS_W, 3, x, y).map(|i| TABS[i].0)
 }
 
 fn btn() -> (f64, f64, f64, f64) {
-    (PAD, H - FOOT - 12.0 - BTN, W - PAD * 2.0, BTN)
+    (EDGE, H - FOOT - 12.0 - BTN, TABS_W, BTN)
 }
 
 fn in_btn(x: f64, y: f64) -> bool {
@@ -734,167 +802,246 @@ fn in_btn(x: f64, y: f64) -> bool {
     x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3
 }
 
-fn row_at(st: &St, y: f64) -> Option<usize> {
-    if y < list_y(st.tab) || y >= list_bottom(st.tab) {
+fn row_at(st: &St, x: f64, y: f64) -> Option<usize> {
+    if x >= SIDE.0 || y < list_y(st.tab) || y >= list_bottom(st.tab) {
         return None;
     }
     let r = st.top[st.i()] + ((y - list_y(st.tab)) / row_h(st.tab)) as usize;
     (r < count(st)).then_some(r)
 }
 
+fn part_at(st: &St, x: f64, y: f64) -> Option<usize> {
+    if st.tab != Tab::Clean || x < SIDE.0 || y < PART_Y || y >= PART_Y + PARTS as f64 * ROW1 {
+        return None;
+    }
+    let r = st.ptop + ((y - PART_Y) / ROW1) as usize;
+    (r < st.lit_parts().len()).then_some(r)
+}
+
 fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let p = &k.p;
     k.frame(cr, W, H);
-    let (total, free) = st.free;
     let sub = match &st.scan {
-        Some(s) => format!("Your home folder: {}", human(s.root.size)),
-        None => format!("Looking… {} files", st.files_seen),
+        Some(s) if st.busy.is_none() => format!("Your home folder: {}", human(s.root.size)),
+        _ if st.busy.as_deref() == Some("Looking") => format!("Looking… {}", files(st.files_seen)),
+        _ => String::new(),
     };
-    k.head(cr, W, G_DISK, p.accent, "Storage", &sub, &format!("{} of {} free", human(free), human(total)));
-
-    // ---- the disk: used, and (Clean) what the ticked ones would free
-    let bw = W - PAD * 2.0;
-    let gain = if st.tab == Tab::Clean { ticked_size(st) } else { 0 };
-    fill_rounded(cr, PAD, BAR_Y, bw, 12.0, 6.0, p.surface1);
-    let mut left = 1.0;
-    if total > 0 {
-        let used = (total - free) as f64 / total as f64;
-        left = 1.0 - used;
-        fill_rounded(cr, PAD, BAR_Y, (bw * used).max(12.0), 12.0, 6.0, if left < 0.1 { p.peach } else { p.surface2 });
-        let g = (gain as f64 / total as f64).min(used);
-        if g > 0.0 {
-            let gw = (bw * g).max(6.0);
-            fill_rounded(cr, PAD + bw * used - gw, BAR_Y, gw, 12.0, 3.0, p.accent);
-        }
+    k.head(cr, W, G_DISK, p.accent, "Storage", &sub, &format!("{} of {} free", human(st.disk.free), human(st.disk.total)));
+    paint_disk(cr, k, st);
+    let tabs: Vec<(&str, String)> = TABS
+        .iter()
+        .map(|(t, n)| {
+            let sum: u64 = st.cleaners.iter().filter_map(|c| c.size).sum();
+            (*n, match (t, &st.scan) {
+                (Tab::Clean, Some(_)) if sum > 0 => human(sum),
+                (Tab::Big, Some(s)) if !s.big.is_empty() => s.big.len().to_string(),
+                _ => String::new(),
+            })
+        })
+        .collect();
+    k.tabs(cr, EDGE, TABS_Y, TABS_W, &tabs, st.i(), None);
+    if count(st) > 0 {
+        k.card(cr, SIDE.0, SIDE.1, SIDE.2, SIDE.3);
     }
-    if gain > 0 {
-        k.s.draw(cr, &format!("Cleaning gives you {}: {} free", human(gain), human(free + gain)), PAD, 104.0, p.accent);
-    } else if left < 0.1 {
-        k.s.draw(cr, "Almost full", PAD, 104.0, p.peach);
-    } else if st.tab == Tab::Clean {
-        k.s.draw(cr, "Tick what may go: each says what it is", PAD, 104.0, k.quiet);
-    }
-    let tabs: Vec<(&str, String)> = TABS.iter().map(|(_, n)| (*n, String::new())).collect();
-    k.tabs(cr, PAD, TABS_Y, bw, &tabs, st.i(), None);
 
     match st.tab {
-        Tab::Clean => paint_clean(cr, k, st)?,
-        Tab::Space => paint_space(cr, k, st)?,
-        Tab::Big => paint_big(cr, k, st)?,
+        Tab::Clean => paint_clean(cr, k, st),
+        Tab::Space => paint_space(cr, k, st),
+        Tab::Big => paint_big(cr, k, st),
     }
     let v = visible(st.tab);
-    k.scroll(cr, W, list_y(st.tab), v as f64 * row_h(st.tab), st.top[st.i()].min(count(st).saturating_sub(v)), v, count(st));
-
-    // ---- the key line: what just happened, what's asked, or where you are
-    let root = st.cleaners.iter().zip(&st.ticked).any(|(c, t)| *t && c.root && c.size.unwrap_or(0) > 0);
-    if let Some((t, err, _)) = &st.note {
-        k.foot(cr, W, H, t, if *err { p.red } else { p.green }, &[("?", "all keys")]);
-        return Ok(());
-    }
-    if let Some((tab, _)) = st.armed {
-        if tab == Tab::Clean {
-            k.foot(cr, W, H, if root { "Press again (asks your password)" } else { "Press again to clean for good" }, p.red, &[("c", "clean"), ("Esc", "keep")]);
-        } else {
-            let what = selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-            k.foot(cr, W, H, &format!("Press again: deletes {what} for good"), p.red, &[("x", "delete"), ("Esc", "keep")]);
-        }
-        return Ok(());
-    }
-    if let Some(b) = &st.busy {
-        k.foot(cr, W, H, &format!("{b}…"), p.accent, &[("?", "all keys")]);
-        return Ok(());
-    }
-    let es = if st.tab == Tab::Space { entries(st) } else { vec![] };
-    match st.tab {
-        Tab::Clean if st.on_btn => k.foot(cr, W, H, "It asks once more", p.subtext0, &[("⏎", "clean"), ("k", "the list"), ("?", "all keys")]),
-        Tab::Clean => match clean_rows(st).get(st.sel[0]) {
-            Some(&CRow::Build(b)) => k.foot(cr, W, H, &tilde_path(&st.builds[b].0.project), p.subtext0, &[("Space", "tick"), ("h", "fold"), ("c", "clean"), ("?", "all keys")]),
-            Some(&CRow::Cleaner(c)) if Some(c) == rust_i(st) && !st.builds.is_empty() && !st.rust_open => {
-                k.foot(cr, W, H, st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("l", "each project"), ("c", "clean"), ("?", "all keys")])
-            }
-            Some(&CRow::Cleaner(c)) => k.foot(cr, W, H, st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
-            None => k.foot(cr, W, H, "", p.subtext0, &[("?", "all keys")]),
-        },
-        Tab::Space => {
-            let here = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).map_or(0, |d| d.size);
-            match es.get(st.sel[1]) {
-                Some(e) => {
-                    let (name, c, keys): (String, Rgb, &[(&str, &str)]) = match e {
-                        Entry::Dir(n, _) => (n.clone(), p.blue, &[("l", "open"), ("h", "up"), ("x", "delete"), ("?", "all keys")]),
-                        Entry::File(n, _) => (n.clone(), p.subtext0, &[("⏎", "open"), ("x", "delete"), ("?", "all keys")]),
-                        Entry::Small(n, _) => (format!("{n} smaller"), p.subtext0, &[("o", "show in Files"), ("?", "all keys")]),
-                    };
-                    k.foot(cr, W, H, &format!("{name} · {:.0} %", size_of(e) as f64 / here.max(1) as f64 * 100.0), c, keys);
-                }
-                None => k.foot(cr, W, H, "", p.accent, &[("h", "up"), ("?", "all keys")]),
-            }
-        }
-        Tab::Big => {
-            let name = selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-            k.foot(cr, W, H, &name, p.subtext0, &[("⏎", "open"), ("x", "delete"), ("?", "all keys")]);
-        }
-    }
+    k.scroll(cr, SIDE.0 - 2.0, list_y(st.tab), v as f64 * row_h(st.tab), st.top[st.i()].min(count(st).saturating_sub(v)), v, count(st));
+    paint_foot(cr, k, st);
     Ok(())
 }
 
-/// A row's fill; red when the next x deletes it.
+/// The disk: the system, your files, and what can go, the ticked part of it brightest.
+fn paint_disk(cr: &cairo::Context, k: &Kit, st: &St) {
+    let (p, d) = (&k.p, st.disk);
+    let w = W - EDGE * 2.0;
+    fill_rounded(cr, EDGE, TOP, w, 12.0, 6.0, k.card);
+    if d.total == 0 {
+        return;
+    }
+    let low = (d.free as f64) < d.total as f64 * 0.1;
+    let clean = st.tab == Tab::Clean;
+    let can = |root: bool| -> u64 { if clean { st.cleaners.iter().filter(|c| (c.root || c.id == "orphans") == root).filter_map(|c| c.size).sum() } else { 0 } };
+    let (gain, home) = (if clean { st.gain() } else { 0 }, st.scan.as_ref().map(|s| s.root.size));
+    let mut parts: Vec<(Rgb, &str, u64)> = match home {
+        Some(h) => vec![(p.surface2, "System", d.used.saturating_sub(h).saturating_sub(can(true))), (p.overlay0, "Your files", h.saturating_sub(can(false)))],
+        None => vec![(p.surface2, "Used", d.used)],
+    };
+    let all = can(true) + can(false);
+    if home.is_some() && all > 0 {
+        parts.push((p.accent.mix(p.base, 0.35), "Can go", all));
+    }
+    // the bar: its pieces 2 px apart, the last two are one piece in two colours
+    let _ = cr.save();
+    x::rounded(cr, EDGE, TOP, w, 12.0, 6.0);
+    cr.clip();
+    let (mut at, mut lx) = (EDGE, EDGE);
+    for (c, name, n) in &parts {
+        let bw = (w * *n as f64 / d.total as f64).max(4.0);
+        x::set(cr, *c);
+        cr.rectangle(at, TOP, bw, 12.0);
+        let _ = cr.fill();
+        if *name == "Can go" && gain > 0 {
+            let gw = (w * gain as f64 / d.total as f64).clamp(4.0, bw);
+            x::set(cr, p.accent);
+            cr.rectangle(at + bw - gw, TOP, gw, 12.0);
+            let _ = cr.fill();
+        }
+        at += bw + 2.0;
+    }
+    let _ = cr.restore();
+    for (c, name, n) in &parts {
+        fill_rounded(cr, lx, 100.0, 8.0, 8.0, 2.0, *c);
+        lx += 14.0;
+        lx += k.s.draw(cr, name, lx, 104.0, k.quiet) + 6.0;
+        lx += k.s.draw(cr, &human(*n), lx, 104.0, p.subtext1) + 18.0;
+    }
+    if gain > 0 {
+        let t = format!("Cleaning gives you {}: {} free", human(gain), human(d.free + gain));
+        k.sb.draw(cr, &t, W - EDGE - k.sb.measure(cr, &t).0, 104.0, p.accent);
+    } else if low {
+        k.right(cr, "Almost full", W - EDGE, 104.0, p.peach);
+    }
+}
+
+/// The key line: what just happened, what's asked, or where you are.
+fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
+    let p = &k.p;
+    let foot = |left: &str, c: Rgb, keys: &[(&str, &str)]| k.foot(cr, W, H, left, c, keys);
+    let name = || selected_path(st).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+    if let Some((t, err, _)) = &st.note {
+        return foot(t, if *err { p.red } else { p.green }, &[("?", "all keys")]);
+    }
+    if let Some((tab, _)) = st.armed {
+        if tab == Tab::Clean {
+            let root = (0..st.cleaners.len()).any(|c| st.cleaners[c].root && st.ticked(c).1 > 0);
+            return foot(if root { "Press again to clean for good (asks your password)" } else { "Press again to clean for good" }, p.red, &[("c", "clean"), ("Esc", "keep")]);
+        }
+        return foot(&format!("Press again: deletes {} for good", name()), p.red, &[("x", "delete"), ("Esc", "keep")]);
+    }
+    if let Some(b) = &st.busy {
+        return foot(&format!("{b}…"), p.accent, &[("?", "all keys")]);
+    }
+    match st.tab {
+        Tab::Clean if st.on_btn => foot("It asks once more", p.subtext0, &[("⏎", "clean"), ("k", "the list"), ("?", "all keys")]),
+        Tab::Clean if st.side => {
+            let part = st.lit_parts().get(st.psel).map(|&i| &st.parts[i]);
+            let at = part.map(|a| if let [one] = &a.paths[..] { tilde_path(one) } else { a.paths.first().and_then(|p| p.parent()).map(tilde_path).unwrap_or_default() }).unwrap_or_default();
+            foot(&at, p.subtext0, &[("Space", if part.is_some_and(|a| a.on) { "untick" } else { "tick" }), ("h", "back"), ("c", "clean"), ("?", "all keys")])
+        }
+        Tab::Clean => match st.lit() {
+            Some(c) if !st.parts_of(c).is_empty() => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("l", "each one"), ("c", "clean"), ("?", "all keys")]),
+            Some(c) => foot(st.cleaners[c].title, p.subtext0, &[("Space", "tick"), ("c", "clean"), ("?", "all keys")]),
+            None => foot("", p.subtext0, &[("r", "look again"), ("?", "all keys")]),
+        },
+        Tab::Space => {
+            let here = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)).map_or(0, |d| d.size);
+            match entries(st).get(st.sel[1]) {
+                Some(e) => {
+                    let keys: &[(&str, &str)] = match e {
+                        Entry::Dir(..) => &[("l", "open"), ("h", "up"), ("x", "delete"), ("?", "all keys")],
+                        Entry::File(..) => &[("⏎", "open"), ("x", "delete"), ("?", "all keys")],
+                        Entry::Small(..) => &[("o", "show in Files"), ("?", "all keys")],
+                    };
+                    let (_, c, name) = look_of(e, k);
+                    foot(&format!("{name} · {:.0} %", size_of(e) as f64 / here.max(1) as f64 * 100.0), if c == k.quiet { p.subtext0 } else { c }, keys)
+                }
+                None => foot("", p.accent, &[("h", "up"), ("?", "all keys")]),
+            }
+        }
+        Tab::Big => foot(&name(), p.subtext0, &[("⏎", "open"), ("o", "show in Files"), ("x", "delete"), ("?", "all keys")]),
+    }
+}
+
+/// A row's fill at the left; red when the next x deletes it.
 fn row_bg(cr: &cairo::Context, k: &Kit, y: f64, h: f64, s: RowState, armed: bool) -> Rgb {
     if armed {
         let c = k.p.red.mix(k.p.base, 0.8);
-        fill_rounded(cr, INSET, y, W - INSET * 2.0, h, 8.0, c);
+        fill_rounded(cr, INSET, y, LIST_W, h, 8.0, c);
         return c;
     }
-    k.row(cr, INSET, y, W - INSET * 2.0, h, s)
+    k.row(cr, INSET, y, LIST_W, h, s)
 }
 
-const COLOURS: fn(&Palette) -> [Rgb; 5] = |p| [p.sky, p.lavender, p.peach, p.yellow, p.pink];
+/// The top of the card at the right: a name and its size.
+fn side_head(cr: &cairo::Context, k: &Kit, title: &str, size: &str) {
+    let nw = k.n.measure(cr, size).0;
+    k.n.draw(cr, size, SIDE_R - nw, 146.0, k.p.text);
+    k.t.draw_clipped(cr, title, SIDE_X, 146.0, SIDE_R - nw - 12.0 - SIDE_X, k.p.text);
+}
 
-fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) {
     let p = &k.p;
-    let rows = clean_rows(st);
+    let rows = st.rows();
     for (n, r) in (st.top[0]..rows.len()).take(visible(Tab::Clean)).enumerate() {
-        let y = list_y(Tab::Clean) + n as f64 * ROW;
-        let s = RowState::of(r == st.sel[0] && !st.on_btn, st.hover == Some(r));
+        let (c, y) = (&st.cleaners[rows[r]], list_y(Tab::Clean) + n as f64 * ROW);
+        let (lit, cy) = (r == st.sel[0], y + ROW / 2.0);
+        // the row whose parts you're in keeps a quiet fill
+        let s = RowState::of(lit && !st.on_btn && !st.side, st.hover == Some(r) || lit && st.side);
         row_bg(cr, k, y, ROW, s, false);
-        let cy = y + ROW / 2.0;
-        let i = match rows[r] {
-            CRow::Cleaner(i) => i,
-            CRow::Build(b) => {
-                // one project's builds, a step in
-                let (b, on) = (&st.builds[b].0, st.builds[b].1);
-                k.tick(cr, EDGE + 28.0, y + 15.0, on);
-                let size = human(b.size);
-                let f = if on { &k.b } else { &k.f };
-                let sw = f.measure(cr, &size).0;
-                f.draw(cr, &size, W - EDGE - 22.0 - sw, cy, if on { p.text } else { p.subtext0 });
-                let name = b.project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let what = if b.release { "Release build · you'd build it again to run it" } else { "Test builds · made again on the next build" };
-                k.two(cr, 80.0, cy, W - EDGE - 22.0 - sw - 80.0 - 12.0, &name, what, s);
-                continue;
-            }
-        };
-        let c = &st.cleaners[i];
-        let empty = c.size == Some(0);
-        let on = st.ticked[i] && !empty;
-        k.tick(cr, EDGE, y + 15.0, on);
-        // Rust build files: an arrow to show each project's builds
-        let folds = c.id == "rust" && !st.builds.is_empty();
-        if folds {
-            k.i.draw_centered(cr, if st.rust_open { G_OPEN } else { G_SHUT }, W - EDGE - 8.0, cy, k.quiet_on(s));
+        let (tick, gain) = st.ticked(rows[r]);
+        match tick {
+            Tick::Some => k.tick_some(cr, EDGE, y + 15.0),
+            t => k.tick(cr, EDGE, y + 15.0, t == Tick::All),
         }
-        let right = W - EDGE - if folds { 22.0 } else { 0.0 };
-        let size = match c.size {
-            None => "…".to_string(),
-            Some(0) => "nothing".to_string(),
-            Some(s) => human(s),
-        };
-        let f = if on { &k.b } else if empty { &k.s } else { &k.f };
+        let size = c.size.map_or("…".to_string(), human);
+        let f = if tick == Tick::No { &k.f } else { &k.b };
         let sw = f.measure(cr, &size).0;
-        f.draw(cr, &size, right - sw, cy, if on { p.text } else if empty { k.quiet_on(s) } else { p.subtext0 });
-        k.two(cr, 52.0, cy, right - sw - 52.0 - 12.0, c.title, &c.sub, s);
+        f.draw(cr, &size, LIST_R - sw, cy, if tick == Tick::No { p.subtext0 } else { p.text });
+        let parts = st.parts_of(rows[r]);
+        let sub = if parts.is_empty() {
+            c.sub.clone()
+        } else {
+            let n = if c.id == "rust" { parts.iter().map(|&i| &st.parts[i].name).collect::<std::collections::HashSet<_>>().len() } else { parts.iter().map(|&i| st.parts[i].paths.len()).sum() };
+            let what = if c.id == "rust" { "project" } else { "app" };
+            format!("{n} {what}{} · {}", if n == 1 { "" } else { "s" }, if gain > 0 { format!("{} ticked", human(gain)) } else { "none ticked".into() })
+        };
+        k.two(cr, 52.0, cy, LIST_R - sw - 52.0 - 12.0, c.title, &sub, s);
     }
-    // the button
-    let n = ticked_size(st);
+    // the ones with nothing in them, in a line under the rows
+    let none: Vec<String> = st.cleaners.iter().filter(|c| c.size == Some(0)).map(|c| if c.title == "Trash" || c.title.starts_with("AUR") { c.title.to_string() } else { c.title.to_lowercase() }).collect();
+    let y = list_y(Tab::Clean) + rows.len() as f64 * ROW + 10.0;
+    if rows.is_empty() {
+        k.empty(cr, INSET * 2.0 + LIST_W, 320.0, ui::G_CHECK, "Nothing to clean", "No builds, caches or leftovers");
+    } else if let Some((last, first)) = none.split_last() {
+        let t = if first.is_empty() { format!("Nothing in {last}") } else { format!("Nothing in {} and {last}", first.join(", ")) };
+        if list_bottom(Tab::Clean) - y >= 14.0 {
+            k.s.draw_wrapped(cr, &t, (EDGE, y), (LIST_R - EDGE, list_bottom(Tab::Clean) - y), k.quiet);
+        }
+    }
+
+    // ---- the lit one: what it is, and each part with its tick and last use
+    if let Some(c) = st.lit() {
+        side_head(cr, k, st.cleaners[c].title, &st.cleaners[c].size.map_or("…".to_string(), human));
+        k.s.draw_wrapped(cr, st.cleaners[c].about, (SIDE_X, 163.0), (SIDE_R - SIDE_X, 45.0), p.subtext0);
+        let parts = st.lit_parts();
+        for (n, r) in (st.ptop..parts.len()).take(PARTS).enumerate() {
+            let (a, y) = (&st.parts[parts[r]], PART_Y + n as f64 * ROW1);
+            let (s, cy) = (RowState::of(st.side && r == st.psel, st.phover == Some(r)), y + ROW1 / 2.0);
+            if s != RowState::Rest {
+                k.row(cr, SIDE.0 + 4.0, y, SIDE.2 - 8.0, ROW1, RowState::Lit);
+            }
+            k.tick(cr, SIDE_X, y + 9.0, a.on);
+            let size = human(a.size);
+            let f = if a.on { &k.b } else { &k.f };
+            f.draw(cr, &size, SIDE_R - f.measure(cr, &size).0, cy, p.text);
+            let used = k.right(cr, &ago(a.used), SIDE_R - 74.0, cy, k.quiet_on(s));
+            let (x, end) = (SIDE_X + 30.0, SIDE_R - 74.0 - used - 12.0);
+            let f = if s.lit() { &k.b } else { &k.f };
+            let nw = f.draw_clipped(cr, &a.name, x, cy, end - x, if a.on || s.lit() { p.text } else { p.subtext1 });
+            if !a.kind.is_empty() && end - x - nw > 40.0 {
+                k.s.draw_clipped(cr, a.kind, x + nw + 8.0, cy, end - x - nw - 8.0, k.quiet_on(s));
+            }
+        }
+        k.scroll_px(cr, SIDE.0 + SIDE.2 + 2.0, PART_Y, PARTS as f64 * ROW1, st.ptop as f64 * ROW1, parts.len() as f64 * ROW1);
+    }
+
+    // ---- the button
+    let n = st.gain();
     let armed = st.armed == Some((Tab::Clean, usize::MAX));
     let (label, kind) = if let Some(what) = &st.busy {
         (format!("{what}…"), BtnKind::Off)
@@ -906,20 +1053,16 @@ fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         (format!("Clean {}", human(n)), BtnKind::Main)
     };
     k.btn(cr, btn(), &label, kind, st.hot_btn, st.on_btn);
-    Ok(())
 }
 
 fn looking(cr: &cairo::Context, k: &Kit, st: &St) {
-    k.empty(cr, W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_DISK, "Looking at your files…", &format!("{} so far", st.files_seen));
+    k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_DISK, "Looking at your files…", &format!("{} so far", files(st.files_seen)));
 }
 
-fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
     let p = &k.p;
     // where we are
-    let Some(d) = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)) else {
-        looking(cr, k, st);
-        return Ok(());
-    };
+    let Some(d) = st.scan.as_ref().and_then(|s| s.root.at(&st.cwd)) else { return looking(cr, k, st) };
     let mut x0 = EDGE;
     if !st.cwd.is_empty() {
         k.i.draw_centered(cr, G_UP, EDGE + 5.0, PATH_Y, k.quiet);
@@ -927,11 +1070,11 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     }
     let size = human(d.size);
     let sw = k.b.measure(cr, &size).0;
-    k.b.draw(cr, &size, W - EDGE - sw, PATH_Y, p.text);
-    k.b.draw_clipped(cr, &tilde(&st.cwd), x0, PATH_Y, W - EDGE - sw - x0 - 12.0, p.text);
+    k.b.draw(cr, &size, LIST_R - sw, PATH_Y, p.text);
+    k.b.draw_clipped(cr, &tilde(&st.cwd), x0, PATH_Y, LIST_R - sw - x0 - 12.0, p.text);
     let es = entries(st);
     if es.is_empty() {
-        k.empty(cr, W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
+        k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Space) + H - FOOT) / 2.0, G_FOLDER, "Nothing in here", "Press h to go back up");
     }
     let armed = st.armed.filter(|a| a.0 == Tab::Space).map(|a| a.1);
     for (n, r) in (st.top[1]..es.len()).take(visible(Tab::Space)).enumerate() {
@@ -939,55 +1082,77 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
         let cy = y + ROW1 / 2.0;
         let s = RowState::of(r == st.sel[1], st.hover == Some(r));
         row_bg(cr, k, y, ROW1, s, armed == Some(r));
-        let (g, c, name) = match &es[r] {
-            Entry::Dir(nm, _) => (G_FOLDER, p.blue, nm.clone()),
-            Entry::File(nm, _) => (G_FILE, k.quiet, nm.clone()),
-            Entry::Small(n, _) => (G_FILES, k.quiet, format!("{n} smaller")),
-        };
+        let (g, c, name) = look_of(&es[r], k);
         k.i.draw_centered(cr, g, EDGE + 8.0, cy, c);
         let size = size_of(&es[r]);
         let t = human(size);
-        let tw = k.f.measure(cr, &t).0;
-        k.f.draw(cr, &t, W - EDGE - tw, cy, p.text);
+        k.f.draw(cr, &t, LIST_R - k.f.measure(cr, &t).0, cy, p.text);
         // every bar grows from the same line
-        let bx = W - EDGE - 80.0 - 120.0;
+        let (bx, bw) = (LIST_R - 172.0, 96.0);
         let share = if d.size > 0 { size as f64 / d.size as f64 } else { 0.0 };
-        fill_rounded(cr, bx, cy - 3.0, 120.0, 6.0, 3.0, if s.lit() { p.surface2 } else { p.surface1 });
+        fill_rounded(cr, bx, cy - 3.0, bw, 6.0, 3.0, if s.lit() { p.surface2 } else { p.surface1 });
         if share > 0.0 {
-            fill_rounded(cr, bx, cy - 3.0, (120.0 * share).max(6.0), 6.0, 3.0, c);
+            fill_rounded(cr, bx, cy - 3.0, (bw * share).max(6.0), 6.0, 3.0, c);
         }
-        k.one(cr, 48.0, cy, bx - 48.0 - 16.0, &name, s);
+        k.one(cr, 48.0, cy, bx - 48.0 - 12.0, &name, s);
     }
-    Ok(())
+
+    // ---- the lit one: what's in it
+    let Some(e) = es.get(st.sel[1]) else { return };
+    side_head(cr, k, &look_of(e, k).2, &human(size_of(e)));
+    let fact = |t: &str| k.s.draw_wrapped(cr, t, (SIDE_X, 163.0), (SIDE_R - SIDE_X, 45.0), k.quiet);
+    match e {
+        Entry::Dir(n, _) => {
+            let Some(sub) = d.dirs.iter().find(|x| x.name == *n) else { return };
+            fact(&format!("{} · last used {}", files(sub.count), ago(sub.used)));
+            for (i, e) in inside(sub).iter().take(10).enumerate() {
+                let cy = 188.0 + i as f64 * ROW1 + ROW1 / 2.0;
+                let (g, c, name) = look_of(e, k);
+                k.i.draw_centered(cr, g, SIDE_X + 8.0, cy, c);
+                let t = human(size_of(e));
+                let tw = k.f.measure(cr, &t).0;
+                k.f.draw(cr, &t, SIDE_R - tw, cy, p.text);
+                k.f.draw_clipped(cr, &name, SIDE_X + 28.0, cy, SIDE_R - tw - 12.0 - SIDE_X - 28.0, p.subtext1);
+            }
+        }
+        Entry::File(n, _) => drop(fact(&format!("{}/{n}", tilde(&st.cwd)))),
+        Entry::Small(..) => drop(fact("Files and folders under 1 MB each. o shows them in Files.")),
+    }
 }
 
-fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
+fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) {
     let p = &k.p;
-    let Some(sc) = &st.scan else {
-        looking(cr, k, st);
-        return Ok(());
-    };
+    let Some(sc) = &st.scan else { return looking(cr, k, st) };
     if sc.big.is_empty() {
-        k.empty(cr, W, (list_y(Tab::Big) + H - FOOT) / 2.0, ui::G_CHECK, "No big files", "Nothing of 50 MB or more in your home folder");
-        return Ok(());
+        k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Big) + H - FOOT) / 2.0, ui::G_CHECK, "No big files", "Nothing of 50 MB or more in your home folder");
+        return;
     }
-    k.caption_right(cr, W, PATH_Y, "50 MB or more", &sc.big.len().to_string());
+    k.caption(cr, EDGE, PATH_Y, "50 MB or more");
+    k.right(cr, &sc.big.len().to_string(), LIST_R, PATH_Y, k.quiet);
     let armed = st.armed.filter(|a| a.0 == Tab::Big).map(|a| a.1);
+    let name = |b: &storage::BigFile| b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = |b: &storage::BigFile| b.path.parent().map(tilde_path).unwrap_or_default();
     for (n, r) in (st.top[2]..sc.big.len()).take(visible(Tab::Big)).enumerate() {
         let b = &sc.big[r];
         let y = list_y(Tab::Big) + n as f64 * ROW;
         let cy = y + ROW / 2.0;
         let s = RowState::of(r == st.sel[2], st.hover == Some(r));
         let bg = row_bg(cr, k, y, ROW, s, armed == Some(r));
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), G_FILE, COLOURS(p)[r % 5], bg);
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), G_FILE, p.sky, bg);
         let size = human(b.size);
         let sw = k.b.measure(cr, &size).0;
-        k.b.draw(cr, &size, W - EDGE - sw, cy, p.text);
-        let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = b.path.parent().map(tilde_path).unwrap_or_default();
-        k.two(cr, 64.0, cy, W - EDGE - sw - 64.0 - 14.0, &name, &format!("{folder} · {}", ago(b.modified)), s);
+        k.b.draw(cr, &size, LIST_R - sw, cy, p.text);
+        k.two(cr, 64.0, cy, LIST_R - sw - 64.0 - 14.0, &name(b), &folder(b), s);
     }
-    Ok(())
+
+    // ---- the lit one
+    let Some(b) = sc.big.get(st.sel[2]) else { return };
+    side_head(cr, k, &name(b), &human(b.size));
+    let mut y = 180.0;
+    for (what, t) in [("Name", name(b)), ("Folder", folder(b)), ("Last changed", ago(b.modified))] {
+        k.caption(cr, SIDE_X, y, what);
+        y += 10.0 + k.f.draw_wrapped(cr, &t, (SIDE_X, y + 10.0), (SIDE_R - SIDE_X, 66.0), p.subtext1) + 24.0;
+    }
 }
 
 #[cfg(test)]
@@ -1000,36 +1165,115 @@ mod tests {
         assert_eq!(tilde(&["Dev".into(), "rust".into()]), "~/Dev/rust");
         assert_eq!(tilde_path(&home().join("Downloads/x.iso")), "~/Downloads/x.iso");
         assert_eq!(ago(0), format!("{} years ago", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86400 / 365));
+        assert_eq!((files(1), files(999), files(1_000), files(1_233_199)), ("1 file".into(), "999 files".into(), "1,000 files".into(), "1,233,199 files".into()));
+    }
+
+    fn part(of: &'static str, name: &str, kind: &'static str, size: u64, days: u64, on: bool) -> Part {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        Part { of, name: name.into(), kind, paths: vec![home().join(name)], size, used: now - days * 86400, on }
+    }
+
+    /// Two projects and two caches, measured.
+    fn some() -> St {
+        let mut st = St { cleaners: storage::cleaners(), disk: storage::Space { total: 192_000_000_000, used: 49_700_000_000, free: 134_000_000_000 }, ..Default::default() };
+        let dir = |name: &str, size, count, dirs, small| Dir { name: name.into(), size, count, dirs, small, used: part("", "", "", 0, 0, false).used, ..Default::default() };
+        let mb = 1_000_000;
+        let share = dir("share", 8006 * mb, 230_000, vec![dir("pnpm", 3462 * mb, 9, vec![], (0, 0)), dir("nodejs", 2747 * mb, 9, vec![], (0, 0)), dir("claude", 980 * mb, 3, vec![], (0, 0)), dir("filmcraft", 293 * mb, 9, vec![], (0, 0))], (40, 524 * mb));
+        let local = dir(".local", 8655 * mb, 233_199, vec![share, dir("bin", 572 * mb, 12, vec![], (0, 0)), dir("arke.app", 77 * mb, 3, vec![], (0, 0))], (0, 0));
+        let names = [(".cache", 3683), (".config", 2528), (".rustup", 1698), (".npm", 1596), (".cargo", 1472), (".bun", 1247), (".claude", 1115), ("a-folder-with-a-very-long-name", 599), (".claude-mem", 483), ("Videos", 363)];
+        let mut dirs = vec![dir("Dev", 10375 * mb, 60_000, vec![], (0, 0)), local];
+        dirs.extend(names.map(|(n, s)| dir(n, s * mb, 1, vec![], (0, 0))));
+        let big = |p: &str, size| storage::BigFile { path: home().join(p), size: size * mb, modified: part("", "", "", 0, 4, false).used };
+        let scan = Scan {
+            root: dir("me", 34_000 * mb, 533_540, dirs, (16, 70 * mb)),
+            root_path: home(),
+            big: vec![big(".local/bin/agy", 370), big(".local/share/claude/versions/2.1.357", 326), big("Downloads/Video/India Group A - Final UPDATEd.mp4", 199)],
+            rust: vec![],
+            files: 533_540,
+        };
+        scanned(&mut st, scan, vec![
+            part("rust", "Dusk", "test builds", 7100 * mb, 0, true),
+            part("rust", "Dusk", RELEASE, 1500 * mb, 0, false),
+            part("caches", "mozilla", "", 1129 * mb, 0, false),
+            part("caches", "ms-playwright", "", 677 * mb, 2, false),
+            part("caches", "ort.pyke.io", "", 112 * mb, 11, false),
+        ]);
+        for (id, n) in [("pacman", 25), ("aur", 25), ("orphans", 4), ("thumbs", 1), ("temp", 0), ("crash", 0), ("logs", 0), ("trash", 0)] {
+            st.relit(|st| st.cleaners.iter_mut().find(|c| c.id == id).unwrap().size = Some(n * mb));
+        }
+        st
     }
 
     #[test]
-    fn rust_builds_fold_and_tick() {
-        let cleaners = storage::cleaners();
-        let ticked = cleaners.iter().map(|c| c.default_on).collect();
-        let b = |release, size| (RustBuild { project: home().join("p"), release, paths: vec![], size }, !release);
-        let mut st = St { tab: Tab::Clean, scan: None, files_seen: 0, cleaners, ticked, builds: vec![b(false, 10), b(true, 5)], rust_open: false, cwd: vec![], sel: [0; 3], top: [0; 3], hover: None, on_btn: false, hot_btn: false, armed: None, busy: None, note: None, free: (0, 0) };
-        st.cleaners[0].size = Some(15);
-        assert_eq!(ticked_size(&st), 10, "test builds only, to start with");
-        fold(&mut st, true);
-        assert_eq!(clean_rows(&st)[1..3], [CRow::Build(0), CRow::Build(1)]);
-        tick(&mut st, 2); // the release build
-        assert!(st.builds[1].1 && st.ticked[0]);
-        tick(&mut st, 1);
-        tick(&mut st, 2);
-        assert!(!st.ticked[0], "no build ticked: Rust isn't");
-        tick(&mut st, 0);
-        assert_eq!((st.builds[0].1, st.builds[1].1), (true, false), "the row ticks test builds");
-        st.sel[0] = 2;
-        fold(&mut st, false);
-        assert_eq!((st.sel[0], clean_rows(&st).len()), (0, st.cleaners.len()), "back on Rust");
+    fn parts_tick_on_their_own() {
+        let mut st = some();
+        assert_eq!(st.rows().len(), 6, "the empty ones aren't rows");
+        assert_eq!(st.ticked(0), (Tick::Some, 7_100_000_000), "test builds only, to start with");
+        st.side = true;
+        side_key(&mut st, Key::Char('j'), false);
+        side_key(&mut st, Key::Char(' '), false);
+        assert_eq!(st.ticked(0), (Tick::All, 8_600_000_000), "the release build when you ask for it");
+        side_key(&mut st, Key::Char('h'), false);
+        assert!(!st.side);
+        tick(&mut st);
+        assert_eq!(st.ticked(0), (Tick::No, 0), "the row unticks all in it");
+        tick(&mut st);
+        assert_eq!(st.ticked(0), (Tick::Some, 7_100_000_000), "and ticks the test builds, not the release build");
+        // a row that empties: the keyboard stays where it was
+        st.sel[0] = 3;
+        let was = st.lit();
+        st.relit(|st| st.cleaners[2].size = Some(0));
+        assert_eq!((st.lit(), st.sel[0]), (was, 2));
+        // the parts go: back to the list
+        (st.sel[0], st.side) = (0, true);
+        st.relit(|st| st.parts.clear());
+        assert!(!st.side);
     }
 
     #[test]
     fn rows_fit() {
         for t in [Tab::Clean, Tab::Space, Tab::Big] {
-            assert!(visible(t) >= 9, "at least 9 rows on {}", t as usize);
+            assert!(visible(t) >= 7, "at least 7 rows on {}", t as usize);
         }
-        // all ten cleaners fit without scrolling
-        assert!(visible(Tab::Clean) >= storage::cleaners().len());
+        assert!(PART_Y + PARTS as f64 * ROW1 <= SIDE.1 + SIDE.3);
+    }
+
+    /// Every view, in both themes: DUSK_STORAGE_PNG=dir cargo test -p dusk-pick storage::tests::pictures
+    #[test]
+    fn pictures() {
+        let Ok(out) = std::env::var("DUSK_STORAGE_PNG") else { return };
+        for theme in ["mocha", "manhattan"] {
+            let k = Kit::new(&Config { theme: theme.into(), ..Config::load() });
+            let save = |name: &str, st: &St| {
+                let s = x::new_surface(W as u16, H as u16);
+                paint(&cairo::Context::new(&s).unwrap(), &k, st).unwrap();
+                s.write_to_png(&mut std::fs::File::create(format!("{out}/{theme}-{name}.png")).unwrap()).unwrap();
+            };
+            save("0-looking", &St { cleaners: storage::cleaners(), busy: Some("Looking".into()), files_seen: 212_000, disk: some().disk, ..Default::default() });
+            let mut st = some();
+            save("1-clean", &st);
+            (st.sel[0], st.side, st.psel) = (1, true, 1);
+            save("2-side", &st);
+            (st.side, st.on_btn, st.armed) = (false, true, Some((Tab::Clean, usize::MAX)));
+            save("3-armed", &st);
+            let mut st = some();
+            go(&mut st, Tab::Space);
+            st.sel[1] = 1;
+            save("4-space", &st);
+            st.sel[1] = 9;
+            st.armed = Some((Tab::Space, 9));
+            save("5-space-delete", &st);
+            let mut st = some();
+            go(&mut st, Tab::Big);
+            st.sel[2] = 2;
+            save("6-big", &st);
+            let mut st = some();
+            st.relit(|st| {
+                st.parts.clear();
+                st.cleaners.iter_mut().for_each(|c| c.size = Some(0));
+            });
+            st.note = Some(("Freed 1.2 GB".into(), false, Instant::now()));
+            save("7-nothing", &st);
+        }
     }
 }

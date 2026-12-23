@@ -63,12 +63,15 @@
   own programs can't be ended. Enter (or a second click) goes to the app's window, on whichever
   workspace it is; `/` finds an app by name; `b` opens btop. It measures only while open. Traffic over QUIC (much of a browser's video) can't
   be told apart per app without root: it's in "everything else".
-- **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs. **Clean** lists what
-  can go, each with its size: Rust build folders (`l` opens them by project: tick each one's
-  test builds or release build; test builds are ticked, release builds stay), old
-  package downloads, AUR build leftovers, thumbnails, old temporary files, crash reports, app
-  caches, system logs, unused packages and the Trash. What comes back by itself is ticked;
-  one button cleans the ticked ones (it asks first; the password ones share one prompt).
+- **Storage** (`mod+Shift+d`, or click the disk on the bar): three tabs, each
+  with a list at the left and what's in the lit row at the right. The line at the top is the
+  disk: the system, your files, and what can go. **Clean** lists what can go, each with its
+  size: Rust build folders, app caches, old package downloads, AUR build leftovers, unused
+  packages, thumbnails, old temporary files, crash reports, system logs and the Trash; what has
+  nothing in it is one line. `l` goes to the right side, where each project's test builds and
+  release build, and each app's cache, has its own tick and says when it was last used; `h`
+  goes back. What comes back by itself is ticked; one button cleans the ticked ones (it asks
+  first; the password ones share one prompt).
   **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
   share, `l` in, `h` out. **Big files** lists everything of 50 MB or more. Both delete with
   `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,

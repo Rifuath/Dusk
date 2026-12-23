@@ -892,6 +892,12 @@ impl Kit {
         }
     }
 
+    /// The same when only some of what's in it is ticked: a dash.
+    pub fn tick_some(&self, cr: &Context, x: f64, y: f64) {
+        fill_rounded(cr, x, y, 18.0, 18.0, 5.0, self.p.accent);
+        fill_rounded(cr, x + 5.0, y + 8.0, 8.0, 2.0, 1.0, self.p.crust);
+    }
+
     /// A level: the track, how full it is (0–1), and a knob when you can move it.
     #[allow(clippy::too_many_arguments)]
     pub fn level(&self, cr: &Context, x: f64, cy: f64, w: f64, v: f64, c: Rgb, knob: bool) {

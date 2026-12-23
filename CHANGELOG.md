@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.13.0 | Storage has two sides: the list at the left, and at the right what’s in the lit row. On *Clean* that’s each project’s builds and now also each app’s cache, with its own tick and when it was last used (`l` goes there, `h` back); on the other tabs what’s in the folder, or where the file is. The line at the top shows the system, your files and what can go, and what has nothing in it is one line. A click lights a row, a second one opens it |
 | 1.12.1 | Storage looks about five times faster (half a million files in 0.4 seconds, before 1.9) and uses less than a third of the memory for it: several threads look at once, packages and logs are measured meanwhile, and only folders of 1 MB or more are kept. Smaller ones are one line on the *Space* tab, “16 smaller” |
 | 1.12.0 | Installing asks once if you want Remote. Yes also installs Tailscale and starts its service, so only signing in is left; no leaves out Remote, its key and Tailscale. `./bootstrap.sh --remote yes` or `no` changes it later |
 | 1.11.0 | Remote (mod+Shift+o): your other computers on Tailscale in a popup. Enter opens the screen of one that runs TailRemote, in a window of its own; one that’s asleep is woken first, with a ring that counts and, if it doesn’t wake, what to check. `o` shows its screen, whether it’s on this network, and whether remote unlock is on |
