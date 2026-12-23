@@ -104,6 +104,9 @@ impl Pc {
 #[derive(Debug, PartialEq)]
 pub enum Tail {
     Missing,
+    /// Installed, but its service isn't running.
+    NoService,
+    /// Signed out, or turned off.
     Off,
     On(Vec<Pc>),
 }
@@ -148,6 +151,10 @@ fn parse(json: &[u8], mut known: BTreeMap<String, Status>) -> Tail {
         online: bool,
         #[serde(default)]
         last_seen: String,
+    }
+    // (without its service it writes nothing here, only an error)
+    if json.is_empty() {
+        return Tail::NoService;
     }
     let Ok(Net { backend_state, me: Some(me), peer }) = serde_json::from_slice::<Net>(json) else { return Tail::Off };
     if backend_state != "Running" {
@@ -268,7 +275,9 @@ pub mod tests {
         assert_eq!(pcs[1].screen().map(|s| s.pixel_width), Some(2560), "the main screen");
         assert_eq!(parse(net("Running", "null").as_bytes(), known()), Tail::On(vec![]));
         assert_eq!(parse(net("Stopped", "{}").as_bytes(), known()), Tail::Off);
-        assert_eq!(parse(b"", known()), Tail::Off, "its service isn't running");
+        assert_eq!(parse(net("NeedsLogin", "null").as_bytes(), known()), Tail::Off);
+        assert_eq!(parse(b"{}", known()), Tail::Off);
+        assert_eq!(parse(b"", known()), Tail::NoService);
     }
 
     #[test]

@@ -76,7 +76,7 @@ enum Hit {
 }
 
 struct App {
-    /// None: there's a list. Else Tailscale is missing or off.
+    /// None: there's a list. Else Tailscale is missing, not running or off.
     off: Option<Tail>,
     pcs: Vec<Pc>,
     sel: usize,
@@ -374,6 +374,7 @@ fn draw(a: &App, k: &Kit, now: i64, near: bool) -> Res<cairo::ImageSurface> {
             k.head(cr, W, G_REMOTE, p.accent, "Remote", "Your other PCs", "");
             let (title, why, button) = match &a.off {
                 Some(Tail::Missing) => ("Tailscale isn’t installed", "It connects this laptop to your other PCs", "Open Packages"),
+                Some(Tail::NoService) => ("Tailscale isn’t running", "Start it with: sudo systemctl enable --now tailscaled", "Look again"),
                 Some(_) => ("Tailscale is off", "Turn it on with: sudo tailscale up", "Look again"),
                 None => ("No other PCs yet", "Set up Tailscale and TailRemote on one first", "Look again"),
             };
@@ -549,7 +550,12 @@ fn popup() -> Res<()> {
 fn list() {
     let mut a = App::new(pcs::find());
     if let Some(t) = &a.off {
-        return println!("Tailscale is {}", if *t == Tail::Missing { "not installed" } else { "off" });
+        let how = match t {
+            Tail::Missing => "not installed",
+            Tail::NoService => "not running",
+            _ => "off",
+        };
+        return println!("Tailscale is {how}");
     }
     let (tx, rx) = channel();
     ask_all(&a, &tx);
@@ -663,7 +669,7 @@ mod tests {
         a.click(1, r.0 + 5.0, r.1 + 5.0);
         assert!(matches!(a.view, View::List));
         let r = Kit::empty_btn(W, EMPTY);
-        for (t, f) in [(Tail::Missing, Flow::Packages), (Tail::Off, Flow::Look), (Tail::On(vec![]), Flow::Look)] {
+        for (t, f) in [(Tail::Missing, Flow::Packages), (Tail::NoService, Flow::Look), (Tail::Off, Flow::Look), (Tail::On(vec![]), Flow::Look)] {
             assert_eq!(App::new(t).click(1, r.0 + 5.0, r.1 + 5.0), f);
         }
     }
@@ -710,6 +716,8 @@ mod tests {
             save(&a, false, "7-failed");
             save(&App::new(Tail::Missing), false, "8-missing");
             save(&App::new(Tail::On(vec![])), false, "9-none");
+            save(&App::new(Tail::NoService), false, "14-no-service");
+            save(&App::new(Tail::Off), false, "15-off");
             a = App::new(Tail::On(vec![pc("studio", Is::Ready, Some(status("Studio")))]));
             save(&a, false, "10-one");
             a = App::new(Tail::On(vec![pc("studio", Is::Off, Some(status("a-computer-with-quite-a-long-name")))]));
