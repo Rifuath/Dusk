@@ -437,7 +437,7 @@ pub struct BarConfig {
     pub position: String,
     /// Modules, left → right, in each section. Known modules:
     /// logo, context, launchers, caffeine, media, workspaces, windows, mode,
-    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, clock, screenshot, quick, power
+    /// cpu, mem, disk, theme, volume, brightness, battery, bluetooth, wifi, nakaiy, clock, screenshot, quick, power
     /// A bar on every monitor (each shows its own workspaces); off = primary monitor only.
     pub all_monitors: bool,
     pub left: Vec<String>,

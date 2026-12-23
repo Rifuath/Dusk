@@ -80,7 +80,7 @@ const PAGES: [(Page, &str, &str); 16] = [
     (Page::System, "\u{f0493}", "System"),
 ];
 
-const MODULES: [(&str, &str); 28] = [
+const MODULES: [(&str, &str); 29] = [
     ("logo", "Logo (app launcher)"),
     ("context", "Contexts (sessions)"),
     ("launchers", "Launcher icons"),
@@ -103,6 +103,7 @@ const MODULES: [(&str, &str); 28] = [
     ("battery", "Battery"),
     ("bluetooth", "Bluetooth"),
     ("wifi", "Wi-Fi / network"),
+    ("nakaiy", "Nakaiy (its name in Dhivehi)"),
     ("clock", "Clock"),
     ("screenshot", "Screenshot button"),
     ("eyedropper", "Eyedropper (colour picker)"),

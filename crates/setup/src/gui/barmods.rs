@@ -41,6 +41,7 @@ fn short(m: &str) -> &str {
         "battery" => "Battery",
         "bluetooth" => "Bluetooth",
         "wifi" => "Wi-Fi",
+        "nakaiy" => "Nakaiy",
         "clock" => "Clock",
         "screenshot" => "Screenshot",
         "eyedropper" => "Eyedropper",

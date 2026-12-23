@@ -90,7 +90,9 @@ pixel, ten with Shift; Esc, `q` or right click cancels.
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi and Bluetooth
 open quick settings on their page (Esc closes it; `h` goes back to the rest of the panel), volume and
 power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the
-screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those. Scroll on volume or brightness to change them, right-click volume to mute, and
+screen awake (green while on). Optional `screenshot` and `eyedropper` modules add buttons for those, and `nakaiy` shows the
+Maldivian nakaiy: its name in Dhivehi after a star in a ring that fills over its 13 or 14 days,
+yellow in Iruvai and teal in Hulhangu; a click opens its tab in the clock panel. On a full bar only the ring stays. Scroll on volume or brightness to change them, right-click volume to mute, and
 scroll on workspaces to switch. The ⏮ ⏯ ⏭ buttons control the song or video beside them, in a browser too.
 
 Plug in a USB stick or SD card and its icon appears on the bar (before the status modules),

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.10.0 | The bar can show the nakaiy: its name in Dhivehi after a star in a ring that fills over its days, yellow in Iruvai and teal in Hulhangu. A click opens the clock panel’s *Nakaiy* tab. Off until you add *Nakaiy* in Settings › Top bar |
 | 1.9.0 | The clock panel has a third tab, *Nakaiy*: the days of the nakaiy you’re on, its name in Dhivehi, what it usually brings and its place among the 27; under it the Earth with its real night side and the monsoon wind, drifting slowly (still in power saver). `[` `]` go by nakaiy there |
 | 1.8.0 | The clock panel has two tabs, `Tab` or a click between them: *Calendar* as before, and *Hijri*, the Hijri month with the moon under it: how it looks on the day you’re on, when it’s full and new, when the next month starts about, and the whole month round the Earth. `[` `]` `g` `G` go by the Hijri month there |
 | 1.7.0 | Settings › Notifications & sharing has *Hijri date*: a day earlier, as calculated, or a day later, for when the moon is announced a day off from the calculation. The clock panel follows it |

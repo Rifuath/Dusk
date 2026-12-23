@@ -23,6 +23,7 @@ pub fn volume(v: u8) -> &'static str {
 }
 
 pub const CLOCK: &str = "\u{f0954}";
+pub const NAKAIY: &str = "\u{f0ae2}"; // star-four-points
 pub const KEYBOARD: &str = "\u{f030c}";
 pub const DISK: &str = "\u{f02ca}";
 pub const SUN: &str = "\u{f00e0}";

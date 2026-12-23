@@ -96,7 +96,7 @@
 ## Clock, calendar and weather
 
 `mod+c` opens it at the top right, where quick settings opens; a click on the bar's clock opens
-it under the clock.
+it under the clock, and one on the optional `nakaiy` module on its *Nakaiy* tab.
 
 - **The time** with seconds, the date, the week number and how many days are left this year.
 Under the time are three tabs; `Tab` or a click goes from one to the next. `dusk-pick clock hijri`

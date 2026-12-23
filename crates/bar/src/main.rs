@@ -25,7 +25,8 @@ mod players;
 mod sysbus;
 mod tray;
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
+use dusk_core::calendars::{nakaiy, Span, NAKAIY};
 use dusk_core::ui;
 use dusk_core::dnd::{Dnd, DndEvent};
 use dusk_core::i3::{self, WinInfo, Workspace, I3};
@@ -247,7 +248,8 @@ fn run() -> Res<()> {
     let (poke_tx, poke_rx) = channel::<()>();
     spawn_x(xc.clone(), tx.clone());
     spawn_i3(tx.clone(), uses("windows"));
-    if uses("clock") {
+    // the nakaiy changes at midnight, with the clock
+    if uses("clock") || uses("nakaiy") {
         spawn_clock(tx.clone(), cfg.bar.clock_format.clone());
     }
     if uses("cpu") || uses("mem") || uses("disk") {
@@ -325,6 +327,7 @@ fn run() -> Res<()> {
         bold: Font::new(&format!("{fam} Bold {size}")),
         icon: Font::new(&format!("{fam} {}", size + 2.0)),
         logo: Font::new(&format!("{fam} {}", size + 6.0)),
+        dhivehi: dhivehi(size),
         font: Font::new(&cfg.font),
         pal,
         cfg,
@@ -1181,6 +1184,11 @@ fn spawn_volume(tx: Sender<Msg>, fallback_every: u64) {
 
 // ---------------------------------------------------------------- drawing
 
+/// Dhivehi beside text of this size. Faruma is what it's read in, but Dusk can't bring it.
+fn dhivehi(size: f64) -> Font {
+    Font::new(&format!("Faruma, Noto Sans Thaana {}", size * 1.25))
+}
+
 struct Bar {
     xc: Arc<Xc>,
     win: Window,
@@ -1192,6 +1200,7 @@ struct Bar {
     bold: Font,
     icon: Font,
     logo: Font,
+    dhivehi: Font,
     cfg: Config,
     hits: Vec<Hit>,
     mon_x: i16,
@@ -1233,6 +1242,9 @@ enum Look {
     Status(Vec<(String, Rgb, String, Action)>),
     /// Calm clock: a dim date, then the time in bold.
     Clock { date: String, time: String },
+    /// The nakaiy a day is in: a star (each is named after some) in a ring that fills over its
+    /// days, and its name in Dhivehi (`named`; without, on a bar that's too full).
+    Nakaiy { span: Span, day: NaiveDate, named: bool },
     /// The context pill at rest: where you are, and a quiet line after it.
     Context { icon: String, color: Rgb, name: String, quiet: String },
     /// Something running, in the context pill: the most urgent, then the others.
@@ -1541,6 +1553,10 @@ impl Bar {
                 };
                 (l, Some(Action::Picker("wifi")))
             }
+            "nakaiy" => {
+                let today = Local::now().date_naive();
+                (Look::Nakaiy { span: nakaiy(today), day: today, named: true }, Some(Action::Picker("clock nakaiy")))
+            }
             "clock" if calm => (Look::Clock { date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
             "screenshot" => (button(icons::SCREENSHOT, p.sky), Some(Action::Picker("screenshot"))),
@@ -1630,6 +1646,8 @@ impl Bar {
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
             Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
+            Look::Nakaiy { named: false, .. } => 26.0,
+            Look::Nakaiy { span: s, .. } => PILL_TEXT + self.dhivehi.measure(cr, NAKAIY[s.i].dhivehi).0 + 11.0,
             Look::Context { name, quiet, .. } => {
                 let after = if quiet.is_empty() { 0.0 } else { 8.0 + self.font.measure(cr, quiet).0 };
                 PILL_TEXT + self.bold.measure(cr, name).0 + after + 11.0
@@ -1691,6 +1709,16 @@ impl Bar {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
                 self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
+            }
+            Look::Nakaiy { span: s, day, named } => {
+                fill_rounded(cr, x, pad, w, ph, r, cell);
+                let c = if s.iruvai() { p.yellow } else { p.teal };
+                ui::arc(cr, (x + 13.0, cy, 8.0), 2.0, Some(s.day(*day) as f64 / s.len as f64), c, p.surface2);
+                self.icon.sized(0.58).draw_centered(cr, icons::NAKAIY, x + 13.0, cy, c);
+                // Faruma's letters sit high in their line
+                if *named {
+                    self.dhivehi.draw(cr, NAKAIY[s.i].dhivehi, x + PILL_TEXT, cy + 1.75, p.text);
+                }
             }
             Look::Context { icon, color, name, quiet } => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
@@ -1996,8 +2024,8 @@ impl Bar {
             };
             let mut spans = vec![];
 
-            let (right, total_r) = lay(collect(&right));
-            let right_start = w - GAP - total_r;
+            let (mut right, total_r) = lay(collect(&right));
+            let mut right_start = w - GAP - total_r;
 
             // CPU, memory and disk sit in the middle of the screen (without them, the workspaces),
             // with the rest of the centre around them; never over the right side
@@ -2023,8 +2051,20 @@ impl Bar {
                 squeeze(&mut mods, over, (title, title.min(self.bold.measure(&cr, &"0".repeat(TITLE_LEAST)).0)), |l| self.width(&cr, l, st));
             }
             let (left, total_l) = lay(mods);
+            let center_start = mid.max(total_l + 2.0 * GAP);
+            // still too much: the nakaiy keeps just its ring
+            if center_start + total + GAP > right_start {
+                let mut mods: Vec<_> = right.into_iter().map(|(l, a, _, _)| (l, a)).collect();
+                for (l, _) in mods.iter_mut() {
+                    if let Look::Nakaiy { named, .. } = l {
+                        *named = false;
+                    }
+                }
+                let (less, total_r) = lay(mods);
+                (right, right_start) = (less, w - GAP - total_r);
+            }
 
-            for (mods, start) in [(left, GAP), (right, right_start), (center, mid.max(total_l + 2.0 * GAP))] {
+            for (mods, start) in [(left, GAP), (right, right_start), (center, center_start)] {
                 let mut x = start;
                 for (l, a, mw, g) in mods {
                     x += g;
@@ -2378,6 +2418,7 @@ mod tests {
             bold: f.bold(),
             icon: f.sized(1.2),
             logo: f.sized(1.5),
+            dhivehi: dhivehi(cfg.font_parts().1),
             font: f,
             cfg,
             hits: vec![],
@@ -2568,6 +2609,33 @@ mod tests {
                 x = end + GAP;
             }
             cr.translate(0.0, h as f64);
+        }
+        drop(cr);
+        surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
+    }
+
+    /// DUSK_NAKAIY_PNG=file cargo test -p dusk-bar nakaiy_picture: all 27, on their last day but one
+    #[test]
+    fn nakaiy_picture() {
+        let Ok(out) = std::env::var("DUSK_NAKAIY_PNG") else { return };
+        let bar = test_bar(Config::load(), 1100);
+        let surf = x::new_surface(bar.w, bar.h * 3);
+        let cr = cairo::Context::new(&surf).unwrap();
+        x::set(&cr, bar.pal.base);
+        cr.paint().unwrap();
+        let (mut d, st) = (NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(), State::default());
+        for i in 0..27 {
+            if i % 9 == 0 {
+                cr.identity_matrix();
+                cr.translate(8.0, bar.h as f64 * (i / 9) as f64);
+            }
+            let s = nakaiy(d);
+            let l = Look::Nakaiy { span: s, day: d, named: true };
+            let w = bar.width(&cr, &l, &st);
+            assert!((45.0..=110.0).contains(&w), "{}: {w}", NAKAIY[s.i].name);
+            bar.paint(&cr, 0.0, &l, None, &st, &mut vec![]);
+            cr.translate(w + GAP, 0.0);
+            d = s.first + chrono::Duration::days(s.len + 8);
         }
         drop(cr);
         surf.write_to_png(&mut std::fs::File::create(out).unwrap()).unwrap();
