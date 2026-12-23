@@ -13,7 +13,8 @@
   `budget_mb` are kept, pre-scaled to the screen. Videos and huge GIFs can be turned into a
   light GIF in Settings → Wallpaper (“Make light GIF”, needs ffmpeg).
 - **Panels only tick while open.** The clock panel updates every second, but only while it's
-  on screen. Media and notifications are event-driven: playerctl and D-Bus push changes. Weather is fetched from wttr.in when you open
+  on screen. The wind on its Nakaiy tab drifts at 15 pictures a second, redrawing only the globe
+  (2.2 % of one core, against 0.7 % for the Calendar tab), and stands still in power saver. Media and notifications are event-driven: playerctl and D-Bus push changes. Weather is fetched from wttr.in when you open
   the clock panel, cached for 30 minutes.
 - **No busy loops.** The clock wakes once a minute. Workspaces come from i3 events and
   volume from PipeWire events. CPU/RAM are read every 5 s, Wi-Fi/battery every 20 s.
