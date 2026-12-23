@@ -19,8 +19,10 @@ apps/notes     dusk-notes (vim editor, Markdown styling, tables, LaTeX through R
                Claude through the claude CLI); it has its own version and CHANGELOG.md
 apps/music     dusk-music (popup over mpv's JSON socket; systemd user timers for the schedule); its own
                version and CHANGELOG.md too
+apps/remote    dusk-remote (popup over `tailscale status` and TailRemote's status page; sends the wake
+               signal itself); its own version and CHANGELOG.md too
 templates/     i3, kitty, zsh, picom, btop, xinitrc, greetd — rendered with your settings
 ```
 
-To build: `cargo build --release` (everything, Notes and Music too; `bootstrap.sh` does the same). Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
+To build: `cargo build --release` (everything, Notes, Music and Remote too; `bootstrap.sh` does the same). Needs `cairo`, `pango` and `pam` (plus `pkgconf`).
 No clang/bindgen is needed: the PAM binding is hand-written in `crates/lock/src/pam.rs`.

@@ -24,6 +24,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+n` | Notes: show or hide (today's class while a session runs) |
 | `R` (in Notes' list) | revise: flashcards from the questions in your notes |
 | `mod+Shift+m` | Music: your files, radio and the sound of videos (see [Popups](popups.md#music)) |
+| `mod+Shift+o` | Remote: opens your other PCs' screens, and wakes them first (see [Popups](popups.md#remote-your-other-pcs)) |
 | `mod+Tab` / `Alt+Tab` | window switcher (hold Alt, Tab to move, let go to switch) |
 | `mod+Shift+v` | clipboard history |
 | `mod+g` | notifications: with none on screen, the history; else the keyboard to the one on screen: Enter presses the lit button, `h l` or `1`–`3` choose, `y` / `n` accept / decline, `j k` the next one, `x` closes it, Esc goes back to your window |

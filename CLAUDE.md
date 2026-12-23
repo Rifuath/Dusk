@@ -10,7 +10,7 @@ The user writes their requests as a Markdown list grouped by app (Notification, 
 ## Plan mode (`/plan`)
 - Take the open `- [ ]` items the user names (or all of them), and for each find the code with graphify, read it, and work out the cause (bug) or the smallest design (feature).
 - Ask the important questions in one batch, before writing the plan: anything where two readings lead to different code, any UI wording or key choice, anything that changes existing behaviour. Don't ask what the code or the dusk_v2 skill already answers.
-- Write the plan to `.claude/plan.md` (not committed): one section per item, in build order, each with the files to touch, the change, which version it bumps (Dusk, Notes or Music), and how it will be checked.
+- Write the plan to `.claude/plan.md` (not committed): one section per item, in build order, each with the files to touch, the change, which version it bumps (Dusk, Notes, Music or Remote), and how it will be checked.
 - Look at screenshots the user links (read the image files).
 - Flag items that need hardware or a running session to verify, and items that conflict or depend on each other.
 - Change no code in plan mode.
@@ -26,10 +26,11 @@ The user writes their requests as a Markdown list grouped by app (Notification, 
 Before running anything beyond `cargo build`/`cargo check` (`cargo test`, launching a popup, restarting the bar, anything touching the live session, network or hardware), say which test, what it runs and what it touches, and wait for a yes.
 
 ## Versions
-Dusk, Notes and Music each have their own version; bump only the one whose code changed.
+Dusk, Notes, Music and Remote each have their own version; bump only the one whose code changed.
 - Dusk: `Cargo.toml:6`, `README.md:6` (`**Version X.Y.Z**`), new row in `CHANGELOG.md` right after line 6. Commit "vX.Y.Z: …".
 - Notes: `apps/notes/Cargo.toml:5`, row in `apps/notes/CHANGELOG.md` after line 6. Commit "Notes X.Y.Z: …".
 - Music: `apps/music/Cargo.toml:5`, row in `apps/music/CHANGELOG.md` after line 6. Commit "Music X.Y.Z: …".
+- Remote: `apps/remote/Cargo.toml:5`, row in `apps/remote/CHANGELOG.md` after line 6. Commit "Remote X.Y.Z: …".
 Bug fix = patch, feature = minor. If these lines move, fix them here.
 
 ## Commits

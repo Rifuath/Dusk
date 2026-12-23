@@ -317,6 +317,9 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
     if w.contains(&"dusk-music") {
         return g("Apps", "Music (plays on when it's closed)");
     }
+    if w.contains(&"dusk-remote") {
+        return g("Apps", "Remote: your other PCs' screens");
+    }
     if let Some(i) = w.iter().position(|x| *x == "dusk-osd") {
         let what = w[i + 1..].join(" ");
         let d = match what.as_str() {

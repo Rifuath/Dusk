@@ -404,3 +404,23 @@ last one.
   don't wake a sleeping laptop.
 
 It goes on with the queue it had last. `dusk-music start` and `dusk-music stop` do what the schedule does.
+
+## Remote (your other PCs)
+
+**Super+Shift+O** lists your other computers. Enter opens the screen of the lit one in a window of its
+own, to use it from here with the mouse and the keyboard.
+
+- **What a PC needs:** [Tailscale](https://tailscale.com), signed in to the same account as this laptop, and
+  [TailRemote](https://tailremote.com) running. It then shows up by itself; there is nothing to add or type.
+  Phones, and computers that others share with you, aren't listed.
+- **Waking one:** a PC that answered once can be woken from here. Enter sends the wake signal for up to 90
+  seconds and opens the screen as soon as the PC answers; Esc stops. It works on the PC's own network only,
+  and the PC has to allow it: waking by network, in its BIOS and in the settings of its network adapter.
+  Many PCs don't wake on battery, or once they're shut down.
+- **Details:** `o` shows its screen, whether it's on this network, and whether remote unlock and starting at
+  login are on in TailRemote.
+- `r` looks again, `1`–`9` opens that one. `dusk-remote list` prints the same in a terminal.
+
+What each PC said last is kept in `~/.local/share/dusk/remote.json`, so it can be woken; one that leaves
+your Tailscale is forgotten. The window is Chromium's, Chrome's, Brave's or Edge's; without any of them the
+screen opens in your browser. A PC whose TailRemote uses another port than 7443 shows as not answering.

@@ -1,0 +1,14 @@
+[package]
+name = "dusk-remote"
+description = "Remote for dusk: a popup that opens your other PCs' screens, and wakes them first"
+# its own version: it doesn't follow Dusk's (see CHANGELOG.md here)
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dusk-core.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true

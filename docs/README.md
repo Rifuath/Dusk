@@ -13,7 +13,7 @@
 - **[Config](config.md)**: `~/.config/dusk/config.toml`, every setting.
 - **[Power](power.md)**: why it's low power, turning the NVIDIA card off, fans and power on MSI laptops.
 - **[Development](development.md)**: how the code is laid out.
-- **[Changelog](../CHANGELOG.md)**: what changed in each version. Notes has [its own](../apps/notes/CHANGELOG.md), and so has [Music](../apps/music/CHANGELOG.md).
+- **[Changelog](../CHANGELOG.md)**: what changed in each version. Notes has [its own](../apps/notes/CHANGELOG.md), and so have [Music](../apps/music/CHANGELOG.md) and [Remote](../apps/remote/CHANGELOG.md).
 
 ## What's in it
 
@@ -24,6 +24,7 @@
 | `dusk-pick` | Popups: **quick settings** (toggles, sliders, now playing — vim keys), **app launcher** (real app icons, vim keys with `/` to search, run on the NVIDIA card, calculator and unit conversion), **window switcher**, **clipboard history**, **notification history**, **dropdown terminal**, **emoji**, **clock** (big clock, calendar, weather), Wi-Fi, Bluetooth, audio, power, **screenshot** (screen, area, 5 s / 10 s delay), **eyedropper** (click any pixel, its hex code is copied), **keyboard shortcuts** (`mod+slash`), **LocalSend** send popup, **tray** apps, **passwords** (Bitwarden), **packages** (search, install, uninstall, waiting updates), **fans & power** (MSI), **storage** (clean up, what takes the space, big files), **system monitor** (CPU, memory, GPU, network graphs and the apps using them), **now** (timers, reminders and what's running), **your day** (screen time by context), **the shelf** (files you're carrying somewhere), **contexts** (sessions for classes and work: new downloads and screenshots moved into the day's folder, a PDF at the end), the **file and folder picker** apps open through `zenity` |
 | `dusk-notes` | **Notes**: Markdown with vim keys, kept with your class days; #tags, pictures, tables, tick boxes, LaTeX formulas, a mind map of any note, and what's coming up (dates from any note); Claude reads a class's files and writes a summary, key points, revision questions and the dates it found |
 | `dusk-music` | **Music**: a popup with vim keys for your files, radio and the sound of videos; a queue, repeat (one, all, a part), sleep timer, start and stop at a time. mpv plays, also with the popup closed |
+| `dusk-remote` | **Remote**: your other computers on Tailscale; Enter opens the screen of one that runs [TailRemote](https://tailremote.com), and wakes it first when it's asleep |
 | `dusk-notify` | Notifications (app icons, pictures, action buttons, hover-to-pause, a history of everything it showed) and a **now playing** card with ⏮ ⏯ ⏭ for browsers, Spotify, mpv… |
 | `dusk-osd` | Volume / brightness popup while you press the media keys: icon, bar, percent; also fades the screen before it locks |
 | `dusk-clip` | Remembers what you copy (text and images) for the clipboard history picker; sleeps until the clipboard changes |
