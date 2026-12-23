@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.8.0 | The clock panel has two tabs, `Tab` or a click between them: *Calendar* as before, and *Hijri*, the Hijri month with the moon under it: how it looks on the day you’re on, when it’s full and new, when the next month starts about, and the whole month round the Earth. `[` `]` `g` `G` go by the Hijri month there |
 | 1.7.0 | Settings › Notifications & sharing has *Hijri date*: a day earlier, as calculated, or a day later, for when the moon is announced a day off from the calculation. The clock panel follows it |
 | 1.6.0 | The clock panel’s month shows two more calendars: the Hijri day is under each date (a new month by its name), and a line under the days is the nakaiy they’re in, yellow in Iruvai and teal in Hulhangu, bright for the one you’re on. Under the month, the lit day in all three: “14 Rajab 1448”, “Furahalha · day 1 of 14”. Hijri dates follow Umm al-Qura, 1979 to 2077 |
 | 1.5.0 | / in the system monitor finds an app by name, among all that are running: Enter keeps what was found, Esc shows every app again |

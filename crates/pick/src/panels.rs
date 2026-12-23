@@ -1,19 +1,21 @@
-//! The clock panel: the time, a month calendar you can walk with vim keys (each day with its
-//! Hijri day and its nakaiy), and the weather (now, the next hours, three days), with icons drawn
-//! here rather than font glyphs.
+//! The clock panel: the time, and two tabs. Calendar: a month you can walk with vim keys (each day
+//! with its Hijri day and its nakaiy) and the weather (now, the next hours, three days), with icons
+//! drawn here rather than font glyphs. Hijri: the Hijri month, and the moon that makes it.
 //! Ticks once a second only while open, and exits when closed.
 //!
 //! Opened from the bar: under the clock. Opened by a key (Mod+C): top right, where quick
 //! settings opens.
 
 use crate::calendar::{add_months, grid_start};
+use crate::sky::{self, Globe};
 use crate::{place, Args};
-use chrono::{Datelike, Duration as CDuration, Local, NaiveDate, NaiveTime, Timelike};
-use dusk_core::calendars::{hijri, nakaiy, HIJRI_MONTHS, NAKAIY};
+use chrono::{DateTime, Datelike, Duration as CDuration, Local, NaiveDate, NaiveTime, Timelike};
+use dusk_core::calendars::{add_hijri_months, hijri, hijri_month, nakaiy, HIJRI_ARABIC, HIJRI_MONTHS, NAKAIY};
 use dusk_core::sys::{self, output};
 use dusk_core::x::x11rb::connection::Connection;
+use dusk_core::x::x11rb::protocol::xproto::KeyButMask;
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::ui::{self, Kit, EDGE, FOOT, INSET};
+use dusk_core::ui::{self, Kit, EDGE, FOOT, INSET, TABS};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Palette, Rgb};
 use std::f64::consts::{PI, TAU};
@@ -29,9 +31,12 @@ const CAL_H: f64 = 367.0;
 const WX_H: f64 = 330.0;
 const RAD: f64 = 12.0;
 const CELL_H: f64 = 40.0;
+/// The Hijri tab's month, and a row in it.
+const DAYS_H: f64 = 312.0;
+const ROW_H: f64 = 32.0;
 
 const KEYS: &[ui::Keys] = &[
-    ("Days", &[("h/l", "day before, after"), ("j/k", "week after, before"), ("g/G", "first, last of month"), ("t", "today"), ("⏎", "copy the date")]),
+    ("Days", &[("h/l", "day before, after"), ("j/k", "week after, before"), ("g/G", "first, last of month"), ("t", "today"), ("⏎", "copy the date"), ("Tab", "next calendar")]),
     ("Further", &[("[", "month before"), ("]", "month after"), ("K/J", "year before, after"), ("r", "new weather")]),
     ("Anywhere", &[("?", "this list"), ("Esc", "close"), ("q", "close")]),
 ];
@@ -40,7 +45,7 @@ const KEYS: &[ui::Keys] = &[
 const HIJRI_SHORT: [&str; 12] = ["Muh", "Saf", "Rab", "Rab", "Jum", "Jum", "Raj", "Shab", "Ram", "Shaw", "DhuQ", "DhuH"];
 
 fn panel_h() -> f64 {
-    HEAD_H + CAL_H + GAP + WX_H + 4.0 + FOOT
+    HEAD_H + TABS + INSET + CAL_H + GAP + WX_H + 4.0 + FOOT
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -138,8 +143,28 @@ struct Weather {
 
 // ---------------------------------------------------------------- state
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tab {
+    Calendar,
+    Hijri,
+}
+const ALL_TABS: [(Tab, &str); 2] = [(Tab::Calendar, "Calendar"), (Tab::Hijri, "Hijri")];
+
+impl Tab {
+    /// `n` tabs on, round the end.
+    fn step(self, n: usize) -> (Tab, &'static str) {
+        let i = ALL_TABS.iter().position(|t| t.0 == self).unwrap_or(0);
+        ALL_TABS[(i + n) % ALL_TABS.len()]
+    }
+    /// "hijri" (`dusk-pick clock hijri`); anything else is the calendar.
+    fn named(name: Option<&str>) -> Tab {
+        ALL_TABS.iter().find(|t| name.is_some_and(|n| n.eq_ignore_ascii_case(t.1))).map_or(Tab::Calendar, |t| t.0)
+    }
+}
+
 #[derive(Clone)]
 enum Act {
+    Tab(Tab),
     Month(i32),
     Today,
     Day(NaiveDate),
@@ -153,6 +178,7 @@ struct St {
     card: Rgb,
     weather: Option<Option<Weather>>,
     loading: bool,
+    tab: Tab,
     /// the day the keyboard is on (its month is the one shown)
     cal: NaiveDate,
     hover: Option<usize>,
@@ -162,11 +188,34 @@ struct St {
     h: u16,
 }
 
+impl St {
+    fn shift(&self) -> i64 {
+        self.cfg.panels.hijri_shift()
+    }
+    /// The same day `n` months on, Hijri months on that tab.
+    fn step(&mut self, n: i32) {
+        let hijri = if self.tab == Tab::Hijri { add_hijri_months(self.cal, n, self.shift()) } else { None };
+        self.cal = hijri.unwrap_or_else(|| add_months(self.cal, n));
+    }
+    /// The first and last day of the month shown.
+    fn ends(&self) -> (NaiveDate, NaiveDate) {
+        let hijri = if self.tab == Tab::Hijri { hijri_month(self.cal, self.shift()) } else { None };
+        let (first, next) = hijri.map(|(f, len)| (f, f + CDuration::days(len))).unwrap_or_else(|| {
+            let first = self.cal.with_day(1).unwrap_or(self.cal);
+            (first, add_months(first, 1))
+        });
+        (first, next - CDuration::days(1))
+    }
+}
+
 struct Fonts {
     body: Font,
     small: Font,
     small_bold: Font,
     bold: Font,
+    title: Font,
+    /// Arabic names
+    own: Font,
     icon: Font,
     clock: Font,
     clock_small: Font,
@@ -180,6 +229,8 @@ fn fonts(cfg: &Config) -> Fonts {
         small: Font::new(&format!("{fam} 8.1")),
         small_bold: Font::new(&format!("{fam} Bold 8.1")),
         bold: Font::new(&format!("{fam} Bold 9")),
+        title: Font::new(&format!("{fam} Bold 10")),
+        own: Font::new("Noto Sans Arabic 10.5"),
         icon: Font::new(&format!("{fam} 10.5")),
         clock: Font::new(&format!("{fam} Bold 26")),
         clock_small: Font::new(&format!("{fam} 12")),
@@ -213,7 +264,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         });
     }
     let k = Kit::new(cfg);
-    let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
+    let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(cfg), weather: None, loading: true, tab: Tab::named(args.files.first().map(String::as_str)), cal: Local::now().date_naive(), hover: None, hits: vec![], note: None, w, h };
     fetch(&tx, cfg, false);
 
     draw(&xc, win, gc, &mut st, &k)?;
@@ -248,12 +299,16 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                     Key::Right | Key::Char('l') => st.cal += CDuration::days(1),
                     Key::Up | Key::Char('k') => st.cal -= CDuration::days(7),
                     Key::Down | Key::Char('j') => st.cal += CDuration::days(7),
-                    Key::PageUp | Key::Char('H') | Key::Char('[') | Key::Char('u') => st.cal = add_months(st.cal, -1),
-                    Key::PageDown | Key::Char('L') | Key::Char(']') | Key::Char('d') => st.cal = add_months(st.cal, 1),
-                    Key::Char('K') => st.cal = add_months(st.cal, -12),
-                    Key::Char('J') => st.cal = add_months(st.cal, 12),
-                    Key::Char('g') => st.cal = st.cal.with_day(1).unwrap_or(st.cal),
-                    Key::Char('G') => st.cal = add_months(st.cal.with_day(1).unwrap_or(st.cal), 1) - CDuration::days(1),
+                    Key::PageUp | Key::Char('H') | Key::Char('[') | Key::Char('u') => st.step(-1),
+                    Key::PageDown | Key::Char('L') | Key::Char(']') | Key::Char('d') => st.step(1),
+                    Key::Char('K') => st.step(-12),
+                    Key::Char('J') => st.step(12),
+                    Key::Char('g') => st.cal = st.ends().0,
+                    Key::Char('G') => st.cal = st.ends().1,
+                    Key::Tab => {
+                        let back = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
+                        (st.tab, st.hover) = (st.tab.step(if back { ALL_TABS.len() - 1 } else { 1 }).0, None);
+                    }
                     Key::Home | Key::Char('t') | Key::Char('0') => st.cal = Local::now().date_naive(),
                     Key::Enter | Key::Char(' ') | Key::Char('y') => {
                         let d = st.cal;
@@ -273,10 +328,11 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 }
                 st.note = None;
                 match e.detail {
-                    4 => st.cal = add_months(st.cal, -1),
-                    5 => st.cal = add_months(st.cal, 1),
+                    4 => st.step(-1),
+                    5 => st.step(1),
                     1 => match st.hits.iter().position(|(r, _)| r.has(x, y)).map(|i| st.hits[i].1.clone()) {
-                        Some(Act::Month(d)) => st.cal = add_months(st.cal, d),
+                        Some(Act::Tab(t)) => (st.tab, st.hover) = (t, None),
+                        Some(Act::Month(d)) => st.step(d),
                         Some(Act::Today) => st.cal = Local::now().date_naive(),
                         Some(Act::Day(d)) => copy(&mut st, d),
                         Some(Act::Refresh) => {
@@ -678,46 +734,85 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
         n => format!("{n} days left this year"),
     };
     right(cr, &st.f.small, &days_left, w - EDGE, 62.0, p.overlay2);
-    let mut y = HEAD_H;
+    // ---- the tabs, and what's under them
+    let ty = HEAD_H;
+    let tw = (w - EDGE * 2.0 - 4.0) / ALL_TABS.len() as f64;
+    k.tabs(cr, EDGE, ty, w - EDGE * 2.0, &ALL_TABS.map(|t| (t.1, String::new())), ALL_TABS.iter().position(|t| t.0 == st.tab).unwrap_or(0), st.hover);
+    for (i, (t, _)) in ALL_TABS.iter().enumerate() {
+        st.hits.push((R { x: EDGE + 2.0 + tw * i as f64, y: ty, w: tw, h: TABS }, Act::Tab(*t)));
+    }
+    let y = ty + TABS + INSET;
+    match st.tab {
+        Tab::Calendar => {
+            draw_month(cr, st, p, y, today);
+            draw_weather(cr, st, p, y + CAL_H + GAP, now);
+        }
+        Tab::Hijri => {
+            draw_hijri(cr, st, p, y, today);
+            draw_moon(cr, st, k, y + DAYS_H + GAP, now);
+        }
+    }
+    draw_footer(cr, st, k);
+}
 
-    // ---- calendar
-    let cal = R { x: INSET, y, w: w - INSET * 2.0, h: CAL_H };
-    fill_rounded(cr, cal.x, cal.y, cal.w, cal.h, RAD, st.card);
-    let sel = st.cal;
-    let shift = st.cfg.panels.hijri_shift();
-    let hy = y + 26.0;
-    // month name (click: back to today) between two round arrow buttons
-    let left = R { x: cal.x + 10.0, y: hy - 13.0, w: 26.0, h: 26.0 };
-    let rgt = R { x: cal.x + cal.w - 36.0, y: hy - 13.0, w: 26.0, h: 26.0 };
-    let mid = R { x: cal.x + 40.0, y: hy - 18.0, w: cal.w - 80.0, h: 36.0 };
+/// The top of a calendar's card: its name between two round arrows, its own script beside it. A
+/// click on the name goes back to today; a dot (`away`) says it isn't shown.
+#[allow(clippy::too_many_arguments)]
+fn month_head(cr: &cairo::Context, st: &mut St, p: &Palette, hy: f64, ty: f64, title: &str, own: Option<&str>, away: bool) {
+    let w = st.w as f64;
+    let (cx0, cw) = (INSET, w - INSET * 2.0);
+    let left = R { x: cx0 + 10.0, y: hy - 13.0, w: 26.0, h: 26.0 };
+    let rgt = R { x: cx0 + cw - 36.0, y: hy - 13.0, w: 26.0, h: 26.0 };
+    let mid = R { x: cx0 + 40.0, y: hy - 18.0, w: cw - 80.0, h: 36.0 };
     for (r, g, act) in [(left, "\u{f0141}", Act::Month(-1)), (rgt, "\u{f0142}", Act::Month(1))] {
         let hot = st.hover == Some(st.hits.len());
         fill_rounded(cr, r.x, r.y, r.w, r.h, 13.0, if hot { p.surface1 } else { p.surface0 });
         centered(cr, &st.f.body, g, r.x + r.w / 2.0, r.y + r.h / 2.0, if hot { p.text } else { p.subtext0 });
         st.hits.push((r, act));
     }
-    let month_hot = st.hover == Some(st.hits.len());
-    let away = sel.year() != today.year() || sel.month() != today.month();
-    let title = sel.format("%B %Y").to_string();
-    let tw = centered(cr, &st.f.bold, &title, w / 2.0, y + 18.0, if month_hot { p.accent } else { p.text });
+    let hot = st.hover == Some(st.hits.len());
+    let own_w = own.map_or(0.0, |o| 10.0 + st.f.own.measure(cr, o).0);
+    let x0 = (w - st.f.bold.measure(cr, title).0 - own_w) / 2.0;
+    let tw = st.f.bold.draw(cr, title, x0, ty, if hot { p.accent } else { p.text });
+    if let Some(o) = own {
+        st.f.own.draw(cr, o, x0 + tw + 10.0, ty, p.overlay2);
+    }
     if away {
-        // a dot: this isn't this month, click to come back
+        // a dot: today isn't here, click to come back
         x::set(cr, p.accent);
-        cr.arc(w / 2.0 + tw / 2.0 + 8.0, y + 18.0, 2.5, 0.0, TAU);
+        cr.new_sub_path();
+        cr.arc(x0 + tw + own_w + 8.0, ty, 2.5, 0.0, TAU);
         let _ = cr.fill();
     }
-    centered(cr, &st.f.small, &hijri_months(sel, shift), w / 2.0, y + 36.0, p.overlay2);
     st.hits.push((mid, Act::Today));
+}
+
+/// Mo … Su from `gx`, `cw` each, and what the column before them holds.
+fn day_names(cr: &cairo::Context, st: &St, p: &Palette, (gx, cw, cy): (f64, f64, f64), before: &str) {
+    centered(cr, &st.f.small, before, (INSET + 8.0 + gx) / 2.0, cy, p.overlay2);
+    for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), cy, p.overlay2);
+    }
+}
+
+/// The month in all three calendars: under each day its Hijri day, then a line for its nakaiy.
+fn draw_month(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, today: NaiveDate) {
+    let w = st.w as f64;
+    let cal = R { x: INSET, y, w: w - INSET * 2.0, h: CAL_H };
+    fill_rounded(cr, cal.x, cal.y, cal.w, cal.h, RAD, st.card);
+    let sel = st.cal;
+    let shift = st.shift();
+    let hy = y + 26.0;
+    let away = (sel.year(), sel.month()) != (today.year(), today.month());
+    month_head(cr, st, p, hy, y + 18.0, &sel.format("%B %Y").to_string(), None, away);
+    centered(cr, &st.f.small, &hijri_months(sel, shift), w / 2.0, y + 36.0, p.overlay2);
 
     // week numbers on the left, then Mo … Su
     let wkw = 26.0;
     let gx = cal.x + 8.0 + wkw;
     let cw = (cal.w - 16.0 - wkw) / 7.0;
     let dy = y + 58.0;
-    centered(cr, &st.f.small, "wk", cal.x + 8.0 + wkw / 2.0, dy, p.overlay2);
-    for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
-        centered(cr, &st.f.small, d, gx + cw * (i as f64 + 0.5), dy, p.overlay2);
-    }
+    day_names(cr, st, p, (gx, cw, dy), "wk");
     let start = grid_start(sel);
     let lit_span = nakaiy(sel);
     let cur_hover = st.hover;
@@ -771,9 +866,10 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
         }
     }
     draw_lit_day(cr, st, p, y + 314.0, today);
-    y += CAL_H + GAP;
+}
 
-    // ---- weather
+fn draw_weather(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, now: DateTime<Local>) {
+    let (w, today, twelve) = (st.w as f64, now.date_naive(), twelve_hour(&st.cfg));
     let wr = R { x: INSET, y, w: w - INSET * 2.0, h: WX_H };
     fill_rounded(cr, wr.x, wr.y, wr.w, wr.h, RAD, st.card);
     let wx = match &st.weather {
@@ -786,7 +882,6 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
             if !b.is_empty() {
                 centered(cr, &st.f.small, b, cx, cy + 34.0, p.overlay2);
             }
-            draw_footer(cr, st, k);
             return;
         }
     };
@@ -928,7 +1023,6 @@ fn draw_panel(cr: &cairo::Context, st: &mut St, k: &Kit) {
             let _ = cr.stroke();
         }
     }
-    draw_footer(cr, st, k);
 }
 
 /// "Jumada al-Thani – Rajab 1448": the Hijri months in this month ("" outside the table).
@@ -953,7 +1047,7 @@ fn draw_lit_day(cr: &cairo::Context, st: &St, p: &Palette, y: f64, today: NaiveD
     let ww = st.f.small.draw(cr, &sel.format("%A %-d %B").to_string(), EDGE, a, p.subtext1);
     st.f.small.draw(cr, &format!(" · {}", relative(sel, today)), EDGE + ww, a, if sel == today { p.accent } else { p.overlay2 });
     right(cr, &st.f.small, &format!("day {} of {}", sel.ordinal(), if sel.leap_year() { 366 } else { 365 }), rx, a, p.overlay2);
-    if let Some(h) = hijri(sel, st.cfg.panels.hijri_shift()) {
+    if let Some(h) = hijri(sel, st.shift()) {
         st.f.small.draw(cr, &format!("{} {} {}", h.day, HIJRI_MONTHS[h.month], h.year), EDGE, b, p.subtext1);
     }
     let span = nakaiy(sel);
@@ -961,13 +1055,166 @@ fn draw_lit_day(cr: &cairo::Context, st: &St, p: &Palette, y: f64, today: NaiveD
     right(cr, &st.f.small, NAKAIY[span.i].name, rx - dw, b, p.subtext1);
 }
 
+/// The days of a Hijri month, a week a row from `y`; before each, the date it starts on.
+fn draw_days(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, (first, len): (NaiveDate, i64), today: NaiveDate) {
+    let gutter = 44.0;
+    let gx = INSET + 8.0 + gutter;
+    let cw = (st.w as f64 - gx - INSET - 8.0) / 7.0;
+    day_names(cr, st, p, (gx, cw, y - 14.0), "from");
+    let monday = first - CDuration::days(first.weekday().num_days_from_monday() as i64);
+    let (sel, shift, cur_hover) = (st.cal, st.shift(), st.hover);
+    for r in 0..6 {
+        let cy = y + ROW_H * (r as f64 + 0.5);
+        let week = monday + CDuration::days(r * 7);
+        let this_week = (week..week + CDuration::days(7)).contains(&today);
+        centered(cr, &st.f.small, &week.format("%-d %b").to_string(), gx - gutter / 2.0, cy, if this_week { p.accent.mix(p.overlay2, 0.4) } else { p.overlay2 });
+        for c in 0..7 {
+            let d = week + CDuration::days(c);
+            let cx = gx + cw * (c as f64 + 0.5);
+            let inside = (0..len).contains(&(d - first).num_days());
+            let mut fg = if !inside { p.overlay0 } else if c >= 5 { p.subtext0 } else { p.text };
+            let circle = |c: Rgb| {
+                x::set(cr, c);
+                cr.new_sub_path();
+                cr.arc(cx, cy, 13.5, 0.0, TAU);
+                let _ = cr.fill();
+            };
+            if d == today {
+                circle(p.accent);
+                fg = p.crust;
+            } else if d == sel {
+                circle(p.surface0);
+                fg = p.text;
+            } else if cur_hover == Some(st.hits.len()) {
+                circle(p.surface0.mix(st.card, 0.4));
+            }
+            if d == sel {
+                // the keyboard's day: a ring, outside the filled circle when it's today
+                x::set(cr, p.accent.mix(p.base, if d == today { 0.0 } else { 0.35 }));
+                cr.set_line_width(1.5);
+                cr.new_sub_path();
+                cr.arc(cx, cy, if d == today { 16.5 } else { 13.5 }, 0.0, TAU);
+                let _ = cr.stroke();
+            }
+            if let Some(h) = hijri(d, shift) {
+                centered(cr, if d == today || d == sel { &st.f.bold } else { &st.f.body }, &h.day.to_string(), cx, cy, fg);
+            }
+            st.hits.push((R { x: cx - cw / 2.0, y: cy - ROW_H / 2.0, w: cw, h: ROW_H }, Act::Day(d)));
+        }
+    }
+}
+
+fn draw_hijri(cr: &cairo::Context, st: &mut St, p: &Palette, y: f64, today: NaiveDate) {
+    let w = st.w as f64;
+    fill_rounded(cr, INSET, y, w - INSET * 2.0, DAYS_H, RAD, st.card);
+    let hy = y + 22.0;
+    let Some((h, month)) = hijri(st.cal, st.shift()).zip(hijri_month(st.cal, st.shift())) else {
+        month_head(cr, st, p, hy, hy, &st.cal.format("%B %Y").to_string(), None, true);
+        centered(cr, &st.f.bold, "No Hijri dates here", w / 2.0, y + 140.0, p.subtext1);
+        centered(cr, &st.f.small, "Dusk knows them from 1979 to 2077. t goes back.", w / 2.0, y + 160.0, p.overlay2);
+        return draw_lit_day(cr, st, p, y + 259.0, today);
+    };
+    let away = !(0..month.1).contains(&(today - month.0).num_days());
+    month_head(cr, st, p, hy, hy, &format!("{} {}", HIJRI_MONTHS[h.month], h.year), Some(HIJRI_ARABIC[h.month]), away);
+    draw_days(cr, st, p, y + 66.0, month, today);
+    draw_lit_day(cr, st, p, y + 259.0, today);
+}
+
+/// The time of day it is now, on another day: for the sun and the moon.
+fn moment(d: NaiveDate, now: DateTime<Local>) -> f64 {
+    let t = d.and_time(now.time());
+    sky::days(t.and_local_timezone(Local).earliest().map_or(t.and_utc().timestamp(), |t| t.timestamp()))
+}
+
+/// The moon on the lit day, and the whole month round the Earth.
+fn draw_moon(cr: &cairo::Context, st: &St, k: &Kit, y: f64, now: DateTime<Local>) {
+    let (p, w, d, today) = (&k.p, st.w as f64, st.cal, now.date_naive());
+    fill_rounded(cr, INSET, y, w - INSET * 2.0, st.h as f64 - FOOT - 4.0 - y, RAD, st.card);
+    let t = moment(d, now);
+    let e = sky::elongation(t);
+    // outside the Hijri table: the 29 days from this one
+    let month = hijri_month(d, st.shift());
+    let (first, len) = month.unwrap_or((d, 29));
+    let day = month.map(|_| format!("day {} of {len}", (d - first).num_days() + 1)).unwrap_or_default();
+    k.caption_right(cr, w, y + 20.0, "The moon", &day);
+
+    sky::moon(cr, 56.0, y + 76.0, 36.0, e);
+    let tx = 110.0;
+    let nw = st.f.title.draw(cr, sky::phase_name(e), tx, y + 56.0, p.text);
+    st.f.small.draw(cr, &format!("{} % lit", (sky::lit(e) * 100.0 + 0.05) as i64), tx + nw + 10.0, y + 57.0, p.overlay2);
+    let on = |t: f64| DateTime::from_timestamp(sky::unix(t), 0).map_or(d, |t| t.with_timezone(&Local).date_naive());
+    let word = |d: NaiveDate| match (d - today).num_days() {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => d.format("%-d %B").to_string(),
+    };
+    let (full, new) = (on(sky::next(t, 180.0)), on(sky::next(t, 0.0)));
+    let line = if full <= new { format!("Full moon {} · new {}", word(full), word(new)) } else { format!("New moon {} · full {}", word(new), word(full)) };
+    st.f.small.draw(cr, &line, tx, y + 77.0, p.subtext1);
+    let next = first + CDuration::days(len);
+    if let Some(h) = month.and_then(|_| hijri(next, st.shift())) {
+        st.f.small.draw(cr, &format!("{} starts about {}", HIJRI_MONTHS[h.month], next.format("%-d %B")), tx, y + 95.0, p.overlay2);
+    }
+
+    // the month from above the north pole, sunlight from the left
+    let (cx, cy, r) = (196.0, y + 248.0, 112.0);
+    x::set(cr, p.surface1);
+    cr.set_line_width(1.0);
+    cr.new_sub_path();
+    cr.arc(cx, cy, r, 0.0, TAU);
+    let _ = cr.stroke();
+    x::set(cr, p.yellow);
+    cr.new_sub_path();
+    cr.arc(38.0, cy, 13.0, 0.0, TAU);
+    let _ = cr.fill();
+    x::set(cr, p.yellow.mix(st.card, 0.6));
+    for dy in [-9.0, 0.0, 9.0] {
+        cr.rectangle(57.0, cy + dy - 0.5, 12.0, 1.0);
+    }
+    let _ = cr.fill();
+    let around = |e: f64| {
+        let a = (180.0 + e).to_radians();
+        (cx + r * a.cos(), cy - r * a.sin())
+    };
+    for i in 0..len {
+        let other = first + CDuration::days(i);
+        if other != d {
+            let e = sky::elongation(moment(other, now));
+            let (mx, my) = around(e);
+            sky::moon(cr, mx, my, 6.5, e);
+        }
+    }
+    let (mx, my) = around(e);
+    x::set(cr, st.card);
+    cr.new_sub_path();
+    cr.arc(mx, my, 15.0, 0.0, TAU);
+    let _ = cr.fill();
+    sky::moon(cr, mx, my, 10.0, e);
+    x::set(cr, p.accent);
+    cr.set_line_width(1.5);
+    cr.new_sub_path();
+    cr.arc(mx, my, 13.5, 0.0, TAU);
+    let _ = cr.stroke();
+    for (t, x, y) in [("sun", 38.0, cy + 24.0), ("new", cx - r + 24.0, cy), ("full", cx + r - 32.0, cy), ("first quarter", cx, cy + r - 29.0), ("last quarter", cx, cy - r + 29.0)] {
+        centered(cr, &st.f.small, t, x, y, p.overlay2);
+    }
+    let globe = Globe::from_north(t, (cx, cy, 42.0));
+    globe.draw(cr, p, st.card, t);
+    // the Maldives
+    let (mx, my) = globe.place(4.2, 73.5);
+    x::set(cr, p.text);
+    cr.new_sub_path();
+    cr.arc(mx, my, 3.2, 0.0, TAU);
+    let _ = cr.fill();
+}
+
 fn draw_footer(cr: &cairo::Context, st: &St, k: &Kit) {
     let (w, h) = (st.w as f64, st.h as f64);
     let today = Local::now().date_naive();
     match &st.note {
         Some(n) => k.foot(cr, w, h, n, if n.starts_with("Copied") { k.p.green } else { k.p.peach }, &[("?", "keys")]),
-        None if st.cal == today => k.foot(cr, w, h, "Today", k.p.accent, &[("]", "next month"), ("⏎", "copy"), ("?", "keys")]),
-        None => k.foot(cr, w, h, &st.cal.format("%A %-d").to_string(), k.p.accent, &[("t", "today"), ("⏎", "copy"), ("?", "keys")]),
+        None if st.cal == today => k.foot(cr, w, h, "Today", k.p.accent, &[("Tab", st.tab.step(1).1), ("]", "next"), ("⏎", "copy"), ("?", "keys")]),
+        None => k.foot(cr, w, h, &st.cal.format("%A %-d").to_string(), k.p.accent, &[("t", "today"), ("]", "next"), ("⏎", "copy"), ("?", "keys")]),
     }
 }
 
@@ -976,16 +1223,18 @@ mod tests {
     use super::*;
 
     /// DUSK_CLOCK_PNG=out.png cargo test -p dusk-pick panels::tests::picture
-    /// (uses the cached weather; DUSK_CLOCK_SKIES=1 also draws every kind of sky)
+    /// (uses the cached weather; DUSK_CLOCK_SKIES=1 also draws every kind of sky; DUSK_CLOCK_TAB=hijri
+    /// DUSK_CLOCK_DAY=2027-02-08 choose what's shown)
     #[test]
     fn picture() {
         let Ok(out) = std::env::var("DUSK_CLOCK_PNG") else { return };
         let cfg = Config::load();
         let cache = dusk_core::config::home().join(".cache/dusk/weather.json");
         let wx = std::fs::read_to_string(cache).ok().and_then(|b| parse_weather(&b, &cfg.panels.units)).map(|w| Weather { age: 12, ..w });
+        let day = std::env::var("DUSK_CLOCK_DAY").ok().and_then(|d| d.parse().ok());
         let (w, h) = (W as u16, panel_h() as u16);
         let k = Kit::new(&cfg);
-        let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, cal: Local::now().date_naive() + CDuration::days(3), hover: None, hits: vec![], note: None, w, h };
+        let mut st = St { card: k.card, cfg: cfg.clone(), f: fonts(&cfg), weather: Some(wx), loading: false, tab: Tab::named(std::env::var("DUSK_CLOCK_TAB").ok().as_deref()), cal: day.unwrap_or(Local::now().date_naive() + CDuration::days(3)), hover: None, hits: vec![], note: None, w, h };
         let surf = x::new_surface(w, h);
         {
             let cr = cairo::Context::new(&surf).unwrap();

@@ -33,6 +33,7 @@ mod qr;
 mod quick;
 mod shelf;
 mod shot;
+mod sky;
 mod sources;
 mod secret;
 mod switch;

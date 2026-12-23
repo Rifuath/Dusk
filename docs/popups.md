@@ -99,7 +99,10 @@
 it under the clock.
 
 - **The time** with seconds, the date, the week number and how many days are left this year.
-- **The calendar** with week numbers. Today is filled in the accent colour; the day you're on
+Under the time are two tabs; `Tab` or a click goes from one to the other. `dusk-pick clock hijri`
+opens it on the second.
+
+- **Calendar:** the month, with week numbers. Today is filled in the accent colour; the day you're on
   has a ring, and the lines under the month say what it is ("Sunday 13 December · in 3 days",
   "day 347 of 365"; "4 Rajab 1448", "Mula · day 4 of 13"). Under each date is its Hijri day
   (Umm al-Qura, 1979 to 2077), with the month's name where one starts. When the moon is
@@ -108,13 +111,18 @@ it under the clock.
   in Iruvai (the north-east monsoon), teal in Hulhangu (the south-west), and bright for the one
   you're on. A dot beside the month's name means you've moved away from this month;
   click the name to come back.
-- **The weather**: where, and how old it is (click it, or `r`, to fetch it again; "offline"
+- **The weather**, under it: where, and how old it is (click it, or `r`, to fetch it again; "offline"
   in peach when it's the last one there was). Now: a picture of the sky, the temperature,
   what it's like, feels-like and today's high and low. Then wind, humidity, the chance of
   rain and the next sunrise or sunset; the next five 3-hour slots with their chance of rain;
   and three days, each with a bar for its range on a shared scale (a dot marks now on today's).
   The pictures are drawn by Dusk, not taken from the font. The place comes from
   `[panels] weather_location` (empty: worked out from your connection), `units` = `c` or `f`.
+- **Hijri:** the Hijri month, a week a row, with the date each week starts on before it. Months
+  and first and last days are Hijri ones here. Under it is **the moon** on the day you're on: how
+  much of it is lit, when it's next full and new, and about when the next month starts; then the
+  whole month round the Earth, seen from above the north pole with the sun at the left (sizes and
+  distances aren't to scale). Dusk works the moon out itself, right to about an hour or two.
 
 | Key | Does |
 |---|---|

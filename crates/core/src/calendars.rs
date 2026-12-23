@@ -1,7 +1,7 @@
 //! The two other calendars of the Maldives: the Hijri one, and the nakaiy, the 27 spans of 13 or
 //! 14 days that name the weather, the fishing and the planting.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 
 /// A day in the Hijri calendar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +15,8 @@ pub struct Hijri {
 pub const HIJRI_MONTHS: [&str; 12] = [
     "Muharram", "Safar", "Rabi al-Awwal", "Rabi al-Thani", "Jumada al-Ula", "Jumada al-Thani", "Rajab", "Shaban", "Ramadan", "Shawwal", "Dhu al-Qada", "Dhu al-Hijja",
 ];
+
+pub const HIJRI_ARABIC: [&str; 12] = ["محرم", "صفر", "ربيع الأول", "ربيع الآخر", "جمادى الأولى", "جمادى الآخرة", "رجب", "شعبان", "رمضان", "شوال", "ذو القعدة", "ذو الحجة"];
 
 /// Umm al-Qura, a year each from 1400: bit 0 is Muharram, a set bit is a month of 30 days (else
 /// 29). From ICU's table.
@@ -53,6 +55,24 @@ pub fn hijri(d: NaiveDate, shift: i64) -> Option<Hijri> {
         }
     }
     None
+}
+
+/// The Hijri month a day is in: its first day and how many it has.
+pub fn hijri_month(d: NaiveDate, shift: i64) -> Option<(NaiveDate, i64)> {
+    let first = d - Duration::days(hijri(d, shift)?.day - 1);
+    // the table's last month has 30 days or it wouldn't be the last: no 30th means 29
+    let len = if hijri(first + Duration::days(29), shift).is_some_and(|h| h.day == 30) { 30 } else { 29 };
+    Some((first, len))
+}
+
+/// The same day `n` Hijri months on, or the last one that month has.
+pub fn add_hijri_months(d: NaiveDate, n: i32, shift: i64) -> Option<NaiveDate> {
+    let day = hijri(d, shift)?.day;
+    let (mut first, mut len) = hijri_month(d, shift)?;
+    for _ in 0..n.unsigned_abs() {
+        (first, len) = hijri_month(first + Duration::days(if n > 0 { len } else { -1 }), shift)?;
+    }
+    Some(first + Duration::days(day.min(len) - 1))
 }
 
 pub struct Nakaiy {
@@ -124,7 +144,6 @@ pub fn nakaiy(d: NaiveDate) -> Span {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
 
     fn ymd(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -144,6 +163,23 @@ mod tests {
         let last = ymd(2077, 11, 16);
         assert_eq!(hijri(last, 0).map(|h| (h.month, h.year)), Some((11, 1500)));
         assert_eq!(hijri(last + Duration::days(1), 0), None);
+    }
+
+    #[test]
+    fn hijri_months_follow_each_other() {
+        let d = ymd(2026, 12, 23);
+        assert_eq!(hijri_month(d, 0), Some((ymd(2026, 12, 10), 30)));
+        assert_eq!(hijri_month(d, 1), Some((ymd(2026, 12, 11), 30)));
+        assert_eq!(add_hijri_months(d, 2, 0), Some(ymd(2027, 2, 21)), "14 Ramadan");
+        assert_eq!(add_hijri_months(d, -12, 0).and_then(|d| hijri(d, 0)), Some(Hijri { day: 14, month: 6, year: 1447 }));
+        // 30 Rajab, then Ramadan's 29 days
+        assert_eq!(add_hijri_months(ymd(2027, 1, 8), 2, 0), Some(ymd(2027, 3, 8)));
+        assert_eq!(add_hijri_months(ymd(1979, 12, 1), -1, 0), None);
+        // the last month in the table, and none after it
+        let last = ymd(2077, 11, 16);
+        let (first, len) = hijri_month(last, 0).unwrap();
+        assert_eq!(first + Duration::days(len - 1), last);
+        assert_eq!(add_hijri_months(last, 1, 0), None);
     }
 
     #[test]
