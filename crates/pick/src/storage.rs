@@ -7,12 +7,12 @@
 //!   Clean:        Space tick · a tick all that comes back by itself · c or ⏎ clean (twice: it asks first) · j past the end: the button
 //!                 l / h to each project's builds or app's cache at the right, and back
 //!   Space:        l ⏎ open the folder · h ⌫ up · o show in Files · x to the Trash
-//!   Big files:    ⏎ open · o show in Files · x to the Trash
+//!   Big files:    ⏎ open · o show in Files · x to the Trash · l h pick which copy goes
 //!   u bring back what x took · E empty the Trash (twice)
 //!   r look again  q Esc close  ? every key
 
 use crate::{place, Args};
-use dusk_core::storage::{self, human, Cleaner, Dir, Part, Scan, IN_PARTS};
+use dusk_core::storage::{self, human, BigFile, Cleaner, Dir, Part, Scan, IN_PARTS};
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
@@ -35,6 +35,12 @@ const SIDE_X: f64 = SIDE.0 + 12.0;
 const SIDE_R: f64 = SIDE.0 + SIDE.2 - 12.0;
 const PART_Y: f64 = 212.0;
 const PARTS: usize = 9;
+/// A file's copies in the card: where they start, how far apart, and how many show.
+const COPY_Y: f64 = 194.0;
+const COPY_ROW: f64 = ROW + 8.0;
+const COPIES: usize = 5;
+/// Room for the second caption on Big files, between the copies and the rest.
+const GAP: f64 = 28.0;
 const TABS_Y: f64 = 124.0;
 const TABS_W: f64 = LIST_R - EDGE;
 /// The folder you're in (or what a list is), above the rows.
@@ -51,7 +57,7 @@ const SPACE_KEYS: &[ui::Keys] = &[
     ("Anywhere", ANY),
 ];
 const BIG_KEYS: &[ui::Keys] = &[
-    ("Move", &[("j/k", "down, up"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
+    ("Move", &[("j/k", "down, up"), ("l/h", "pick a copy, back"), ("g/G", "first, last"), ("Tab", "next view"), ("1-3", "that view")]),
     ("File", &[("⏎", "open"), ("o", "show in Files"), ("x", "to the Trash")]),
     ("Anywhere", ANY),
 ];
@@ -77,6 +83,8 @@ enum Msg {
     X(Event),
     Progress(u64),
     Scanned(Box<Scan>, Vec<Part>),
+    /// The files that are there more than once.
+    Copies(Vec<Vec<BigFile>>),
     Measured(&'static str, u64, String),
     /// Cleaning: now on this one.
     Cleaning(String),
@@ -115,7 +123,10 @@ struct St {
     cleaners: Vec<Cleaner>,
     /// Every project's builds and app's cache, with their own ticks.
     parts: Vec<Part>,
-    /// The keyboard is on the parts at the right, and on which.
+    /// The same file twice or more, once compared (when Big files is opened), and comparing now.
+    copies: Option<Vec<Vec<BigFile>>>,
+    comparing: bool,
+    /// The keyboard is on the parts (or the copies) at the right, and on which.
     side: bool,
     psel: usize,
     ptop: usize,
@@ -127,7 +138,8 @@ struct St {
     phover: Option<usize>,
     /// The keyboard is on the Clean button.
     on_btn: bool,
-    hot_btn: bool,
+    /// The button under the pointer: Clean, a file's Open, a file's Move to Trash.
+    hot_btn: Option<usize>,
     armed: Option<Ask>,
     /// What x took, last one last: where it was, and where it is in the Trash.
     thrown: Vec<(PathBuf, PathBuf)>,
@@ -161,7 +173,33 @@ impl St {
 
     /// The parts at the right: those of the lit cleaner.
     fn lit_parts(&self) -> Vec<usize> {
-        self.lit().map(|c| self.parts_of(c)).unwrap_or_default()
+        self.lit().filter(|_| self.tab == Tab::Clean).map(|c| self.parts_of(c)).unwrap_or_default()
+    }
+
+    /// The copies at the right: those of the lit file.
+    fn lit_copies(&self) -> &[BigFile] {
+        self.copies.iter().flatten().nth(self.sel[2]).filter(|_| self.tab == Tab::Big).map_or(&[], |s| s)
+    }
+
+    /// Rows at the right that the keyboard can be on.
+    fn side_len(&self) -> usize {
+        self.lit_parts().len() + self.lit_copies().len()
+    }
+
+    /// Files that are there more than once: the first rows on Big files.
+    fn twice(&self) -> usize {
+        self.copies.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Change those; the keyboard stays on the file it's on.
+    fn recopy(&mut self, f: impl FnOnce(&mut Option<Vec<Vec<BigFile>>>)) {
+        let was = self.twice();
+        f(&mut self.copies);
+        if self.sel[2] >= was {
+            self.sel[2] = self.sel[2] - was + self.twice();
+        }
+        let all = self.twice() + self.scan.as_ref().map_or(0, |s| s.big.len());
+        self.sel[2] = self.sel[2].min(all.saturating_sub(1));
     }
 
     /// How much of cleaner `c` is ticked, and the bytes that would free (measured so far).
@@ -185,7 +223,7 @@ impl St {
         f(self);
         let rows = self.rows();
         self.sel[0] = rows.iter().position(|r| Some(*r) == was).unwrap_or(self.sel[0].min(rows.len().saturating_sub(1)));
-        let n = self.lit_parts().len();
+        let n = self.side_len();
         self.side &= n > 0;
         self.psel = self.psel.min(n.saturating_sub(1));
     }
@@ -296,7 +334,7 @@ fn count(st: &St) -> usize {
     match st.tab {
         Tab::Clean => st.rows().len(),
         Tab::Space => entries(st).len(),
-        Tab::Big => st.scan.as_ref().map(|s| s.big.len()).unwrap_or(0),
+        Tab::Big => st.twice() + st.scan.as_ref().map(|s| s.big.len()).unwrap_or(0),
     }
 }
 
@@ -431,6 +469,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut yielded = false;
     let mut open_after: Option<(&str, PathBuf)> = None;
     loop {
+        // copies: only once you look at Big files
+        if let (Tab::Big, None, false, Some(s)) = (st.tab, &st.copies, st.comparing || st.busy.is_some(), &st.scan) {
+            let (tx, alike) = (tx.clone(), s.alike.clone());
+            st.comparing = true;
+            std::thread::spawn(move || tx.send(Msg::Copies(storage::copies(&alike))));
+            draw(&st)?;
+        }
         // the password prompt needs the keyboard and pointer: let go while it's up
         let asking = dusk_core::sys::prompt_waiting();
         if asking && !yielded {
@@ -460,6 +505,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         match msg {
             Msg::Progress(n) => st.files_seen = n,
             Msg::Scanned(s, parts) => scanned(&mut st, *s, parts),
+            Msg::Copies(v) => {
+                st.comparing = false;
+                // some may have gone while it compared
+                let v = v.into_iter().map(|s| s.into_iter().filter(BigFile::still).collect::<Vec<_>>()).filter(|s| s.len() > 1).collect();
+                st.recopy(|c| *c = Some(v));
+            }
             Msg::Measured(id, size, sub) => st.relit(|st| {
                 if let Some(c) = st.cleaners.iter_mut().find(|c| c.id == id) {
                     c.size = Some(size);
@@ -509,8 +560,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         press_clean(&mut st, armed, &tx);
                     }
                     (Key::Char('a'), false) if st.tab == Tab::Clean => tick_all(&mut st),
-                    // ---- the parts at the right
-                    (c, ctrl) if st.side => side_key(&mut st, c, ctrl),
+                    // ---- the parts or copies at the right
+                    (Key::Char('l') | Key::Right, false) if st.tab == Tab::Big => st.side = !st.lit_copies().is_empty(),
+                    (c, ctrl) if st.side && !matches!(c, Key::Enter | Key::Delete | Key::Char('x' | 'o') if st.tab == Tab::Big) => side_key(&mut st, c, ctrl),
                     (Key::Down | Key::Char('j'), false) => {
                         if st.sel[i] < last {
                             st.sel[i] += 1;
@@ -579,27 +631,35 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                         let by = |at: usize, n: usize, view: usize| if e.detail == 4 { at.saturating_sub(2) } else { (at + 2).min(n.saturating_sub(view)) };
                         if x < SIDE.0 {
                             st.top[i] = by(st.top[i], count(&st), visible(st.tab));
-                        } else if st.tab == Tab::Clean {
-                            st.ptop = by(st.ptop, st.lit_parts().len(), PARTS);
+                        } else {
+                            st.ptop = by(st.ptop, st.side_len(), side_view(st.tab));
                         }
                     }
                     1 | 3 => {
                         if let Some(t) = tab_at(x, y) {
                             go(&mut st, t);
-                        } else if st.tab == Tab::Clean && in_btn(x, y) {
-                            st.side = false;
-                            st.on_btn = true;
-                            press_clean(&mut st, armed, &tx);
+                        } else if let Some(b) = btn_at(&st, x, y) {
+                            match b {
+                                0 => {
+                                    st.side = false;
+                                    st.on_btn = true;
+                                    press_clean(&mut st, armed, &tx);
+                                }
+                                1 => {
+                                    open_after = selected_path(&st).map(|p| ("open", p));
+                                    break;
+                                }
+                                _ if st.busy.is_none() => throw(&mut st),
+                                _ => {}
+                            }
                         } else if let Some(r) = part_at(&st, x, y) {
                             (st.side, st.on_btn, st.psel) = (true, false, r);
                             tick_part(&mut st);
                         } else if let Some(r) = row_at(&st, x, y) {
                             // a click lights a row, one on the lit row does what Enter does
                             let again = st.sel[i] == r && !st.on_btn && !st.side;
-                            if st.sel[i] != r {
-                                (st.psel, st.ptop) = (0, 0);
-                            }
                             (st.side, st.on_btn, st.sel[i]) = (false, false, r);
+                            follow(&mut st);
                             match (st.tab, e.detail) {
                                 (Tab::Clean, _) if again || x < EDGE + 26.0 => tick(&mut st),
                                 (Tab::Clean, _) => {}
@@ -630,6 +690,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                             st.sel[1] = 0;
                             st.top[1] = 0;
                         }
+                        follow(&mut st);
                     }
                     _ => {}
                 }
@@ -638,7 +699,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             }
             Msg::X(Event::MotionNotify(e)) => {
                 let (x, y) = (e.event_x as f64, e.event_y as f64);
-                let at = (row_at(&st, x, y), part_at(&st, x, y), st.tab == Tab::Clean && in_btn(x, y));
+                let at = (row_at(&st, x, y), part_at(&st, x, y), btn_at(&st, x, y));
                 if at == (st.hover, st.phover, st.hot_btn) {
                     continue;
                 }
@@ -674,7 +735,9 @@ fn scanned(st: &mut St, s: Scan, parts: Vec<Part>) {
         }
         st.sum_parts();
     });
+    st.recopy(|c| *c = None);
     st.scan = Some(s);
+    st.comparing = false;
     st.busy = None;
     st.disk = space_now();
     // the folder shown may be gone after a clean
@@ -695,7 +758,7 @@ fn light(st: &mut St, p: &Path) {
             let name = p.file_name().unwrap_or_default().to_string_lossy();
             st.sel[1] = entries(st).iter().position(|e| matches!(e, Entry::Dir(n, _) | Entry::File(n, _) if *n == name)).unwrap_or(0);
         }
-        Tab::Big => st.sel[2] = st.scan.as_ref().and_then(|s| s.big.iter().position(|b| b.path == p)).unwrap_or(st.sel[2]),
+        Tab::Big => st.sel[2] = st.scan.as_ref().and_then(|s| s.big.iter().position(|b| b.path == p)).map_or(st.sel[2], |i| st.twice() + i),
         Tab::Clean => {}
     }
 }
@@ -721,9 +784,9 @@ fn enter(st: &mut St) -> Option<PathBuf> {
     }
 }
 
-/// A key while the keyboard is on the parts at the right.
+/// A key while the keyboard is on the parts or copies at the right.
 fn side_key(st: &mut St, c: Key, ctrl: bool) {
-    let last = st.lit_parts().len().saturating_sub(1);
+    let last = st.side_len().saturating_sub(1);
     match (c, ctrl) {
         (Key::Down | Key::Char('j'), false) => st.psel = (st.psel + 1).min(last),
         (Key::Up | Key::Char('k'), false) => st.psel = st.psel.saturating_sub(1),
@@ -789,8 +852,16 @@ fn selected_path(st: &St) -> Option<PathBuf> {
             Entry::Dir(n, _) | Entry::File(n, _) => Some(home().join(st.cwd.join("/")).join(n)),
             Entry::Small(..) => Some(home().join(st.cwd.join("/"))),
         },
-        Tab::Big => st.scan.as_ref()?.big.get(st.sel[2]).map(|b| b.path.clone()),
+        Tab::Big => lit_file(st).map(|b| b.path.clone()),
         Tab::Clean => None,
+    }
+}
+
+/// The file x and ⏎ are about on Big files: of one that's there twice, the picked copy.
+fn lit_file(st: &St) -> Option<&BigFile> {
+    match st.sel[2].checked_sub(st.twice()) {
+        Some(i) => st.scan.as_ref()?.big.get(i),
+        None => st.lit_copies().get(st.psel),
     }
 }
 
@@ -818,6 +889,10 @@ fn throw(st: &mut St) {
     if let Some(why) = stays(&path) {
         return st.say(why, true);
     }
+    // one of several copies: only while they're all still what was compared
+    if st.lit_copies().iter().any(|f| !f.still()) {
+        return st.say("One of the copies changed since Dusk compared them: r looks again", true);
+    }
     match trash::put(&path) {
         Ok(at) => {
             let gone = thrown(st, &path);
@@ -841,6 +916,12 @@ fn thrown(st: &mut St, path: &Path) -> u64 {
         }
         s.big.retain(|b| !b.path.starts_with(path));
     }
+    st.recopy(|c| {
+        for set in c.iter_mut().flatten() {
+            set.retain(|f| !f.path.starts_with(path));
+        }
+        c.iter_mut().for_each(|c| c.retain(|set| set.len() > 1));
+    });
     st.relit(|st| {
         st.parts.retain(|p| !p.paths.iter().all(|x| x.starts_with(path)));
         st.sum_parts();
@@ -888,9 +969,19 @@ fn follow(st: &mut St) {
     let into = |sel: usize, top: usize, v: usize| top.min(sel).max((sel + 1).saturating_sub(v));
     st.top[i] = into(st.sel[i], st.top[i], visible(st.tab));
     if !st.side {
-        (st.psel, st.ptop) = (0, 0);
+        // of copies the newest goes, unless you pick another
+        (st.psel, st.ptop) = (st.lit_copies().len().saturating_sub(1), 0);
     }
-    st.ptop = into(st.psel, st.ptop, PARTS);
+    st.ptop = into(st.psel, st.ptop, side_view(st.tab));
+}
+
+/// Rows that fit at the right.
+fn side_view(t: Tab) -> usize {
+    if t == Tab::Big {
+        COPIES
+    } else {
+        PARTS
+    }
 }
 
 fn tab_at(x: f64, y: f64) -> Option<Tab> {
@@ -901,32 +992,51 @@ fn btn() -> (f64, f64, f64, f64) {
     (EDGE, H - FOOT - 12.0 - BTN, TABS_W, BTN)
 }
 
-fn in_btn(x: f64, y: f64) -> bool {
-    let b = btn();
-    x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3
+/// A big file's Open and Move to Trash, at the bottom of the card.
+fn file_btns() -> [(f64, f64, f64, f64); 2] {
+    let w = (SIDE_R - SIDE_X - 8.0) / 2.0;
+    [0.0, 1.0].map(|i| (SIDE_X + i * (w + 8.0), SIDE.1 + SIDE.3 - 12.0 - BTN, w, BTN))
+}
+
+/// The button there: 0 cleans, 1 opens the lit big file, 2 moves it to the Trash.
+fn btn_at(st: &St, x: f64, y: f64) -> Option<usize> {
+    let [open, away] = file_btns();
+    let on: &[_] = match st.tab {
+        Tab::Clean => &[(0, btn())],
+        Tab::Big if lit_file(st).is_some() => &[(1, open), (2, away)],
+        _ => &[],
+    };
+    on.iter().find(|(_, b)| x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3).map(|b| b.0)
+}
+
+/// The top of row `r` of the list; on Big files there's a caption between its two parts.
+fn row_y(st: &St, r: usize) -> f64 {
+    let (top, n) = (st.top[st.i()], st.twice());
+    let gap = st.tab == Tab::Big && top < n && r >= n;
+    list_y(st.tab) + (r - top) as f64 * row_h(st.tab) + if gap { GAP } else { 0.0 }
 }
 
 fn row_at(st: &St, x: f64, y: f64) -> Option<usize> {
     if x >= SIDE.0 || y < list_y(st.tab) || y >= list_bottom(st.tab) {
         return None;
     }
-    let r = st.top[st.i()] + ((y - list_y(st.tab)) / row_h(st.tab)) as usize;
-    (r < count(st)).then_some(r)
+    (st.top[st.i()]..count(st)).take(visible(st.tab)).find(|&r| (row_y(st, r)..row_y(st, r) + row_h(st.tab)).contains(&y))
 }
 
 fn part_at(st: &St, x: f64, y: f64) -> Option<usize> {
-    if st.tab != Tab::Clean || x < SIDE.0 || y < PART_Y || y >= PART_Y + PARTS as f64 * ROW1 {
+    let (y0, h) = if st.tab == Tab::Big { (COPY_Y, COPY_ROW) } else { (PART_Y, ROW1) };
+    if x < SIDE.0 || y < y0 || y >= y0 + side_view(st.tab) as f64 * h {
         return None;
     }
-    let r = st.ptop + ((y - PART_Y) / ROW1) as usize;
-    (r < st.lit_parts().len()).then_some(r)
+    let r = st.ptop + ((y - y0) / h) as usize;
+    (r < st.side_len()).then_some(r)
 }
 
 fn paint(cr: &cairo::Context, k: &Kit, st: &St) -> Res<()> {
     let p = &k.p;
     k.frame(cr, W, H);
     let sub = match &st.scan {
-        Some(s) if st.busy.is_none() => format!("Your home folder: {}", human(s.root.size)),
+        Some(s) if st.busy.is_none() => format!("Your home folder: {}{}", human(s.root.size), if st.comparing { " · looking for copies…" } else { "" }),
         _ if st.busy.as_deref() == Some("Looking") => format!("Looking… {}", files(st.files_seen)),
         _ => String::new(),
     };
@@ -1059,6 +1169,11 @@ fn paint_foot(cr: &cairo::Context, k: &Kit, st: &St) {
                 None => foot("", p.accent, &[("h", "up"), ("?", "all keys")]),
             }
         }
+        Tab::Big if !st.lit_copies().is_empty() => {
+            let at = lit_file(st).and_then(|f| f.path.parent()).map(tilde_path).unwrap_or_default();
+            let second = if st.side { ("h", "back") } else { ("l", "pick which") };
+            foot(&format!("Moves the copy in {at}"), p.peach, &[("x", "to the Trash"), second, ("⏎", "open"), ("?", "all keys")])
+        }
         Tab::Big => foot(&name(), p.subtext0, &[("⏎", "open"), ("o", "show in Files"), ("x", "to the Trash"), ("?", "all keys")]),
     }
 }
@@ -1148,7 +1263,7 @@ fn paint_clean(cr: &cairo::Context, k: &Kit, st: &St) {
     } else {
         (format!("Clean {}", human(n)), BtnKind::Main)
     };
-    k.btn(cr, btn(), &label, kind, st.hot_btn, st.on_btn);
+    k.btn(cr, btn(), &label, kind, st.hot_btn == Some(0), st.on_btn);
 }
 
 fn looking(cr: &cairo::Context, k: &Kit, st: &St) {
@@ -1313,35 +1428,86 @@ fn paint_map(cr: &cairo::Context, k: &Kit, d: &Dir, at: (f64, f64, f64, f64)) {
 fn paint_big(cr: &cairo::Context, k: &Kit, st: &St) {
     let p = &k.p;
     let Some(sc) = &st.scan else { return looking(cr, k, st) };
-    if sc.big.is_empty() {
+    let (twice, all) = (st.twice(), count(st));
+    if all == 0 {
         k.empty(cr, INSET * 2.0 + LIST_W, (list_y(Tab::Big) + H - FOOT) / 2.0, ui::G_CHECK, "No big files", "Nothing of 50 MB or more in your home folder");
         return;
     }
-    k.caption(cr, EDGE, PATH_Y, "50 MB or more");
-    k.right(cr, &sc.big.len().to_string(), LIST_R, PATH_Y, k.quiet);
-    let name = |b: &storage::BigFile| b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let folder = |b: &storage::BigFile| b.path.parent().map(tilde_path).unwrap_or_default();
-    for (n, r) in (st.top[2]..sc.big.len()).take(visible(Tab::Big)).enumerate() {
-        let b = &sc.big[r];
-        let y = list_y(Tab::Big) + n as f64 * ROW;
+    let name = |b: &BigFile| b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = |b: &BigFile| b.path.parent().map(tilde_path).unwrap_or_default();
+    // the captions: of what's at the top now, and between the two
+    let sets = st.copies.as_deref().unwrap_or_default();
+    let big_caption = |cy: f64| {
+        k.caption(cr, EDGE, cy, "50 MB or more");
+        k.right(cr, &sc.big.len().to_string(), LIST_R, cy, k.quiet);
+    };
+    if st.top[2] < twice {
+        k.caption(cr, EDGE, PATH_Y, "The same file twice");
+        k.right(cr, &format!("{} to win", human(sets.iter().map(|s| storage::to_win(s)).sum())), LIST_R, PATH_Y, k.quiet);
+    } else {
+        big_caption(PATH_Y);
+    }
+    for r in (st.top[2]..all).take(visible(Tab::Big)) {
+        let y = row_y(st, r);
         let cy = y + ROW / 2.0;
-        let s = RowState::of(r == st.sel[2], st.hover == Some(r));
+        if r == twice && y > list_y(Tab::Big) {
+            big_caption(y - 14.0);
+        }
+        let s = RowState::of(r == st.sel[2] && !st.side, st.hover == Some(r) || r == st.sel[2]);
         let bg = k.row(cr, INSET, y, LIST_W, ROW, s);
-        k.circle(cr, (EDGE + 16.0, cy, 16.0), G_FILE, p.sky, bg);
-        let size = human(b.size);
+        let (g, c, b, size, sub) = match sets.get(r) {
+            Some(set) => (G_FILES, p.peach, &set[0], storage::to_win(set), format!("{} copies", set.len())),
+            None => (G_FILE, p.sky, &sc.big[r - twice], sc.big[r - twice].size, folder(&sc.big[r - twice])),
+        };
+        k.circle(cr, (EDGE + 16.0, cy, 16.0), g, c, bg);
+        let size = human(size);
         let sw = k.b.measure(cr, &size).0;
         k.b.draw(cr, &size, LIST_R - sw, cy, p.text);
-        k.two(cr, 64.0, cy, LIST_R - sw - 64.0 - 14.0, &name(b), &folder(b), s);
+        k.two(cr, 64.0, cy, LIST_R - sw - 64.0 - 14.0, &name(b), &sub, s);
     }
 
-    // ---- the lit one
-    let Some(b) = sc.big.get(st.sel[2]) else { return };
-    side_head(cr, k, &name(b), &human(b.size));
-    let mut y = 180.0;
-    for (what, t) in [("Name", name(b)), ("Folder", folder(b)), ("Last changed", ago(b.modified))] {
-        k.caption(cr, SIDE_X, y, what);
-        y += 10.0 + k.f.draw_wrapped(cr, &t, (SIDE_X, y + 10.0), (SIDE_R - SIDE_X, 66.0), p.subtext1) + 24.0;
+    // ---- the lit one: its copies, or where it is
+    let Some(b) = lit_file(st) else { return };
+    let set = st.lit_copies();
+    let facts = |mut y: f64, facts: &[(&str, String)]| {
+        for (what, t) in facts {
+            k.caption(cr, SIDE_X, y, what);
+            y += 10.0 + k.f.draw_wrapped(cr, t, (SIDE_X, y + 10.0), (SIDE_R - SIDE_X, 66.0), p.subtext1) + 24.0;
+        }
+    };
+    if set.is_empty() {
+        side_head(cr, k, &name(b), &human(b.size));
+        facts(180.0, &[("Name", name(b)), ("Folder", folder(b)), ("Last changed", ago(b.modified))]);
+    } else {
+        let win = human(storage::to_win(set));
+        side_head(cr, k, &format!("{} copies of the same file", set.len()), &win);
+        let t = if set.len() == 2 { format!("Keep one: the other gives you {win}.") } else { format!("Keep one: the others give you {win}.") };
+        k.s.draw_wrapped(cr, &t, (SIDE_X, 163.0), (SIDE_R - SIDE_X, 20.0), p.subtext0);
+        let alike = set.iter().all(|f| f.path.file_name() == set[0].path.file_name());
+        for (n, r) in (st.ptop..set.len()).take(COPIES).enumerate() {
+            let (f, y, goes) = (&set[r], COPY_Y + n as f64 * COPY_ROW, r == st.psel);
+            let (w, cy) = (SIDE_R - SIDE_X, y + ROW / 2.0);
+            let s = RowState::of(goes, false);
+            if goes && st.side {
+                k.row(cr, SIDE_X, y, w, ROW, s);
+            } else {
+                fill_rounded(cr, SIDE_X, y, w, ROW, 8.0, if goes { p.surface0 } else if st.phover == Some(r) { p.base.mix(p.surface0, 0.3) } else { p.base });
+            }
+            k.i.draw_centered(cr, G_FOLDER, SIDE_X + 22.0, cy, p.blue);
+            let (t, c, font) = if goes { ("this one goes", p.peach, &k.sb) } else { ("stays", p.green, &k.s) };
+            let tw = font.measure(cr, t).0;
+            font.draw(cr, t, SIDE_R - 12.0 - tw, cy, c);
+            let when = format!("changed {}{}", ago(f.modified), if r == 0 { " · the oldest" } else { "" });
+            k.two(cr, SIDE_X + 42.0, cy, w - 42.0 - tw - 24.0, &folder(f), &if alike { when } else { format!("{} · {when}", name(f)) }, s);
+        }
+        if set.len() <= 3 {
+            facts(COPY_Y + set.len() as f64 * COPY_ROW + 16.0, &[("Name", name(b))]);
+        }
+        k.scroll_px(cr, SIDE.0 + SIDE.2 + 2.0, COPY_Y, COPIES as f64 * COPY_ROW, st.ptop as f64 * COPY_ROW, set.len() as f64 * COPY_ROW);
     }
+    let [open, away] = file_btns();
+    k.btn(cr, open, "Open", BtnKind::Plain, st.hot_btn == Some(1), false);
+    k.btn(cr, away, "Move to Trash", if st.busy.is_none() { BtnKind::Main } else { BtnKind::Off }, st.hot_btn == Some(2), false);
 }
 
 #[cfg(test)]
@@ -1374,12 +1540,13 @@ mod tests {
         let names = [(".cache", 3683), (".config", 2528), (".rustup", 1698), (".npm", 1596), (".cargo", 1472), (".bun", 1247), (".claude", 1115), ("a-folder-with-a-very-long-name", 599), (".claude-mem", 483), ("Videos", 363)];
         let mut dirs = vec![dir("Dev", 10375 * mb, 60_000, vec![], (0, 0)), local];
         dirs.extend(names.map(|(n, s)| dir(n, s * mb, 1, vec![], (0, 0))));
-        let big = |p: &str, size| storage::BigFile { path: home().join(p), size: size * mb, modified: part("", "", "", 0, 4, false).used };
+        let big = |p: &str, size| BigFile { path: home().join(p), size: size * mb, modified: part("", "", "", 0, 4, false).used };
         let scan = Scan {
             root: dir("me", 34_000 * mb, 533_540, dirs, (16, 70 * mb)),
             root_path: home(),
             big: vec![big(".local/bin/agy", 370), big(".local/share/claude/versions/2.1.357", 326), big("Downloads/Video/India Group A - Final UPDATEd.mp4", 199)],
             builds: vec![],
+            alike: vec![],
             files: 533_540,
         };
         scanned(&mut st, scan, vec![
@@ -1461,6 +1628,54 @@ mod tests {
         assert_eq!(stays(&vids), None);
     }
 
+    /// Two files that are there more than once.
+    fn twins(st: &mut St) {
+        let f = |p: &str, size: u64, days| BigFile { path: home().join(p), size: size * 1_000_000, modified: part("", "", "", 0, days, false).used };
+        let v = vec![
+            vec![f("Videos/India Group A/India Group A - Final UPDATEd.mp4", 199, 6), f("Downloads/Video/India Group A - Final UPDATEd.mp4", 199, 2)],
+            vec![f("Dev/a.raw", 12, 9), f("Dev/b/a.raw", 12, 8), f("Dev/b/c with quite a long name/a (1).raw", 12, 7)],
+        ];
+        st.recopy(|c| *c = Some(v));
+    }
+
+    #[test]
+    fn of_copies_the_newest_goes_unless_you_pick() {
+        let mut st = some();
+        go(&mut st, Tab::Big);
+        st.sel[2] = 1;
+        let lit = selected_path(&st);
+        twins(&mut st);
+        assert_eq!((st.sel[2], selected_path(&st)), (3, lit), "the keyboard stays on its file when copies are found");
+        // the rows, with a caption between the two kinds: each is where a click finds it
+        for top in 0..4 {
+            st.top[2] = top;
+            for r in top..count(&st) {
+                assert_eq!(row_at(&st, 100.0, row_y(&st, r) + 1.0), Some(r));
+                assert_eq!(row_at(&st, 100.0, row_y(&st, r) + ROW - 1.0), Some(r));
+            }
+        }
+        assert!(list_y(Tab::Big) + visible(Tab::Big) as f64 * ROW + GAP <= list_bottom(Tab::Big), "and the last still fits");
+        (st.sel[2], st.top[2]) = (1, 0);
+        follow(&mut st);
+        assert_eq!(selected_path(&st), Some(home().join("Dev/b/c with quite a long name/a (1).raw")), "the newest");
+        st.side = true;
+        side_key(&mut st, Key::Char('g'), false);
+        follow(&mut st);
+        let oldest = selected_path(&st).unwrap();
+        assert_eq!(oldest, home().join("Dev/a.raw"));
+        // they aren't really there, so nothing may move
+        throw(&mut st);
+        assert!(st.thrown.is_empty() && st.note.as_ref().unwrap().1);
+        thrown(&mut st, &oldest);
+        assert_eq!((st.twice(), st.lit_copies().len()), (2, 2), "two left: still twice");
+        let next = selected_path(&st).unwrap();
+        thrown(&mut st, &next);
+        follow(&mut st);
+        assert_eq!((st.twice(), st.side, st.sel[2]), (1, false, 1), "one left: no copies, the keyboard back on the list");
+        assert_eq!(selected_path(&st), Some(home().join(".local/bin/agy")));
+        assert!(st.lit_parts().is_empty(), "Space never ticks something on another tab");
+    }
+
     #[test]
     fn map_is_to_size() {
         let at = (10.0, 20.0, 356.0, 368.0);
@@ -1526,6 +1741,13 @@ mod tests {
             go(&mut st, Tab::Big);
             st.sel[2] = 2;
             save("6-big", &st);
+            twins(&mut st);
+            st.sel[2] = 0;
+            follow(&mut st);
+            save("6-twice", &st);
+            (st.sel[2], st.side) = (1, true);
+            follow(&mut st);
+            save("6-twice-side", &st);
             let mut st = some();
             st.relit(|st| {
                 st.parts.clear();

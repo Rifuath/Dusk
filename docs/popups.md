@@ -77,7 +77,11 @@
   cleans the ticked ones (it asks first; the password ones share one prompt).
   **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
   share, `l` in, `h` out; at the right a map of the lit folder, each thing in it as big as its
-  size (a folder that's more than half of it is shown by what's in it). **Big files** lists everything of 50 MB or more. On both,
+  size (a folder that's more than half of it is shown by what's in it). **Big files** lists
+  everything of 50 MB or more, and above it the same file twice: files of 10 MB or more in your
+  own folders (not hidden ones, build folders or `node_modules`) that are the same to the last
+  byte, looked for when you open this tab. Of those the newest copy goes unless you pick another
+  with `l`, and nothing moves if one of them changed since. On both,
   `x` moves the item to the Trash and `u` brings it back, and `o` shows it in the file manager;
   your home folder, `.config`, `.local` and your keys can't be thrown away from here. What's in
   the Trash still takes its space: `E` empties it (twice, for good). Files and folders under 1 MB are one line

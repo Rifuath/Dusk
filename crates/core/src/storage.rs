@@ -82,12 +82,17 @@ pub struct Scan {
     pub big: Vec<BigFile>,
     /// Folders a build tool filled and can fill again.
     pub builds: Vec<PathBuf>,
+    /// Files of yours as long as another one, the oldest first in each set: `copies` says which
+    /// are really the same.
+    pub alike: Vec<Vec<BigFile>>,
     pub files: u64,
 }
 
 /// Files and folders smaller than this aren't kept one by one.
 const KEEP: u64 = 1_000_000;
 const BIG_FILE: u64 = 50_000_000;
+/// Files from this size on are looked at for copies.
+const COPY: u64 = 10_000_000;
 /// Threads for the walk, at most.
 const THREADS: usize = 8;
 
@@ -106,7 +111,9 @@ struct Found {
 struct File {
     dir: u32,
     name: String,
+    /// What it takes on the disk, and how long it is.
     size: u64,
+    len: u64,
     modified: u64,
     /// For a file with more than one name (a hard link), what tells it's the same one.
     inode: Option<u64>,
@@ -209,7 +216,7 @@ fn look_in(dev: u64, path: &Path, id: u32, parent: u32, haul: &mut Haul, subs: &
         let inode = (m.nlink() > 1).then(|| m.ino());
         if inode.is_some() || size >= KEEP && m.is_file() {
             let name = e.file_name().to_string_lossy().into_owned();
-            haul.files.push(File { dir: id, name, size, modified: m.mtime().max(0) as u64, inode });
+            haul.files.push(File { dir: id, name, size, len: m.len(), modified: m.mtime().max(0) as u64, inode });
         } else {
             d.size += size;
             d.small.0 += 1;
@@ -230,16 +237,20 @@ fn used(m: &std::fs::Metadata) -> u64 {
     m.atime().max(m.mtime()).max(0) as u64
 }
 
+/// In a hidden folder below `root`, or hidden itself.
+fn hidden(root: &Path, p: &Path) -> bool {
+    p.strip_prefix(root).unwrap_or(p).components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
+}
+
 /// Of the folders with a CACHEDIR.TAG (the mark cargo and others leave in what they can make
 /// again), those that are a project's build folder. Not in hidden folders: there, an installed
 /// tool may carry the mark too.
 fn builds(root: &Path, mut tagged: Vec<PathBuf>) -> Vec<PathBuf> {
-    let hidden = |p: &Path| p.strip_prefix(root).unwrap_or(p).components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."));
     let signed = |p: &Path| {
         let mut b = [0; 43];
         std::fs::File::open(p.join("CACHEDIR.TAG")).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && &b == b"Signature: 8a477f597d28d172789f06886806bc55"
     };
-    tagged.retain(|p| !hidden(p) && signed(p) && (is_rust(p) || repo(p).is_some()));
+    tagged.retain(|p| !hidden(root, p) && signed(p) && (is_rust(p) || repo(p).is_some()));
     tagged.sort();
     // one inside another goes with it
     tagged.dedup_by(|b, a| b.starts_with(&*a));
@@ -254,6 +265,55 @@ fn is_rust(p: &Path) -> bool {
 /// The git repository a folder is in.
 fn repo(p: &Path) -> Option<&Path> {
     p.ancestors().skip(1).find(|a| a.join(".git").exists())
+}
+
+/// Of the files that are as long as another, those that are the same to the last byte: the
+/// oldest first in each set, and the set with the most to win first. Reads them all.
+pub fn copies(alike: &[Vec<BigFile>]) -> Vec<Vec<BigFile>> {
+    let mut all: Vec<Vec<BigFile>> = vec![];
+    for g in alike {
+        let mut sets: Vec<Vec<BigFile>> = vec![];
+        for f in g {
+            // one that can't be read isn't a copy of anything
+            match sets.iter_mut().find(|s| same(&s[0].path, &f.path).unwrap_or(false)) {
+                Some(s) => s.push(f.clone()),
+                None => sets.push(vec![f.clone()]),
+            }
+        }
+        all.extend(sets.into_iter().filter(|s| s.len() > 1));
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(to_win(s)));
+    all
+}
+
+/// What a set of copies takes more than one of them would.
+pub fn to_win(set: &[BigFile]) -> u64 {
+    set.iter().skip(1).map(|f| f.size).sum()
+}
+
+fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    // looking doesn't count as using it
+    let open = |p| std::fs::File::options().read(true).custom_flags(libc::O_NOATIME).open(p);
+    let (mut a, mut b) = (open(a)?, open(b)?);
+    let (mut x, mut y) = (vec![0; 1 << 18], vec![0; 1 << 18]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y)? == 0);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+impl BigFile {
+    /// Not changed, moved or replaced since the walk saw it.
+    pub fn still(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.is_file() && m.blocks() * 512 == self.size && m.mtime().max(0) as u64 == self.modified)
+    }
 }
 
 /// Every folder's size, from the deepest up; the small ones become a part of the folder they're in.
@@ -284,10 +344,18 @@ fn add_up(root: &Path, haul: Haul, files: u64) -> Scan {
         }
     }
     drop(links);
-    let mut big: Vec<BigFile> = kept.iter().filter(|f| f.size >= BIG_FILE).map(|f| BigFile { path: path(&dirs, f.dir).join(&f.name), size: f.size, modified: f.modified }).collect();
+    let file = |f: &File| BigFile { path: path(&dirs, f.dir).join(&f.name), size: f.size, modified: f.modified };
+    let mut big: Vec<BigFile> = kept.iter().filter(|f| f.size >= BIG_FILE).map(file).collect();
     // what you threw away is one thing: the Trash
     big.retain(|b| !b.path.starts_with(crate::trash::dir()));
     big.sort_by_key(|x| std::cmp::Reverse(x.size));
+    // files that may be copies: as long as another one, and in a folder of your own (each
+    // project's node_modules needs the ones it has)
+    let builds = builds(root, haul.tagged);
+    let own = |b: &BigFile| !hidden(root, &b.path) && !builds.iter().any(|t| b.path.starts_with(t)) && !b.path.iter().any(|c| c == "node_modules");
+    let mut alike: Vec<(u64, BigFile)> = kept.iter().filter(|f| f.size >= COPY).map(|f| (f.len, file(f))).filter(|f| own(&f.1)).collect();
+    alike.sort_by(|(l, a), (m, b)| (l, a.modified, &a.path).cmp(&(m, b.modified, &b.path)));
+    let alike = alike.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() > 1).map(|g| g.iter().map(|f| f.1.clone()).collect()).collect();
     // the folders worth keeping, by number
     let mut keep: std::collections::HashMap<u32, Dir> = Default::default();
     for f in kept {
@@ -314,7 +382,7 @@ fn add_up(root: &Path, haul: Haul, files: u64) -> Scan {
         d.files.shrink_to_fit();
         if i == 0 {
             sort(&mut d);
-            return Scan { root: d, root_path: root.to_path_buf(), big, builds: builds(root, haul.tagged), files };
+            return Scan { root: d, root_path: root.to_path_buf(), big, builds, alike, files };
         }
         keep.entry(parent as u32).or_default().dirs.push(d);
     }
@@ -909,6 +977,46 @@ mod tests {
             println!("{} {:8} {} {} · {} days", if p.on { "[x]" } else { "[ ]" }, human(p.size), p.name, p.kind, now().saturating_sub(p.used) / DAY);
         }
         rest.join().unwrap();
-        println!("{} bytes, {} files, walk {walked:.2?}, all {:.2?}, memory +{} KB, peak +{} KB", s.root.size, s.files, t.elapsed(), kb("VmRSS:") - before, kb("VmHWM:") - before);
+        let took = t.elapsed();
+        println!("{} bytes, {} files, walk {walked:.2?}, all {took:.2?}, memory +{} KB, peak +{} KB", s.root.size, s.files, kb("VmRSS:") - before, kb("VmHWM:") - before);
+        let t = std::time::Instant::now();
+        let (n, same) = (s.alike.iter().map(Vec::len).sum::<usize>(), copies(&s.alike));
+        println!("{n} files as long as another, compared in {:.2?}, peak +{} KB", t.elapsed(), kb("VmHWM:") - before);
+        for set in same {
+            println!("{} to win: {:?}", human(to_win(&set)), set.iter().map(|f| &f.path).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn copies_are_the_same_to_the_last_byte() {
+        let d = std::env::temp_dir().join(format!("dusk-storage-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mb = vec![7u8; 11_000_000];
+        let mut other = mb.clone();
+        *other.last_mut().unwrap() = 8;
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * DAY);
+        let tag = b"Signature: 8a477f597d28d172789f06886806bc55";
+        for (p, what) in [("Videos/a", &mb), ("Downloads/a", &mb), ("Downloads/a (1)", &mb), ("Downloads/b", &other), (".hidden/a", &mb), ("app/target/a", &mb), ("app/node_modules/x/a", &mb)] {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), what).unwrap();
+        }
+        std::fs::write(d.join("app/Cargo.toml"), "").unwrap();
+        std::fs::write(d.join("app/target/CACHEDIR.TAG"), tag).unwrap();
+        // one file with two names isn't a copy: it takes its space once
+        std::fs::hard_link(d.join("Videos/a"), d.join("Videos/z")).unwrap();
+        std::fs::File::options().write(true).open(d.join("Videos/a")).unwrap().set_modified(old).unwrap();
+        let s = scan(&d, &mut |_| {});
+        assert_eq!(s.alike.iter().map(Vec::len).collect::<Vec<_>>(), [4], "b is as long, but isn't the same; not the hidden one, nor what a build needs");
+        let v = copies(&s.alike);
+        let is: Vec<Vec<_>> = v.iter().map(|g| g.iter().map(|f| f.path.strip_prefix(&d).unwrap().to_str().unwrap()).collect()).collect();
+        assert_eq!(is.len(), 1);
+        assert_eq!(is[0][0], "Videos/a", "the oldest first");
+        assert_eq!(is[0].len(), 3);
+        assert_eq!(to_win(&v[0]), v[0][1].size + v[0][2].size);
+        assert!(v[0].iter().all(BigFile::still));
+        std::fs::write(d.join("Downloads/a"), "new").unwrap();
+        std::fs::remove_file(d.join("Downloads/a (1)")).unwrap();
+        assert_eq!(v[0].iter().filter(|f| f.still()).count(), 1, "changed and gone ones are noticed");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

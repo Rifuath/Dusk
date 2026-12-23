@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.17.0 | *Big files* in Storage also shows the same file twice: files of 10 MB or more in your own folders that are the same to the last byte, with what you’d win. The newest copy goes to the Trash with `x` unless you pick another (`l`), and nothing moves if one of them changed since. The card has *Open* and *Move to Trash* buttons for the mouse |
 | 1.16.0 | In Storage, `x` moves a file or folder to the Trash at once and `u` brings it back, before it deleted for good after a second press. `E` empties the Trash (twice). Your own ticks on *Clean* stay when it looks again, and what’s in the Trash isn’t among the big files |
 | 1.15.0 | The *Space* tab in Storage has a map: what’s in the lit folder as blocks, each as big as its size, with its name. A folder that’s more than half of it is shown by what’s in it, so you see where the space went without opening it |
 | 1.14.0 | Storage finds more and ticks with more sense: build folders by the mark cargo leaves in them, wherever they are and whatever they’re called, and also what bun and cargo downloaded. Test builds start ticked only when you didn’t use them for 3 days, before also the one you built a minute ago, and app caches after 15 days. `a` ticks everything that comes back by itself. Release builds for other platforms are no longer cleaned with the test builds |
