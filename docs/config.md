@@ -70,6 +70,7 @@ data_limit_mb = 0    # all devices together, each time it's on (1000 = 1 GB; 0 =
 tap_to_click = true
 tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)
 disable_while_typing = true
+typing_wait = 1.0           # … and this long after your last letter, in seconds (0.5 … 2)
 natural_scroll = false
 speed = 0.0                 # -1.0 … 1.0
 

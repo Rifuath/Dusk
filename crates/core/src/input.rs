@@ -76,6 +76,13 @@ pub fn plan(props: &str, tp: &TouchpadConfig, mouse: &MouseConfig) -> Vec<(&'sta
     out
 }
 
+/// Ids of the touchpads next to a keyboard, where a palm can rest: the ones the driver itself
+/// turns off while you type (a separate touchpad has no such setting).
+pub fn built_in_touchpads() -> Vec<u16> {
+    let ids = pointers(&output("xinput", &["list"])).into_iter().map(|(id, _)| id);
+    ids.filter(|id| has(&output("xinput", &["list-props", &id.to_string()]), DWT)).filter_map(|id| id.try_into().ok()).collect()
+}
+
 /// Apply the settings to every connected pointer. Returns one line per device touched.
 pub fn apply(tp: &TouchpadConfig, mouse: &MouseConfig) -> Vec<String> {
     let mut log = vec![];

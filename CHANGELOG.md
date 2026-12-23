@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.19.0 | While you type, and for a second after your last letter, a built-in touchpad does nothing, so a resting palm can't click or move the pointer in a pause (the driver gives it back after half a second). *Wait after typing* in Settings › Mouse & touchpad sets it, 0.5 to 2 s. One letter alone, or a shortcut with Ctrl, Alt or Super, doesn't turn it off |
 | 1.18.2 | Your touchpad and mouse settings (tap to click, natural scrolling, speed…) stay after a system update, which makes X add every device again, and a touchpad or mouse you plug in later gets them at once: before you had to press Apply or log in again |
 | 1.18.1 | Storage no longer counts a build made with a project’s own profile (like `target/dist`) as a test build: it’s a release build, so only you tick it |
 | 1.18.0 | Storage says what grew: on *Space* a folder that got 100 MB or more bigger says how much in peach, and at the right since which day, a week or two ago. The sizes are only noted when you open Storage, so it starts a week after the first look |

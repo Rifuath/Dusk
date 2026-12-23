@@ -2030,6 +2030,13 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
     }
     let cy = row(ui, area, &mut y, "Disable while typing", "Ignore the touchpad while you type");
     ui.toggle("dwt", right(area), cy, &mut app.cfg.touchpad.disable_while_typing);
+    if app.cfg.touchpad.disable_while_typing {
+        let cy = row(ui, area, &mut y, "Wait after typing", "How long it stays off after your last letter");
+        let mut tenths = (app.cfg.touchpad.typing_wait * 10.0).round();
+        if ui.stepper("dwtwait", right(area), cy, &mut tenths, 5.0, 20.0, 1.0, &|v| format!("{:.1} s", v / 10.0)) {
+            app.cfg.touchpad.typing_wait = tenths / 10.0;
+        }
+    }
     let cy = row(ui, area, &mut y, "Natural scrolling", "Content follows your fingers, like a phone");
     ui.toggle("tpnatural", right(area), cy, &mut app.cfg.touchpad.natural_scroll);
     let cy = row(ui, area, &mut y, "Pointer speed", "Touchpad");

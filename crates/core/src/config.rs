@@ -239,6 +239,8 @@ pub struct TouchpadConfig {
     pub tap_buttons: String,
     /// Ignore the touchpad while typing.
     pub disable_while_typing: bool,
+    /// … and for this long after your last letter, in seconds (0.5 … 2; the bar sees to it).
+    pub typing_wait: f64,
     /// Content follows your fingers (like a phone).
     pub natural_scroll: bool,
     /// Pointer speed, -1.0 (slow) … 1.0 (fast); 0 = libinput default.
@@ -247,7 +249,7 @@ pub struct TouchpadConfig {
 
 impl Default for TouchpadConfig {
     fn default() -> Self {
-        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), disable_while_typing: true, natural_scroll: false, speed: 0.0 }
+        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), disable_while_typing: true, typing_wait: 1.0, natural_scroll: false, speed: 0.0 }
     }
 }
 
