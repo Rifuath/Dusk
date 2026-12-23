@@ -606,12 +606,14 @@ pub fn du(p: &Path) -> u64 {
     weigh(p).0
 }
 
-/// What's in cargo's build folder: the test builds, and the release builds (its own, and those
-/// for other platforms, which have a folder each).
+/// What's in cargo's build folder: the test builds, and the release builds (its own, those of
+/// a project's own profiles, like `dist`, and those for other platforms, which have a folder
+/// each). Cargo leaves a .cargo-lock in every profile's folder.
 fn rust_parts(target: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let list = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let all = list(target).into_iter().flat_map(|p| if p.join("release").is_dir() { list(&p) } else { vec![p] });
-    all.filter(|p| !p.ends_with("CACHEDIR.TAG")).partition(|p| !p.ends_with("release"))
+    let release = |p: &Path| p.ends_with("release") || !p.ends_with("debug") && p.join(".cargo-lock").exists();
+    let all = list(target).into_iter().flat_map(|p| if !release(&p) && !p.ends_with("debug") && list(&p).iter().any(|c| release(c)) { list(&p) } else { vec![p] });
+    all.filter(|p| !p.ends_with("CACHEDIR.TAG")).partition(|p| !release(p))
 }
 
 /// What can be ticked one by one, biggest first in each cleaner: every project's test builds
@@ -946,6 +948,11 @@ mod tests {
         file("app/dist/arch/target/x86_64-unknown-linux-musl/release/x", &mb);
         file("app/dist/arch/target/x86_64-unknown-linux-musl/debug/x", &mb);
         file("app/dist/arch/target/debug/docs/CACHEDIR.TAG", tag.as_bytes());
+        // a profile of the project's own: what it runs, so not a test build
+        file("app/dist/arch/target/dist/.cargo-lock", b"");
+        file("app/dist/arch/target/dist/x", b"x");
+        file("app/dist/arch/target/debug/.cargo-lock", b"");
+        file("app/dist/arch/target/wasm32-wasip1/dist/.cargo-lock", b"");
         // another tool's, in the same repository
         file("app/out/CACHEDIR.TAG", tag.as_bytes());
         file("app/out/x", &mb);
@@ -955,7 +962,7 @@ mod tests {
         file("app/src/CACHEDIR.TAG", b"something else");
         // the test builds weren't touched for 4 days
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * DAY);
-        for p in ["debug/x", "x86_64-unknown-linux-musl/debug/x", "debug/docs/CACHEDIR.TAG", ".rustc_info.json", "x86_64-unknown-linux-musl/release/x"] {
+        for p in ["debug/x", "x86_64-unknown-linux-musl/debug/x", "debug/docs/CACHEDIR.TAG", "debug/.cargo-lock", ".rustc_info.json", "x86_64-unknown-linux-musl/release/x"] {
             let f = std::fs::File::options().write(true).open(d.join("app/dist/arch/target").join(p)).unwrap();
             f.set_times(std::fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
         }
@@ -965,9 +972,10 @@ mod tests {
         let is: Vec<_> = v.iter().map(|p| (p.name.as_str(), p.kind, p.on, p.again)).collect();
         assert_eq!(is[0], ("app/dist/arch", "test builds", true, true), "unused for 4 days: ticked");
         assert!(is[1..].contains(&("app/dist/arch", "release build", false, false)) && is[1..].contains(&("app", "build folder", false, false)), "{is:?}");
-        let (tests, release) = rust_parts(&s.builds[0]);
-        assert_eq!(release, [d.join("app/dist/arch/target/x86_64-unknown-linux-musl/release")]);
-        assert!(!tests.iter().any(|p| release[0].starts_with(p)), "a release build never goes with the test builds: {tests:?}");
+        let (tests, mut release) = rust_parts(&s.builds[0]);
+        release.sort();
+        assert_eq!(release, ["dist", "wasm32-wasip1/dist", "x86_64-unknown-linux-musl/release"].map(|p| d.join("app/dist/arch/target").join(p)));
+        assert!(tests.contains(&d.join("app/dist/arch/target/debug")) && !tests.iter().any(|p| release.iter().any(|r| r.starts_with(p))), "a release build never goes with the test builds: {tests:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

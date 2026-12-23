@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.18.1 | Storage no longer counts a build made with a project’s own profile (like `target/dist`) as a test build: it’s a release build, so only you tick it |
 | 1.18.0 | Storage says what grew: on *Space* a folder that got 100 MB or more bigger says how much in peach, and at the right since which day, a week or two ago. The sizes are only noted when you open Storage, so it starts a week after the first look |
 | 1.17.0 | *Big files* in Storage also shows the same file twice: files of 10 MB or more in your own folders that are the same to the last byte, with what you’d win. The newest copy goes to the Trash with `x` unless you pick another (`l`), and nothing moves if one of them changed since. The card has *Open* and *Move to Trash* buttons for the mouse |
 | 1.16.0 | In Storage, `x` moves a file or folder to the Trash at once and `u` brings it back, before it deleted for good after a second press. `E` empties the Trash (twice). Your own ticks on *Clean* stay when it looks again, and what’s in the Trash isn’t among the big files |
