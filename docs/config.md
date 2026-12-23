@@ -69,6 +69,7 @@ data_limit_mb = 0    # all devices together, each time it's on (1000 = 1 GB; 0 =
 [touchpad]
 tap_to_click = true
 tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)
+right_click = "corner"      # press the bottom right corner, or "fingers": press with two
 disable_while_typing = true
 typing_wait = 1.0           # … and this long after your last letter, in seconds (0.5 … 2)
 natural_scroll = false

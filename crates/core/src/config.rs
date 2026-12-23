@@ -237,6 +237,9 @@ pub struct TouchpadConfig {
     pub tap_to_click: bool,
     /// What 2- and 3-finger taps do: "lrm" (2 = right, 3 = middle) or "lmr" (2 = middle, 3 = right).
     pub tap_buttons: String,
+    /// Pressing the pad down right-clicks in its bottom right "corner", or with two "fingers"
+    /// anywhere (three = middle).
+    pub right_click: String,
     /// Ignore the touchpad while typing.
     pub disable_while_typing: bool,
     /// … and for this long after your last letter, in seconds (0.5 … 2; the bar sees to it).
@@ -249,7 +252,7 @@ pub struct TouchpadConfig {
 
 impl Default for TouchpadConfig {
     fn default() -> Self {
-        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), disable_while_typing: true, typing_wait: 1.0, natural_scroll: false, speed: 0.0 }
+        TouchpadConfig { tap_to_click: true, tap_buttons: "lrm".into(), right_click: "corner".into(), disable_while_typing: true, typing_wait: 1.0, natural_scroll: false, speed: 0.0 }
     }
 }
 

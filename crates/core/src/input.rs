@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 const TAP: &str = "libinput Tapping Enabled";
 const TAP_MAP: &str = "libinput Tapping Button Mapping Enabled";
+const CLICK: &str = "libinput Click Method Enabled";
 const DWT: &str = "libinput Disable While Typing Enabled";
 const NATURAL: &str = "libinput Natural Scrolling Enabled";
 const SPEED: &str = "libinput Accel Speed";
@@ -62,6 +63,9 @@ pub fn plan(props: &str, tp: &TouchpadConfig, mouse: &MouseConfig) -> Vec<(&'sta
             out.push((TAP, vec![b(tp.tap_to_click)]));
             let lmr = tp.tap_buttons == "lmr";
             out.push((TAP_MAP, vec![b(!lmr), b(lmr)]));
+            // (button areas, clickfinger)
+            let fingers = tp.right_click == "fingers";
+            out.push((CLICK, vec![b(!fingers), b(fingers)]));
             out.push((DWT, vec![b(tp.disable_while_typing)]));
             out.push((NATURAL, vec![b(tp.natural_scroll)]));
             out.push((SPEED, vec![speed(tp.speed)]));
@@ -115,6 +119,7 @@ mod tests {
 \tlibinput Tapping Enabled Default (306):\t0
 \tlibinput Tapping Button Mapping Enabled (309):\t1, 0
 \tlibinput Natural Scrolling Enabled (316):\t0
+\tlibinput Click Method Enabled (360):\t1, 0
 \tlibinput Disable While Typing Enabled (330):\t1
 \tlibinput Accel Speed (322):\t0.000000";
 
@@ -134,8 +139,15 @@ mod tests {
         let get = |n: &str| p.iter().find(|(k, _)| *k == n).map(|(_, v)| v.join(" "));
         assert_eq!(get(TAP).as_deref(), Some("1"));
         assert_eq!(get(TAP_MAP).as_deref(), Some("1 0")); // 1 = left, 2 = right, 3 = middle
+        assert_eq!(get(CLICK).as_deref(), Some("1 0")); // the corner
         assert_eq!(get(DWT).as_deref(), Some("1"));
         assert_eq!(get(SPEED).as_deref(), Some("0.00"));
+    }
+
+    #[test]
+    fn right_click_with_two_fingers() {
+        let p = plan(PAD, &TouchpadConfig { right_click: "fingers".into(), ..Default::default() }, &MouseConfig::default());
+        assert!(p.contains(&(CLICK, vec!["0".to_string(), "1".to_string()])));
     }
 
     #[test]

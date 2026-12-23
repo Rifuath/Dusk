@@ -40,7 +40,8 @@ reloads in place.
   (and gives yours back after). From a terminal: `dusk kb` (the one in use), `dusk kb next`,
   `dusk kb set ara`, `dusk kb list` (every layout).
 - **Mouse & touchpad:** tap to click (one finger = left click, two = right, three = middle;
-  or swap two and three), disable while typing, natural scrolling and pointer speed for the
+  or swap two and three), right-click by pressing the pad down in its bottom right corner or
+  with two fingers (three = middle), disable while typing, natural scrolling and pointer speed for the
   touchpad and for mice. While you type, and for a second after your last letter (*Wait after
   typing*, 0.5 to 2 s), a built-in touchpad does nothing, so a resting palm can't click. One
   letter alone, or a shortcut with Ctrl, Alt or Super, doesn't turn it off. Applied with `xinput` at login, on Apply, and when

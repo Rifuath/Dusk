@@ -2028,6 +2028,8 @@ fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
         let cy = row(ui, area, &mut y, "Two / three finger tap", "The click each tap gives");
         ui.segmented("tapmap", right(area), cy, &mut app.cfg.touchpad.tap_buttons, &[("lrm", "Right / middle"), ("lmr", "Middle / right")]);
     }
+    let cy = row(ui, area, &mut y, "Right-click", "How to press the pad down for it");
+    ui.segmented("rclick", right(area), cy, &mut app.cfg.touchpad.right_click, &[("corner", "Corner"), ("fingers", "Two fingers")]);
     let cy = row(ui, area, &mut y, "Disable while typing", "Ignore the touchpad while you type");
     ui.toggle("dwt", right(area), cy, &mut app.cfg.touchpad.disable_while_typing);
     if app.cfg.touchpad.disable_while_typing {
