@@ -76,7 +76,8 @@
   Release builds, unused packages, system logs and the Trash are only ticked by you. One button
   cleans the ticked ones (it asks first; the password ones share one prompt).
   **Space** walks your home folder like `ncdu`: folders biggest first with a bar for their
-  share, `l` in, `h` out. **Big files** lists everything of 50 MB or more. Both delete with
+  share, `l` in, `h` out; at the right a map of the lit folder, each thing in it as big as its
+  size (a folder that's more than half of it is shown by what's in it). **Big files** lists everything of 50 MB or more. Both delete with
   `x` pressed twice, and `o` shows the item in the file manager; your home folder, `.config`,
   `.local` and your keys can't be deleted from here. Files and folders under 1 MB are one line
   ("16 smaller"). Looking takes about half a second for half a million files.

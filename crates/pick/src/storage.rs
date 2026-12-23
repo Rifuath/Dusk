@@ -1111,18 +1111,113 @@ fn paint_space(cr: &cairo::Context, k: &Kit, st: &St) {
         Entry::Dir(n, _) => {
             let Some(sub) = d.dirs.iter().find(|x| x.name == *n) else { return };
             fact(&format!("{} · last used {}", files(sub.count), ago(sub.used)));
-            for (i, e) in inside(sub).iter().take(10).enumerate() {
-                let cy = 188.0 + i as f64 * ROW1 + ROW1 / 2.0;
-                let (g, c, name) = look_of(e, k);
-                k.i.draw_centered(cr, g, SIDE_X + 8.0, cy, c);
-                let t = human(size_of(e));
-                let tw = k.f.measure(cr, &t).0;
-                k.f.draw(cr, &t, SIDE_R - tw, cy, p.text);
-                k.f.draw_clipped(cr, &name, SIDE_X + 28.0, cy, SIDE_R - tw - 12.0 - SIDE_X - 28.0, p.subtext1);
-            }
+            paint_map(cr, k, sub, (SIDE_X, 188.0, SIDE_R - SIDE_X, SIDE.1 + SIDE.3 - 12.0 - 188.0));
         }
         Entry::File(n, _) => drop(fact(&format!("{}/{n}", tilde(&st.cwd)))),
         Entry::Small(..) => drop(fact("Files and folders under 1 MB each. o shows them in Files.")),
+    }
+}
+
+/// Blocks in a map, at most; what's smaller is one block, "the rest".
+const BLOCKS: usize = 12;
+
+/// The blocks of a folder's map, biggest first. A folder that's more than half of it is shown by
+/// what's in it, or the map would be one block: "share/pnpm" and "share/nodejs", not "share".
+fn blocks(d: &Dir) -> Vec<Entry> {
+    fn add<'a>(d: &'a Dir, at: &str, to: &mut Vec<(Entry, Option<&'a Dir>)>) {
+        to.extend(d.dirs.iter().map(|x| (Entry::Dir(format!("{at}{}", x.name), x.size), Some(x))));
+        to.extend(d.files.iter().map(|(n, s)| (Entry::File(format!("{at}{n}"), *s), None)));
+        to.sort_by_key(|e| std::cmp::Reverse(size_of(&e.0)));
+    }
+    let (mut v, mut rest) = (vec![], d.small);
+    add(d, "", &mut v);
+    while let Some((Entry::Dir(name, size), Some(sub))) = v.first() {
+        if size * 2 <= d.size || sub.dirs.is_empty() && sub.files.is_empty() {
+            break;
+        }
+        let (at, sub) = (format!("{name}/"), *sub);
+        v.remove(0);
+        rest = (rest.0 + sub.small.0, rest.1 + sub.small.1);
+        add(sub, &at, &mut v);
+    }
+    for (e, _) in v.drain(BLOCKS.min(v.len())..) {
+        rest = (rest.0 + 1, rest.1 + size_of(&e));
+    }
+    let mut v: Vec<Entry> = v.into_iter().map(|e| e.0).collect();
+    if rest.1 > 0 {
+        v.push(Entry::Small(rest.0, rest.1));
+    }
+    v
+}
+
+/// Fill a box with blocks as big as `sizes`, as square as they get: rows along the shorter side,
+/// each taking blocks for as long as that makes them squarer.
+fn treemap(sizes: &[u64], (mut x, mut y, mut w, mut h): (f64, f64, f64, f64)) -> Vec<(f64, f64, f64, f64)> {
+    let k = w * h / (sizes.iter().sum::<u64>() as f64).max(1.0);
+    let areas: Vec<f64> = sizes.iter().map(|&s| s as f64 * k).collect();
+    // how far from square the worst block of a row is
+    let worst = |row: &[f64], side: f64| {
+        let deep = row.iter().sum::<f64>() / side;
+        row.iter().map(|a| (a / deep / deep).max(deep * deep / a)).fold(0.0, f64::max)
+    };
+    let (mut out, mut i) = (vec![], 0);
+    while i < areas.len() {
+        let side = w.min(h);
+        let mut n = 1;
+        while i + n < areas.len() && worst(&areas[i..=i + n], side) <= worst(&areas[i..i + n], side) {
+            n += 1;
+        }
+        let deep = areas[i..i + n].iter().sum::<f64>() / side;
+        let mut at = 0.0;
+        for a in &areas[i..i + n] {
+            let long = a / deep;
+            out.push(if w >= h { (x, y + at, deep, long) } else { (x + at, y, long, deep) });
+            at += long;
+        }
+        if w >= h {
+            (x, w) = (x + deep, w - deep);
+        } else {
+            (y, h) = (y + deep, h - deep);
+        }
+        i += n;
+    }
+    out
+}
+
+/// What's in a folder, drawn to size.
+fn paint_map(cr: &cairo::Context, k: &Kit, d: &Dir, at: (f64, f64, f64, f64)) {
+    let p = &k.p;
+    let v = blocks(d);
+    if matches!(v[..], [] | [Entry::Small(..)]) {
+        k.s.draw_wrapped(cr, "Nothing in it is 1 MB or more.", (at.0, at.1), (at.2, 45.0), k.quiet);
+        return;
+    }
+    let sizes: Vec<u64> = v.iter().map(size_of).collect();
+    for (e, (x, y, w, h)) in v.iter().zip(treemap(&sizes, at)) {
+        let (c, name) = match e {
+            Entry::Dir(n, _) => (p.blue.mix(p.base, 0.74), n.as_str()),
+            Entry::File(n, _) => (p.sky.mix(p.base, 0.78), n.as_str()),
+            Entry::Small(..) => (p.surface0, "the rest"),
+        };
+        // 2 px between the blocks, none around them
+        let (x1, y1) = (if x > at.0 + 0.5 { x + 1.0 } else { x }, if y > at.1 + 0.5 { y + 1.0 } else { y });
+        let (x2, y2) = (if x + w < at.0 + at.2 - 0.5 { x + w - 1.0 } else { x + w }, if y + h < at.1 + at.3 - 0.5 { y + h - 1.0 } else { y + h });
+        let (bw, bh) = (x2 - x1, y2 - y1);
+        if bw < 2.0 || bh < 2.0 {
+            continue;
+        }
+        fill_rounded(cr, x1, y1, bw, bh, 6.0f64.min(bw / 2.0).min(bh / 2.0), c);
+        if bw < 48.0 || bh < 20.0 {
+            continue;
+        }
+        // the whole way to it when that fits, else its own name
+        let short = name.rsplit('/').next().unwrap_or(name);
+        let t = if k.sb.measure(cr, name).0 <= bw - 16.0 { name } else { short };
+        let two = bh >= 40.0;
+        k.sb.draw_clipped(cr, t, x1 + 8.0, if two { y1 + 15.0 } else { y1 + bh / 2.0 }, bw - 14.0, p.text);
+        if two {
+            k.s.draw_clipped(cr, &human(size_of(e)), x1 + 8.0, y1 + 30.0, bw - 14.0, p.subtext0);
+        }
     }
 }
 
@@ -1242,6 +1337,30 @@ mod tests {
         (st.sel[0], st.side) = (0, true);
         st.relit(|st| st.parts.clear());
         assert!(!st.side);
+    }
+
+    #[test]
+    fn map_is_to_size() {
+        let at = (10.0, 20.0, 356.0, 368.0);
+        for sizes in [&[3462, 2747, 980, 572, 293, 200, 185, 77, 139][..], &[5], &[1, 1, 1, 1], &[1_000_000, 1], &[]] {
+            let v = treemap(sizes, at);
+            let (all, sum) = (at.2 * at.3, sizes.iter().sum::<u64>() as f64);
+            assert_eq!(v.len(), sizes.len());
+            for (i, (&(x, y, w, h), &s)) in v.iter().zip(sizes).enumerate() {
+                assert!((w * h - all * s as f64 / sum).abs() < 0.01, "as big as its size");
+                assert!(x >= at.0 - 0.01 && y >= at.1 - 0.01 && x + w <= at.0 + at.2 + 0.01 && y + h <= at.1 + at.3 + 0.01, "inside the box");
+                for &(a, b, c, d) in &v[..i] {
+                    assert!(x + 0.01 >= a + c || a + 0.01 >= x + w || y + 0.01 >= b + d || b + 0.01 >= y + h, "no two overlap");
+                }
+            }
+        }
+        // what's more than half is shown by what's in it, and nothing gets lost
+        let st = some();
+        let local = st.scan.as_ref().unwrap().root.at(&[".local".into()]).unwrap();
+        let v = blocks(local);
+        assert!(matches!(&v[0], Entry::Dir(n, _) if n == "share/pnpm"), "not one big `share`");
+        assert!(v.iter().any(|e| matches!(e, Entry::Dir(n, _) if n == "bin")));
+        assert_eq!(v.iter().map(size_of).sum::<u64>(), 8655 * 1_000_000);
     }
 
     #[test]
