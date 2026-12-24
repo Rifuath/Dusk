@@ -249,6 +249,9 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
         on_btn: false,
     };
     st.refilter();
+    // the bell on the bar starts counting again
+    notes::mark_seen(&file());
+    sys::poke_bar();
     let enabled = cfg.panels.notify_history && cfg.panels.notifications;
 
     let mon = {

@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.23.0 | A bell in the bar’s clock: a click opens the notification history, which only had a key before. When notifications came while Do not disturb was on or the screen was locked, it turns peach and says how many, until you open the history. On a bar that’s too full it goes. (The first of seven changes to the bar and its popups) |
 | 1.22.0 | Swipe with three fingers on the touchpad: left goes to the next workspace on that monitor, right to the one before, up opens the window switcher. One step per swipe; the switch is in Settings › Mouse & touchpad |
 | 1.21.0 | Scroll speed for the touchpad: Settings › Mouse & touchpad › *Scroll speed*, 30 to 150 % of the driver's own (it goes no faster) |
 | 1.20.0 | Right-click by pressing the touchpad down with two fingers, anywhere on it, instead of finding its bottom right corner: Settings › Mouse & touchpad › *Right-click*. Three fingers are a middle click then. It stays on *Corner* until you change it |

@@ -65,6 +65,8 @@ enum Msg {
     Tray(Vec<tray::Item>),
     /// Waiting updates and whether there's Arch news to read first.
     Updates(usize, bool),
+    /// Notifications missed since Notifications was last opened.
+    Missed(usize),
     /// A package job running in the background: (what to show, waiting for an answer); and it
     /// and the transfers as the context pill shows them.
     Pkg(Option<(String, bool)>, Vec<now::Thing>),
@@ -160,6 +162,7 @@ struct State {
     tray: Vec<tray::Item>,
     /// (updates waiting, unread Arch news)
     updates: (usize, bool),
+    missed: usize,
     /// The package job running now (dusk-pkg), if any.
     pkg: Option<(String, bool)>,
     /// That job and files on their way; timers and reminders.
@@ -433,6 +436,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
         Msg::Drives(d) => replace(&mut st.drives, d),
         Msg::Tray(t) => replace(&mut st.tray, t),
         Msg::Updates(n, news) => replace(&mut st.updates, (n, news)),
+        Msg::Missed(n) => replace(&mut st.missed, n),
         Msg::Pkg(j, things) => replace(&mut st.pkg, j) | replace(&mut st.jobs, things),
         Msg::Now(p) => replace(&mut st.plans, p),
         Msg::ShelfSaid => st.shelf.as_ref().is_some_and(|t| t.what == now::What::Kept) && replace(&mut st.shelf, None),
@@ -1034,6 +1038,9 @@ fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64, ctx: bool) {
         let bus = sysbus::SysBus::connect();
         let mut fast_left = 0u32;
         let mut warned = (String::new(), 101u8);
+        let notes = sys::cache_dir().join("notes");
+        let changed = || [notes.clone(), notes.with_extension("seen")].map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
+        let mut counted = None;
         loop {
             let wifi = if has_nm { bus.as_ref().and_then(|b| b.wifi()).or_else(|| Some(sys::wifi_status())) } else { None };
             let bt = match &bus {
@@ -1047,6 +1054,14 @@ fn spawn_slow(tx: Sender<Msg>, poke: Receiver<()>, every: u64, ctx: bool) {
             // the session (a start or an end pokes the bar, so it shows at once)
             if ctx && tx.send(Msg::Ctx(ctx_show())).is_err() {
                 break;
+            }
+            // the notifications are read again only when something came or was seen
+            let now = changed();
+            if counted.as_ref() != Some(&now) {
+                counted = Some(now);
+                if tx.send(Msg::Missed(dusk_core::notes::missed(&notes))).is_err() {
+                    break;
+                }
             }
             // After a picker opens / brightness scroll, re-check quickly a few times.
             let wait = if fast_left > 0 {
@@ -1242,8 +1257,9 @@ enum Look {
     Icon { icon: String, fg: Rgb, on: bool },
     /// Calm status pill: (glyph, colour, text after it, what clicking it does).
     Status(Vec<(String, Rgb, String, Action)>),
-    /// Calm clock: a dim date, then the time in bold.
-    Clock { date: String, time: String },
+    /// Calm clock: the bell (with how many notifications you missed; None: no history to open),
+    /// a dim date, then the time in bold.
+    Clock { missed: Option<usize>, date: String, time: String },
     /// The nakaiy a day is in: a star (each is named after some) in a ring that fills over its
     /// days, and its name in Dhivehi (`named`; without, on a bar that's too full).
     Nakaiy { span: Span, day: NaiveDate, named: bool },
@@ -1559,7 +1575,7 @@ impl Bar {
                 let today = Local::now().date_naive();
                 (Look::Nakaiy { span: nakaiy(today), day: today, named: true }, Some(Action::Picker("clock nakaiy")))
             }
-            "clock" if calm => (Look::Clock { date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
+            "clock" if calm => (Look::Clock { missed: (self.cfg.panels.notifications && self.cfg.panels.notify_history).then_some(st.missed), date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
             "screenshot" => (button(icons::SCREENSHOT, p.sky), Some(Action::Picker("screenshot"))),
             "eyedropper" => (button(icons::EYEDROPPER, p.pink), Some(Action::Picker("color"))),
@@ -1647,7 +1663,7 @@ impl Bar {
                 let inner: f64 = items.iter().map(|(g, _, t, _)| self.icon.measure(cr, g).0 + if t.is_empty() { 0.0 } else { 5.0 + self.font.measure(cr, t).0 }).sum();
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
-            Look::Clock { date, time } => 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
+            Look::Clock { missed, date, time } => missed.map_or(0.0, |n| self.bell_width(cr, n)) + 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
             Look::Nakaiy { named: false, .. } => 26.0,
             Look::Nakaiy { span: s, .. } => PILL_TEXT + self.dhivehi.measure(cr, NAKAIY[s.i].dhivehi).0 + 11.0,
             Look::Context { name, quiet, .. } => {
@@ -1669,6 +1685,11 @@ impl Bar {
                 (if *skip { 3.0 } else { 1.0 }) * (ph - 2.0) + 16.0 + if title > 0.0 { 10.0 + title } else { 0.0 }
             }
         }
+    }
+
+    /// The bell in the clock and its number, up to where the date's own room starts.
+    fn bell_width(&self, cr: &cairo::Context, missed: usize) -> f64 {
+        10.0 + self.icon.measure(cr, icons::BELL).0 + if missed > 0 { 5.0 + self.bold.measure(cr, &missed.to_string()).0 } else { 0.0 }
     }
 
     /// The context pill while something runs: the first cell's width, its snooze button's
@@ -1806,8 +1827,19 @@ impl Bar {
                     cx += STATUS_GAP;
                 }
             }
-            Look::Clock { date, time } => {
+            Look::Clock { missed, date, time } => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
+                let mut x = x;
+                if let Some(n) = missed {
+                    let bw = self.bell_width(cr, *n);
+                    let gw = self.icon.draw(cr, icons::BELL, x + 10.0, cy, if *n > 0 { p.peach } else { p.subtext0 });
+                    if *n > 0 {
+                        self.bold.draw(cr, &n.to_string(), x + 10.0 + gw + 5.0, cy, p.text);
+                    }
+                    // before the pill's own: the first one found is clicked
+                    hits.push(Hit { x0: x, x1: x + bw + 6.0, action: Action::Picker("notes") });
+                    x += bw;
+                }
                 let dw = self.font.draw(cr, date, x + 12.0, cy, if self.quiet() { p.overlay2 } else { p.sky });
                 self.bold.draw(cr, time, x + 12.0 + dw + 8.0, cy, p.text);
             }
@@ -2054,12 +2086,17 @@ impl Bar {
             }
             let (left, total_l) = lay(mods);
             let center_start = mid.max(total_l + 2.0 * GAP);
-            // still too much: the nakaiy keeps just its ring
-            if center_start + total + GAP > right_start {
+            // still too much: the nakaiy keeps just its ring, then the bell goes
+            for bell in [true, false] {
+                if center_start + total + GAP <= right_start {
+                    break;
+                }
                 let mut mods: Vec<_> = right.into_iter().map(|(l, a, _, _)| (l, a)).collect();
                 for (l, _) in mods.iter_mut() {
-                    if let Look::Nakaiy { named, .. } = l {
-                        *named = false;
+                    match l {
+                        Look::Nakaiy { named, .. } => *named = false,
+                        Look::Clock { missed, .. } if !bell => *missed = None,
+                        _ => {}
                     }
                 }
                 let (less, total_r) = lay(mods);
@@ -2537,6 +2574,7 @@ mod tests {
                     vol: Some((200, false)),
                     bat: Some(Battery { percent: 100, charging: true }),
                     kb: "us".into(),
+                    missed: [0, 2, 14][i % 3],
                     ..State::default()
                 };
                 let surf = bar.compose(&st).unwrap();

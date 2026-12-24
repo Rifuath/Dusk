@@ -242,6 +242,18 @@ pub fn mark_missed(path: &Path, key: &str) -> std::io::Result<()> {
     }
 }
 
+/// Notifications was opened now: what was missed until here has been seen.
+pub fn mark_seen(path: &Path) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let _ = std::fs::write(path.with_extension("seen"), now.to_string());
+}
+
+/// How many were missed since Notifications was last opened (the bell on the bar).
+pub fn missed(path: &Path) -> usize {
+    let seen: u64 = std::fs::read_to_string(path.with_extension("seen")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    load(path).iter().filter(|n| n.missed && n.ms > seen).count()
+}
+
 /// Display order: apps by their newest notification, each app's notifications newest first.
 /// Returns indices into `notes`.
 pub fn grouped(notes: &[Note], keep: impl Fn(&Note) -> bool) -> Vec<usize> {
@@ -337,6 +349,21 @@ mod tests {
         mark_missed(&p, "").unwrap();
         let all = load(&p);
         assert_eq!(all.iter().map(|n| (n.ms, n.missed)).collect::<Vec<_>>(), [(9, false), (2, true)]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn missed_until_seen() {
+        let p = std::env::temp_dir().join(format!("dusk-notes-seen-{}", std::process::id()));
+        let _ = std::fs::remove_file(p.with_extension("seen"));
+        let miss = |ms, id| Note { missed: true, ..n(ms, 1, id, "a", "x") };
+        save(&p, &[miss(1, 1), n(2, 1, 2, "a", "shown"), miss(3, 3)]).unwrap();
+        assert_eq!(missed(&p), 2);
+        mark_seen(&p);
+        assert_eq!(missed(&p), 0);
+        append(&p, &miss(u64::MAX, 4)).unwrap();
+        assert_eq!(missed(&p), 1);
+        let _ = std::fs::remove_file(p.with_extension("seen"));
         let _ = std::fs::remove_file(&p);
     }
 
