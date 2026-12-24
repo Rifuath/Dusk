@@ -181,8 +181,8 @@ impl Bar {
                     say(format!("{} {}{}", t.value, t.text, t.tail).trim(), "dusk-pick now", "Click: timers and reminders · right-click: contexts")
                 }
                 "shelf" => say("The shelf", "dusk-pick shelf", "Files you're carrying somewhere"),
-                "monitor cpu" => say(format!("CPU {} %", st.cpu), "dusk-pick monitor", "Click: what's using it"),
-                "monitor memory" => say(format!("Memory {} %", st.mem_pct), "dusk-pick monitor", format!("{} in use · click: by what", st.mem)),
+                "monitor cpu" => say(format!("CPU {} %", st.cpu), "dusk-pick monitor", if st.cpu >= 90 { "Very busy · click: what's using it" } else { "Click: what's using it" }),
+                "monitor memory" => say(format!("Memory {} %", st.mem_pct), "dusk-pick monitor", format!("{}{} in use · click: by what", if st.mem_pct >= 90 { "Nearly full: " } else { "" }, st.mem)),
                 "storage" => {
                     let gb = |b: u64| format!("{:.0} GB", b as f64 / 1e9);
                     say("Storage", "dusk-pick storage", sys::disk_space("/").map(|(free, total)| format!("{} of {} free", gb(free), gb(total))).unwrap_or_default())
@@ -196,7 +196,10 @@ impl Bar {
                     let s = nakaiy(today);
                     say(NAKAIY[s.i].name, "", format!("Nakaiy · day {} of {}", s.day(today), s.len))
                 }
-                "notes" => say("Notifications", "dusk-notify focus", if st.missed > 0 { format!("{} missed", st.missed) } else { "None missed".into() }),
+                "notes" => say("Notifications", "dusk-notify focus", {
+                    let missed = if st.missed > 0 { format!("{} missed", st.missed) } else { "None missed".into() };
+                    if st.dnd { format!("Do not disturb is on · {missed}") } else { missed }
+                }),
                 "updates" => {
                     let (n, news) = st.updates;
                     say(format!("{n} update{}", if n == 1 { "" } else { "s" }), "dusk-pick updates", if news { "Arch news to read first" } else { "Click: see and install them" })

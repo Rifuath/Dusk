@@ -1086,6 +1086,7 @@ fn activate(st: &mut State, it: Item, tx: &Sender<Msg>) -> Press {
                 let _ = std::fs::write(&f, "");
             }
             st.dnd = !st.dnd;
+            sys::poke_bar();
         }
         Item::Awake => {
             st.awake = !st.awake;

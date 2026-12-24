@@ -48,6 +48,9 @@ pub const CAMERA: &str = "\u{f0100}"; // camera
 /// What the context pill says while something runs.
 pub const TIMER: &str = "\u{f051b}";
 pub const BELL: &str = "\u{f009a}";
+pub const BELL_OFF: &str = "\u{f009b}";
+/// Nearly full.
+pub const ALERT: &str = dusk_core::ui::G_ALERT;
 pub const SCHOOL: &str = "\u{f0474}";
 pub const SHELF: &str = "\u{f0120}";
 pub const SEND: &str = "\u{f048a}";

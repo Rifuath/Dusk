@@ -109,6 +109,9 @@ file manager, mounting it first if needed; right-click asks, then ejects it so i
 Mounting and ejecting from the bar use `udisks2` (installed by `dusk install`). The `drives`
 module is added on its own; list it in a section to put it somewhere else.
 
+No warning is only a colour: an app in the background that wants you gets a `!`, updates with Arch news
+to read first say `news`, and the bell is crossed out while Do not disturb is on.
+
 The bar has two styles. Switch between them in Settings → Top bar, or with `style` under `[bar]`:
 
 - **Calm** (the default) draws the same modules more quietly:
@@ -122,7 +125,7 @@ The bar has two styles. Switch between them in Settings → Top bar, or with `st
     pointer. Power is the one coloured button.
   - The clock shows the bell, the date and the time.
   - CPU, RAM and disk free share one **system pill**, quiet until they're high: orange above
-    70 % CPU / 80 % RAM / 90 % disk, red near the top.
+    70 % CPU / 80 % RAM / 90 % disk; near the top a warning sign and a bold figure on red.
 - **Colourful** gives every module its own colour: pills with an icon cell tinted in that
   colour, buttons as soft tints of theirs, a launcher icon per colour. Everything lights up
   under the pointer, workspaces and window icons one by one.

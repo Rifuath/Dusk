@@ -167,6 +167,8 @@ struct State {
     /// (updates waiting, unread Arch news)
     updates: (usize, bool),
     missed: usize,
+    /// Do not disturb is on.
+    dnd: bool,
     /// The package job running now (dusk-pkg), if any.
     pkg: Option<(String, bool)>,
     /// That job and files on their way; timers and reminders.
@@ -462,7 +464,7 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
             let cafe = sys::caffeine_file().exists();
             // the keyboard language can be switched with the keys or `dusk kb`
             let kb = dusk_core::keyboard::current();
-            replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe) | replace(&mut st.kb, kb)
+            replace(&mut st.dnd, sys::dnd_file().exists()) | replace(&mut st.wifi, w) | replace(&mut st.bat, b) | replace(&mut st.bt, bt) | replace(&mut st.light, l) | replace(&mut st.caffeine, cafe) | replace(&mut st.kb, kb)
         }
         Msg::Volume(v) => replace(&mut st.vol, v),
         Msg::Light(l) => replace(&mut st.light, l),
@@ -1297,8 +1299,9 @@ struct Bar {
 /// What a module looks like.
 #[derive(Clone)]
 enum Look {
-    /// Two-tone pill: coloured icon cell + value cell.
-    Pill { icon: String, color: Rgb, text: String },
+    /// Two-tone pill: coloured icon cell + value cell. `sign`: what it warns of, never by colour
+    /// alone: "!" in a circle, or a word.
+    Pill { icon: String, color: Rgb, text: String, sign: &'static str },
     /// Square button: glyph `fg` on `bg`.
     Button { icon: String, bg: Rgb, fg: Rgb },
     /// Full-height block at the bar's edge (calm: a rounded pill).
@@ -1488,7 +1491,7 @@ impl Bar {
                         (true, true) => p.subtext0,
                         (true, false) => p.teal,
                     };
-                    (Look::Pill { icon: drive_icon(d).into(), color: c, text: truncate(&d.label(), 14) }, Some(Action::Drive(d.dev.clone())))
+                    (Look::Pill { icon: drive_icon(d).into(), color: c, text: truncate(&d.label(), 14), sign: "" }, Some(Action::Drive(d.dev.clone())))
                 })
                 .collect(),
             _ => self.look(name, st).into_iter().collect(),
@@ -1499,7 +1502,8 @@ impl Bar {
         let p = &self.pal;
         let calm = self.calm();
         let quiet = self.quiet();
-        let pill = |icon: &str, color: Rgb, text: String| Look::Pill { icon: icon.to_string(), color, text };
+        let signed = |icon: &str, color: Rgb, text: String, sign: &'static str| Look::Pill { icon: icon.to_string(), color, text, sign };
+        let pill = |icon: &str, color: Rgb, text: String| signed(icon, color, text, "");
         // calm colours: every icon the same quiet colour unless its state says otherwise
         let tint = |rainbow: Rgb, state: Option<Rgb>| state.unwrap_or(if quiet { p.subtext0 } else { rainbow });
         // utility buttons: a plain glyph (in its own colour when colourful)
@@ -1531,23 +1535,23 @@ impl Bar {
                 let (text, asking) = st.pkg.clone()?;
                 (pill(icons::PKG_JOB, if asking { p.peach } else { tint(p.sky, Some(p.accent)) }, text), Some(Action::Picker("packages")))
             }
-            // updates waiting: how many; peach when there's Arch news to read first
+            // updates waiting: how many; peach and the word when there's Arch news to read first
             "updates" => {
                 let (n, news) = st.updates;
                 if n == 0 && !news {
                     return None;
                 }
-                (pill(icons::UPDATES, if news { p.peach } else { tint(p.green, None) }, n.to_string()), Some(Action::Picker("updates")))
+                (signed(icons::UPDATES, if news { p.peach } else { tint(p.green, None) }, if n == 0 { String::new() } else { n.to_string() }, if news { "news" } else { "" }), Some(Action::Picker("updates")))
             }
-            // one icon for the apps running in the background, with how many; peach when one
-            // wants attention. The list (and their menus) is a popup.
+            // one icon for the apps running in the background, with how many; peach and a "!" when
+            // one wants attention. The list (and their menus) is a popup.
             "tray" => {
                 let n = st.tray.iter().filter(|t| t.status != "Passive").count();
                 if n == 0 {
                     return None;
                 }
                 let attention = st.tray.iter().any(|t| t.status == "NeedsAttention");
-                (pill(icons::TRAY, if attention { p.peach } else { tint(p.lavender, None) }, n.to_string()), Some(Action::Picker("tray")))
+                (signed(icons::TRAY, if attention { p.peach } else { tint(p.lavender, None) }, n.to_string(), if attention { "!" } else { "" }), Some(Action::Picker("tray")))
             }
             "workspaces" => {
                 if st.ws.is_empty() {
@@ -1626,7 +1630,7 @@ impl Bar {
                 let today = Local::now().date_naive();
                 (Look::Nakaiy { span: nakaiy(today), day: today, named: true }, Some(Action::Picker("clock nakaiy")))
             }
-            "clock" if calm => (Look::Clock { missed: (self.cfg.panels.notifications && self.cfg.panels.notify_history).then_some(st.missed), date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
+            "clock" if calm => (Look::Clock { missed: (st.dnd || self.cfg.panels.notifications && self.cfg.panels.notify_history).then_some(st.missed), date: Local::now().format("%a %-d").to_string(), time: st.clock.clone() }, Some(Action::Picker("clock"))),
             "clock" => (pill(icons::CLOCK, p.sky, st.clock.clone()), Some(Action::Picker("clock"))),
             "screenshot" => (button(icons::SCREENSHOT, p.sky), Some(Action::Picker("screenshot"))),
             "eyedropper" => (button(icons::EYEDROPPER, p.pink), Some(Action::Picker("color"))),
@@ -1638,22 +1642,24 @@ impl Bar {
         })
     }
 
-    /// The calm system pill: CPU, memory used and disk free, quiet unless they're high.
+    /// The calm system pill: CPU, memory used and disk free, quiet unless they're high. Nearly
+    /// full, the icon is a warning sign (`paint` makes the figure bold on red then).
     fn sys_items(&self, st: &State) -> Vec<(String, Rgb, String, Action)> {
         let p = &self.pal;
         // quiet unless high; colourful: CPU pink, memory green, disk peach
         let warn = |v: u8, hi: u8, top: u8, own: Rgb| if v >= top { p.red } else if v >= hi { p.peach } else if self.quiet() { p.subtext0 } else { own };
+        let icon = |v: u8, top: u8, own: &str| (if v >= top { icons::ALERT } else { own }).to_string();
         let names = |n: &str| self.cfg.bar.left.iter().chain(&self.cfg.bar.center).chain(&self.cfg.bar.right).any(|x| x == n);
         let mut v = vec![];
         if names("cpu") {
             // always room for two digits: the pill is centred, so it would move with each one
-            v.push((icons::CPU.to_string(), warn(st.cpu, 70, 90, p.pink), format!("{:<3}", format!("{}%", st.cpu)), Action::Picker("monitor cpu")));
+            v.push((icon(st.cpu, 90, icons::CPU), warn(st.cpu, 70, 90, p.pink), format!("{:<3}", format!("{}%", st.cpu)), Action::Picker("monitor cpu")));
         }
         if names("mem") {
-            v.push((icons::MEM.to_string(), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), Action::Picker("monitor memory")));
+            v.push((icon(st.mem_pct, 90, icons::MEM), warn(st.mem_pct, 80, 90, p.green), st.mem.clone(), Action::Picker("monitor memory")));
         }
         if names("disk") {
-            v.push((icons::DISK.to_string(), warn(st.disk_pct, 90, 95, p.peach.mix(p.yellow, 0.5)), st.disk.clone(), Action::Picker("storage")));
+            v.push((icon(st.disk_pct, 95, icons::DISK), warn(st.disk_pct, 90, 95, p.peach.mix(p.yellow, 0.5)), st.disk.clone(), Action::Picker("storage")));
         }
         v
     }
@@ -1707,14 +1713,14 @@ impl Bar {
     fn width(&self, cr: &cairo::Context, l: &Look, st: &State) -> f64 {
         let (_, ph, _) = self.geom();
         match l {
-            Look::Pill { icon, text, .. } if self.calm() => 10.0 + self.icon.measure(cr, icon).0 + 7.0 + self.font.measure(cr, text).0 + 11.0,
+            Look::Pill { icon, text, sign, .. } if self.calm() => 10.0 + self.icon.measure(cr, icon).0 + 7.0 + self.font.measure(cr, text).0 + self.sign_width(cr, text, sign) + 11.0,
             Look::Pill { icon: _, text, .. } => ph + 4.0 + 10.0 + self.font.measure(cr, text).0 + 10.0,
             Look::Button { .. } | Look::Icon { .. } => ph + 4.0,
             Look::Status(items) => {
                 let inner: f64 = items.iter().map(|(g, _, t, _)| self.icon.measure(cr, g).0 + if t.is_empty() { 0.0 } else { 5.0 + self.font.measure(cr, t).0 }).sum();
                 (12.0 + inner + STATUS_GAP * (items.len() as f64 - 1.0).max(0.0) + 12.0).max(ph + 4.0)
             }
-            Look::Clock { missed, date, time } => missed.map_or(0.0, |n| self.bell_width(cr, n)) + 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
+            Look::Clock { missed, date, time } => missed.map_or(0.0, |n| self.bell_width(cr, bell(st), n)) + 12.0 + self.font.measure(cr, date).0 + 8.0 + self.bold.measure(cr, time).0 + 12.0,
             Look::Nakaiy { named: false, .. } => 26.0,
             Look::Nakaiy { span: s, .. } => PILL_TEXT + self.dhivehi.measure(cr, NAKAIY[s.i].dhivehi).0 + 11.0,
             Look::Context { name, quiet, .. } => {
@@ -1739,8 +1745,18 @@ impl Bar {
     }
 
     /// The bell in the clock and its number, up to where the date's own room starts.
-    fn bell_width(&self, cr: &cairo::Context, missed: usize) -> f64 {
-        10.0 + self.icon.measure(cr, icons::BELL).0 + if missed > 0 { 5.0 + self.bold.measure(cr, &missed.to_string()).0 } else { 0.0 }
+    fn bell_width(&self, cr: &cairo::Context, bell: &str, missed: usize) -> f64 {
+        10.0 + self.icon.measure(cr, bell).0 + if missed > 0 { 5.0 + self.bold.measure(cr, &missed.to_string()).0 } else { 0.0 }
+    }
+
+    /// What a pill's sign takes after its text, with the gap before it.
+    fn sign_width(&self, cr: &cairo::Context, text: &str, sign: &str) -> f64 {
+        let gap = if text.is_empty() { 0.0 } else { 6.0 };
+        match sign {
+            "" => 0.0,
+            "!" => gap + 14.0,
+            word => gap + self.bold.measure(cr, word).0,
+        }
     }
 
     /// The context pill while something runs: the first cell's width, its snooze button's
@@ -1757,9 +1773,13 @@ impl Bar {
 
     /// The soft circle behind the pill's icon.
     fn dot(&self, cr: &cairo::Context, cx: f64, cy: f64, c: Rgb) {
+        self.dot_of(cr, cx, cy, 9.0, c);
+    }
+
+    fn dot_of(&self, cr: &cairo::Context, cx: f64, cy: f64, r: f64, c: Rgb) {
         x::set(cr, c);
         cr.new_sub_path();
-        cr.arc(cx, cy, 9.0, 0.0, std::f64::consts::TAU);
+        cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
     }
 
@@ -1780,10 +1800,21 @@ impl Bar {
         let calm = self.calm();
         let cell = if hot { p.surface1 } else { p.surface0 };
         match l {
-            Look::Pill { icon, color, text } if calm => {
+            Look::Pill { icon, color, text, sign } if calm => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
                 let gw = self.icon.draw(cr, icon, x + 10.0, cy, *color);
-                self.font.draw(cr, text, x + 10.0 + gw + 7.0, cy, p.text);
+                let tx = x + 10.0 + gw + 7.0;
+                let tx = tx + self.font.draw(cr, text, tx, cy, p.text) + self.sign_width(cr, text, sign);
+                match *sign {
+                    "" => {}
+                    "!" => {
+                        self.dot_of(cr, tx - 7.0, cy, 7.0, *color);
+                        self.bold.sized(0.85).draw_centered(cr, "!", tx - 7.0, cy, p.crust);
+                    }
+                    word => {
+                        self.bold.draw(cr, word, tx - self.bold.measure(cr, word).0, cy, *color);
+                    }
+                }
             }
             Look::Nakaiy { span: s, day, named } => {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
@@ -1864,6 +1895,12 @@ impl Bar {
                 let mut cx = x + 12.0;
                 for (g, c, t, a) in items {
                     let start = cx;
+                    let full = g == icons::ALERT;
+                    let f = if full { &self.bold } else { &self.font };
+                    if full {
+                        let iw = self.icon.measure(cr, g).0 + 5.0 + f.measure(cr, t.trim_end()).0;
+                        fill_rounded(cr, cx - 5.0, pad + 3.0, iw + 10.0, ph - 6.0, (r - 2.0).max(2.0), c.mix(cell, 0.7));
+                    }
                     if g == icons::WIFI {
                         // (as wide as the glyph, with the signal in its arcs)
                         let (w, signal) = (self.icon.measure(cr, g).0, st.wifi.as_ref().map_or(0, |w| w.signal));
@@ -1873,7 +1910,7 @@ impl Bar {
                         cx += self.icon.draw(cr, g, cx, cy, *c);
                     }
                     if !t.is_empty() {
-                        cx += 5.0 + self.font.draw(cr, t, cx + 5.0, cy, p.text);
+                        cx += 5.0 + f.draw(cr, t, cx + 5.0, cy, p.text);
                     }
                     hits.push(Hit { x0: start - STATUS_GAP / 2.0, x1: cx + STATUS_GAP / 2.0, action: a.clone() });
                     cx += STATUS_GAP;
@@ -1883,8 +1920,8 @@ impl Bar {
                 fill_rounded(cr, x, pad, w, ph, r, cell);
                 let mut x = x;
                 if let Some(n) = missed {
-                    let bw = self.bell_width(cr, *n);
-                    let gw = self.icon.draw(cr, icons::BELL, x + 10.0, cy, if *n > 0 { p.peach } else { p.subtext0 });
+                    let bw = self.bell_width(cr, bell(st), *n);
+                    let gw = self.icon.draw(cr, bell(st), x + 10.0, cy, if *n > 0 { p.peach } else { p.subtext0 });
                     if *n > 0 {
                         self.bold.draw(cr, &n.to_string(), x + 10.0 + gw + 5.0, cy, p.text);
                     }
@@ -1901,7 +1938,7 @@ impl Bar {
             }
             // colourful pill: an icon cell tinted with the module's colour, then the value;
             // both brighten under the pointer
-            Look::Pill { icon, color, text } => {
+            Look::Pill { icon, color, text, .. } => {
                 let icw = ph + 4.0;
                 fill_rounded(cr, x, pad, w, ph, r, cell);
                 let tint = color.mix(p.base, if hot { 0.62 } else { 0.76 });
@@ -2302,6 +2339,11 @@ fn group_of(a: &Action) -> Option<usize> {
     }
 }
 
+/// The clock's bell: crossed out while Do not disturb is on.
+fn bell(st: &State) -> &'static str {
+    if st.dnd { icons::BELL_OFF } else { icons::BELL }
+}
+
 /// What the pill says after its figure.
 fn words(t: &now::Thing) -> String {
     truncate(&t.text, 48) + &t.tail + &others(t)
@@ -2694,6 +2736,52 @@ pub(crate) mod tests {
             }
             drop(cr);
             page.write_to_png(&mut std::fs::File::create(format!("{out}/bar-{theme}-{w}.png")).unwrap()).unwrap();
+        }
+    }
+
+    /// Each warning has a sign of its own, not only a colour. The bar as it is when all is well,
+    /// then with every warning, in colour and in grey: DUSK_SIGNS_PNG=file cargo test -p dusk-bar signs
+    #[test]
+    fn warnings_have_signs() {
+        let mut cfg = Config::default();
+        cfg.bar.style = "colourful".into();
+        cfg.bar.center = ["cpu", "mem", "disk"].map(String::from).to_vec();
+        cfg.bar.right = ["tray", "updates", "clock"].map(String::from).to_vec();
+        let mut bar = test_bar(cfg, 900);
+        let app = |status: &str| tray::Item { title: "Chat".into(), status: status.into() };
+        let calm = State { tray: vec![app("Active")], updates: (14, false), cpu: 12, mem: "9.4G".into(), mem_pct: 60, disk: "134G".into(), disk_pct: 30, clock: "06:54 PM".into(), missed: 2, ..State::default() };
+        let loud = State { tray: vec![app("NeedsAttention")], updates: (14, true), cpu: 97, mem: "14.6G".into(), mem_pct: 93, disk: "4G".into(), disk_pct: 98, clock: "06:54 PM".into(), missed: 2, dnd: true, ..State::default() };
+        let signs = |bar: &Bar, st: &State| -> Vec<String> {
+            let mut v: Vec<String> = bar.sys_items(st).into_iter().map(|i| i.0).collect();
+            for m in ["tray", "updates"] {
+                if let Some((Look::Pill { sign, .. }, _)) = bar.look(m, st) {
+                    v.push(sign.into());
+                }
+            }
+            v.push(bell(st).into());
+            v
+        };
+        for (a, b) in signs(&bar, &calm).iter().zip(&signs(&bar, &loud)) {
+            assert_ne!(a, b);
+        }
+        // news and nothing to update: the word alone
+        assert!(matches!(bar.look("updates", &State { updates: (0, true), ..State::default() }), Some((Look::Pill { text, sign: "news", .. }, _)) if text.is_empty()));
+        let page = x::new_surface(900, 3 * 47);
+        let cr = cairo::Context::new(&page).unwrap();
+        for (i, st) in [&calm, &loud, &loud].into_iter().enumerate() {
+            let surf = bar.compose(st).unwrap();
+            assert!(bar.spans.iter().all(|s| s.0 >= 0.0 && s.1 <= 900.0));
+            cr.set_source_surface(&surf, 0.0, i as f64 * 47.0).unwrap();
+            cr.paint().unwrap();
+        }
+        // the last one without its colours
+        cr.set_operator(cairo::Operator::HslColor);
+        cr.set_source_rgb(0.5, 0.5, 0.5);
+        cr.rectangle(0.0, 94.0, 900.0, 47.0);
+        cr.fill().unwrap();
+        drop(cr);
+        if let Ok(f) = std::env::var("DUSK_SIGNS_PNG") {
+            page.write_to_png(&mut std::fs::File::create(f).unwrap()).unwrap();
         }
     }
 
