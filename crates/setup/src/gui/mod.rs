@@ -1928,7 +1928,7 @@ fn page_keyboard(ui: &mut Ui, app: &mut App, area: R) {
         ("mod+p", "eyedropper"),
         ("mod+comma", "these settings"),
         ("mod+Ctrl+space", "next keyboard language"),
-        ("mod+slash", "all shortcuts"),
+        ("mod+slash", "all popups and shortcuts"),
         ("mod+q", "close window"),
         ("mod+r", "resize mode"),
     ];

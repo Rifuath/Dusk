@@ -19,6 +19,10 @@ The line on top of a popup names the others in its group: `Ctrl+L` goes to the n
 one before, or click a name. The next one opens in the same spot. (A narrow popup shows the others as
 icons.)
 
+**One key for all of them:** `mod+slash` shows every popup by group with a letter: press it (`s` for
+storage, `c` for the calendar), or `/` and a few letters of the name. The line at the bottom says the
+popup's own key for the next time. `Tab` shows every keyboard shortcut instead.
+
 Move a pill to another side of the bar and its popups go with it. Packages, updates, the apps in
 the background, screenshot, the eyedropper and power stand alone.
 
@@ -27,6 +31,8 @@ the background, screenshot, the eyedropper and power stand alone.
   - Enter (or `l` / `o`) opens the app.
   - `n` opens it **on the NVIDIA card** (through `prime-run`; right-click works too). When the card
     is turned off, the launcher says so instead.
+  - A search finds Dusk's own popups too ("clip", "storage", "timer"), with the key that opens them
+    directly the next time.
   - `/` starts a new search, and `i` goes back into the current one.
   - `q` or Esc closes it. With a search still active, Esc clears the search instead.
   - **Tabs:** `Tab` switches between **All** and **Starred** (and **Hidden**, once you've hidden

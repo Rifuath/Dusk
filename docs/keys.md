@@ -19,7 +19,7 @@ opens quick settings, and pressing the open popup's own key closes it.
 | `mod+Shift+b` | quick settings, on the Bluetooth page |
 | `mod+Shift+a` | audio: a slider for notifications and for each app that's playing, and the output/input picker (`h` / `l` or ←/→ change the volume: the lit row's, or everything's on a device) |
 | `mod+c` | clock / calendar / weather panel, top right (see [Popups](popups.md#clock-calendar-and-weather)) |
-| `mod+slash` | every keyboard shortcut (`j k` / `Ctrl+d u` scroll, `/` search, `q` close) |
+| `mod+slash` | everything in Dusk: every popup with a letter that opens it, and (`Tab`) every keyboard shortcut (`j k` / `Ctrl+d u` scroll). `/` searches, `q` closes |
 | `mod+o` | quick settings panel (right edge) |
 | `mod+n` | Notes: show or hide (today's class while a session runs) |
 | `R` (in Notes' list) | revise: flashcards from the questions in your notes |

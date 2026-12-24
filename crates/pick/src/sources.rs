@@ -701,6 +701,16 @@ pub fn match_positions(label: &str, q: &str) -> Vec<usize> {
     }
 }
 
+/// The same for one of Dusk's popups: by its name, one of its other names ("clean"), or a word of
+/// what it's for. After an app that fits as well.
+pub fn popup_score(p: &dusk_core::groups::Popup, q: &str) -> Option<i32> {
+    let q = q.to_lowercase();
+    score(p.name, &q)
+        .map(|s| s - 20)
+        .or_else(|| p.kinds.iter().any(|k| k.starts_with(&q)).then_some(500))
+        .or_else(|| (q.len() > 2 && format!("popup {}", p.what).to_lowercase().contains(&q)).then_some(350))
+}
+
 /// Fuzzy score: higher is better, None = no match.
 pub fn score(label: &str, q: &str) -> Option<i32> {
     if q.is_empty() {

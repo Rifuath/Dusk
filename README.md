@@ -3,7 +3,7 @@
 A compact, low-power i3 desktop for Arch Linux, written in Rust. Two colour themes:
 **Manhattan** (slate with mint, pink and lavender, the default) and **Catppuccin Mocha**.
 
-**Version 1.26.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
+**Version 1.27.0** · [github.com/Rifuath/Dusk](https://github.com/Rifuath/Dusk) · MIT
 
 ![desktop](docs/desktop.jpg)
 
@@ -64,7 +64,7 @@ asks before it swaps your login manager. Flags, each step, and VMs: [Install](do
 | `mod+grave` | dropdown terminal |
 | `mod+comma` | Dusk Settings |
 | `Print` | screenshot |
-| `mod+slash` | every shortcut |
+| `mod+slash` | every popup and every shortcut |
 
 All of them: [Keys](docs/keys.md).
 

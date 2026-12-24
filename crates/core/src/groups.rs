@@ -11,6 +11,20 @@ pub struct Popup {
     pub kinds: &'static [&'static str],
     pub icon: &'static str,
     pub name: &'static str,
+    /// What to press for it in "Everything in Dusk" (Super+/): its own key's letter where that's
+    /// free. Never h j k l (they move) or q (it closes). None: its own key is shown there.
+    pub letter: &'static str,
+    /// What it's for, in a few words.
+    pub what: &'static str,
+}
+
+impl Popup {
+    /// The key that opens it in this i3 config ("Super+Shift+D").
+    pub fn key(&self, conf: &str) -> Option<String> {
+        let own = self.kinds.iter().find_map(|k| crate::i3::key_of(conf, &format!("dusk-pick {k}")));
+        // (that key goes to the newest notification first, if one is on screen)
+        own.or_else(|| self.kinds.contains(&"notes").then(|| crate::i3::key_of(conf, "dusk-notify focus")).flatten())
+    }
 }
 
 pub struct Group {
@@ -18,8 +32,8 @@ pub struct Group {
     pub popups: &'static [Popup],
 }
 
-const fn p(kinds: &'static [&'static str], icon: &'static str, name: &'static str) -> Popup {
-    Popup { kinds, icon, name }
+const fn p(kinds: &'static [&'static str], icon: &'static str, name: &'static str, letter: &'static str, what: &'static str) -> Popup {
+    Popup { kinds, icon, name, letter, what }
 }
 
 pub const START: usize = 0;
@@ -32,46 +46,60 @@ pub static GROUPS: [Group; 5] = [
     Group {
         name: "Start",
         popups: &[
-            p(&["apps", "launcher", "run"], "\u{f003b}", "Apps"),
-            p(&["windows", "switch"], "\u{f05b2}", "Windows"),
-            p(&["clip", "clipboard"], "\u{f0147}", "Clipboard"),
-            p(&["emoji"], "\u{f01f2}", "Emoji"),
-            p(&["keys", "shortcuts", "help"], "\u{f030c}", "Shortcuts"),
+            p(&["apps", "launcher", "run"], "\u{f003b}", "Apps", "d", "every app, and a calculator"),
+            p(&["windows", "switch"], "\u{f05b2}", "Windows", "w", "everything that’s open"),
+            p(&["clip", "clipboard"], "\u{f0147}", "Clipboard", "v", "what you copied lately"),
+            p(&["emoji"], "\u{f01f2}", "Emoji", "e", "find one by its name"),
+            p(&["keys", "shortcuts", "help"], "\u{f030c}", "Shortcuts", "Tab", "every key there is"),
         ],
     },
     Group {
         name: "Today",
         popups: &[
-            p(&["now", "timer"], "\u{f051b}", "Now"),
-            p(&["ctx", "context", "contexts"], "\u{f0474}", "Contexts"),
-            p(&["shelf"], "\u{f0120}", "Shelf"),
-            p(&["day"], "\u{f0954}", "Your day"),
+            p(&["now", "timer"], "\u{f051b}", "Now", "z", "timers, reminders, what’s running"),
+            p(&["ctx", "context", "contexts"], "\u{f0474}", "Contexts", "x", "college, work, hobbies: start a session"),
+            p(&["shelf"], "\u{f0120}", "Shelf", "f", "files you’re carrying somewhere"),
+            p(&["day"], "\u{f0954}", "Your day", "y", "the time in each app"),
         ],
     },
     Group {
         name: "Computer",
         popups: &[
-            p(&["monitor", "system", "top", "sys"], "\u{f0128}", "System"),
-            p(&["storage", "disk", "clean", "cleaner"], "\u{f02ca}", "Storage"),
+            p(&["monitor", "system", "top", "sys"], "\u{f0128}", "System", "m", "CPU, memory, graphics, network"),
+            p(&["storage", "disk", "clean", "cleaner"], "\u{f02ca}", "Storage", "s", "what takes the space, what can go"),
         ],
     },
     Group {
         name: "Controls",
         popups: &[
-            p(&["quick", "qs", "control", "wifi", "bluetooth", "bt"], "\u{f062e}", "Quick settings"),
-            p(&["audio", "sound"], "\u{f057e}", "Sound"),
-            p(&["send", "localsend"], "\u{f048a}", "Send"),
-            p(&["vault", "passwords", "pass"], "\u{f0306}", "Passwords"),
+            p(&["quick", "qs", "control", "wifi", "bluetooth", "bt"], "\u{f062e}", "Quick settings", "o", "Wi-Fi, Bluetooth, sound, brightness"),
+            p(&["audio", "sound"], "\u{f057e}", "Sound", "a", "volume, speakers, microphone"),
+            p(&["send", "localsend"], "\u{f048a}", "Send", "n", "files to a phone or laptop nearby"),
+            p(&["vault", "passwords", "pass"], "\u{f0306}", "Passwords", "p", "copy a password, or have it typed"),
         ],
     },
     Group {
         name: "Time",
         popups: &[
-            p(&["clock"], "\u{f00ed}", "Calendar"),
-            p(&["notes", "notifications", "history"], "\u{f009a}", "Notifications"),
+            p(&["clock"], "\u{f00ed}", "Calendar", "c", "the month, the weather, Hijri, nakaiy"),
+            p(&["notes", "notifications", "history"], "\u{f009a}", "Notifications", "g", "what came, and what you missed"),
         ],
     },
 ];
+
+/// The popups that stand alone.
+pub static ALONE: [Popup; 5] = [
+    p(&["packages", "pkg", "install"], "\u{f03d7}", "Packages", "i", "install, remove, update"),
+    p(&["tray", "background"], "\u{f0328}", "Background apps", "t", "what runs without a window"),
+    p(&["screenshot", "shot"], "\u{f0e51}", "Screenshot", "", "the screen, an area, or with a timer"),
+    p(&["color", "colour", "picker", "eyedropper"], "\u{f020a}", "Colour picker", "", "copies the colour you click"),
+    p(&["power"], "\u{f0425}", "Power", "", "lock, sleep, restart, turn off"),
+];
+
+/// Every popup, the grouped ones first.
+pub fn all() -> impl Iterator<Item = &'static Popup> {
+    GROUPS.iter().flat_map(|g| g.popups).chain(&ALONE)
+}
 
 /// The group a popup is in, and its place there.
 pub fn find(kind: &str) -> Option<(usize, usize)> {
@@ -155,13 +183,25 @@ pub fn step(kind: &str) {
     let _ = child.wait();
 }
 
+/// Open popup `kind` from the one that's showing. True: that one should close now, the new one
+/// stands alone and comes after it.
+pub fn go(kind: &str) -> bool {
+    if find(kind).is_some() {
+        step(kind);
+        return false;
+    }
+    // (the colour picker takes a picture of the screen: not with this popup still on it)
+    crate::sys::spawn(&format!("sh -c 'sleep 0.1; exec dusk-pick {kind}'"));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn each_popup_is_in_one_group() {
-        let all: Vec<&str> = GROUPS.iter().flat_map(|g| g.popups).flat_map(|p| p.kinds).copied().collect();
+        let all: Vec<&str> = super::all().flat_map(|p| p.kinds).copied().collect();
         for (i, k) in all.iter().enumerate() {
             assert!(!all[..i].contains(k), "{k} twice");
         }
@@ -171,5 +211,20 @@ mod tests {
         for alone in ["updates", "packages", "tray", "power", "screenshot", "color", "confirm"] {
             assert_eq!(find(alone), None);
         }
+    }
+
+    #[test]
+    fn each_popup_has_its_own_letter() {
+        let letters: Vec<&str> = all().map(|p| p.letter).filter(|l| !l.is_empty()).collect();
+        for (i, l) in letters.iter().enumerate() {
+            assert!(!letters[..i].contains(l), "{l} twice");
+            assert!(!["h", "j", "k", "l", "q", "/", "?"].contains(l), "{l} does something else there");
+        }
+        assert_eq!(letters.len(), all().count() - 3);
+        let conf = "bindsym Mod4+Shift+d exec --no-startup-id dusk-pick storage\nbindsym Mod4+g exec --no-startup-id dusk-notify focus\nbindsym Mod4+Shift+n exec dusk-pick wifi";
+        let key = |k: &str| all().find(|p| p.kinds[0] == k).unwrap().key(conf);
+        assert_eq!(key("storage").as_deref(), Some("Super+Shift+D"));
+        assert_eq!(key("notes").as_deref(), Some("Super+G"));
+        assert_eq!(key("send"), None);
     }
 }

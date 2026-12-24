@@ -242,7 +242,7 @@ fn describe_exec(e: &str, vars: &[(String, String)]) -> (String, String) {
             "monitor" | "system" | "top" | "sys" => g("System", "System monitor"),
             "storage" | "disk" | "clean" | "cleaner" => g("System", "Storage (clean up, big files)"),
             "notes" | "notifications" | "history" => g("Apps", "Notification history"),
-            "keys" | "shortcuts" | "help" => g("System", "Keyboard shortcuts (this)"),
+            "keys" | "shortcuts" | "help" => g("System", "All popups and shortcuts (this)"),
             "color" | "colour" | "picker" | "eyedropper" => g("Screenshots", "Eyedropper (copy a colour)"),
             "screenshot" | "shot" => match mode {
                 Some("area" | "region" | "select") => g("Screenshots", "Screenshot an area"),

@@ -13,6 +13,7 @@ use dusk_core::x::x11rb::protocol::Event;
 use crate::quick::{newest, wait};
 use dusk_core::ui::{self, BtnKind, FieldState, Glide, Kit, RowState, EDGE, FOOT, INSET, TOP};
 use dusk_core::x::{self, Font, Key, Keymap, Res, Xc};
+use dusk_core::groups::{self, Popup};
 use dusk_core::{Config, Palette, Rgb};
 use std::sync::mpsc::{channel, Sender};
 use std::collections::HashMap;
@@ -125,6 +126,8 @@ struct Ui {
     vol_at: Glide,
     mute_at: Glide,
     drag: Option<String>,
+    /// Launcher: Dusk's popups, found by a search, with their keys.
+    popups: Vec<(&'static Popup, Option<String>)>,
     /// The lit row's star, for clicks: (x, y, w, h).
     star_hit: Option<(f64, f64, f64, f64)>,
     w: u16,
@@ -168,6 +171,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         vol_at: Glide::at(level.0),
         mute_at: Glide::at(level.1 as u8 as f64),
         drag: None,
+        popups: if kind == Kind::Apps { popups(&crate::keys::load_config()) } else { vec![] },
         star_hit: None,
         nvidia: match dusk_core::gpu::state() {
             dusk_core::gpu::State::None => None,
@@ -325,6 +329,11 @@ fn load_async(tx: &Sender<Msg>, kind: Kind, pal: Palette, with_refresh: bool) {
     });
 }
 
+/// Every popup but this one, and the key that opens it.
+fn popups(conf: &str) -> Vec<(&'static Popup, Option<String>)> {
+    groups::all().filter(|p| p.kinds[0] != "apps").map(|p| (p, p.key(conf))).collect()
+}
+
 /// Which apps a tab holds. A search looks through every app you haven't hidden, whatever
 /// the tab (from the Hidden tab, through the hidden ones).
 fn in_view(ui: &Ui, it: &Item, searching: bool) -> bool {
@@ -340,8 +349,8 @@ fn in_view(ui: &Ui, it: &Item, searching: bool) -> bool {
 }
 
 fn refilter(ui: &mut Ui) {
-    // the calculator row is rebuilt on every keystroke
-    ui.items.retain(|it| it.extra != "calc");
+    // the calculator row and the popups are found anew on every keystroke
+    ui.items.retain(|it| it.extra != "calc" && it.extra != "popup");
     let q = ui.query.trim();
     if ui.tab == Tab::Hidden && ui.marks.hidden.is_empty() {
         ui.tab = Tab::All;
@@ -359,6 +368,13 @@ fn refilter(ui: &mut Ui) {
                 Some((s, i))
             })
             .collect();
+        if ui.tab != Tab::Hidden {
+            for (p, _) in &ui.popups {
+                let Some(s) = sources::popup_score(p, q) else { continue };
+                scored.push((s, ui.items.len()));
+                ui.items.push(Item { id: p.kinds[0].into(), detail: format!("Popup · {}", p.what), extra: "popup".into(), ..Item::new(p.icon, ui.pal.accent, p.name) });
+            }
+        }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         ui.shown = scored.into_iter().map(|(_, i)| i).collect();
     }
@@ -501,7 +517,7 @@ fn set_tab(ui: &mut Ui, t: Tab) {
 /// s: star or unstar the lit app (x: hide it, or bring it back from Hidden).
 fn mark(ui: &mut Ui, hide: bool) {
     let Some(it) = ui.shown.get(ui.sel).map(|&i| ui.items[i].clone()) else { return };
-    if it.extra == "calc" || it.id.is_empty() {
+    if it.extra == "calc" || it.extra == "popup" || it.id.is_empty() {
         return;
     }
     let set = if hide { &mut ui.marks.hidden } else { &mut ui.marks.starred };
@@ -683,6 +699,9 @@ fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str, nvidia: bool) -> bool {
             return true;
         }
     };
+    if item.extra == "popup" {
+        return !groups::go(&item.id);
+    }
     if item.extra == "confirm" && ui.confirm.as_deref() != Some(item.label.as_str()) {
         ui.confirm = Some(item.label.clone());
         ui.status = format!("Press Enter again to {}", item.label.to_lowercase());
@@ -1031,7 +1050,7 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         let sw = k.right(&cr, "search", w - EDGE, fy + 16.0, p.subtext0);
         k.key(&cr, w - EDGE - sw - 6.0 - k.key_w(&cr, "/"), fy + 16.0, "/");
     } else {
-        k.field(&cr, EDGE, fy, w - EDGE * 2.0, ui::G_SEARCH, &ui.query, "An app, a sum or a command", if ui.search { FieldState::Typing } else { FieldState::Rest });
+        k.field(&cr, EDGE, fy, w - EDGE * 2.0, ui::G_SEARCH, &ui.query, "An app, a popup, a sum or a command", if ui.search { FieldState::Typing } else { FieldState::Rest });
     }
 
     // rows
@@ -1075,8 +1094,14 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         // starred: a yellow star at the end of the row, in every tab; the lit row shows an
         // outline one to click
         let mut right = w - EDGE;
-        let starred = ui.marks.starred.contains(&it.id);
-        if (starred || s.lit()) && it.extra != "calc" && ui.tab != Tab::Hidden {
+        let popup = it.extra == "popup";
+        if let Some(key) = ui.popups.iter().find(|(p, _)| popup && p.kinds[0] == it.id).and_then(|(_, key)| key.as_deref()) {
+            right -= k.key_w(&cr, key);
+            k.key(&cr, right, cy, key);
+            right -= 12.0;
+        }
+        let starred = ui.marks.starred.contains(&it.id) && !popup;
+        if (starred || s.lit()) && it.extra != "calc" && !popup && ui.tab != Tab::Hidden {
             right -= 16.0;
             let (g, c) = if starred { ("\u{f04ce}", p.yellow) } else { ("\u{f04d2}", p.subtext0) };
             k.i.draw_centered(&cr, g, right + 8.0, cy, c);
@@ -1105,7 +1130,8 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         (_, true) => "copy",
         _ => "open",
     };
-    let nv = ui.nvidia == Some(true) && !calc && !ui.shown.is_empty();
+    let popup = ui.shown.get(ui.sel).is_some_and(|&i| ui.items[i].extra == "popup");
+    let nv = ui.nvidia == Some(true) && !calc && !popup && !ui.shown.is_empty();
     let mut keys: Vec<(&str, &str)> = vec![];
     if !ui.shown.is_empty() || !q.is_empty() {
         keys.push(("⏎", enter));
@@ -1121,7 +1147,7 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
         }
         if ui.tab == Tab::Hidden {
             keys.push(("x", "show again"));
-        } else if !ui.shown.is_empty() {
+        } else if !ui.shown.is_empty() && !popup {
             keys.push(("s", "star"));
         }
         keys.push(("?", "all keys"));
@@ -1189,6 +1215,7 @@ mod launcher_tests {
             vol_at: Glide::at(0.0),
             mute_at: Glide::at(0.0),
             drag: None,
+            popups: popups("bindsym Mod4+Shift+d exec dusk-pick storage\nbindsym Mod4+m exec dusk-pick monitor"),
             star_hit: None,
             nvidia: None,
             w: spec.width,
@@ -1229,6 +1256,20 @@ mod launcher_tests {
         u.marks.hidden.remove("bssh"); // (mark() also saves; not in a test)
         refilter(&mut u);
         assert_eq!(u.tab, Tab::All, "no hidden apps left: back to All");
+    }
+
+    #[test]
+    fn a_search_finds_popups() {
+        let mut u = ui(sources::Marks::default());
+        assert!(!labels(&u).contains(&"Storage".to_string()), "only when you look for one");
+        for (q, first) in [("stor", "Storage"), ("clip", "Clipboard"), ("clean", "Storage"), ("timer", "Now"), ("thu", "Thunar File Manager"), ("spot", "Spotify")] {
+            u.query = q.into();
+            refilter(&mut u);
+            assert_eq!(labels(&u)[0], first, "{q}");
+        }
+        u.query.clear();
+        refilter(&mut u);
+        assert_eq!(u.items.len(), 6, "and gone after it");
     }
 
     /// The audio popup with two apps playing, in both themes: on a device, an app and the
@@ -1290,6 +1331,9 @@ mod launcher_tests {
         u.query = "th".into();
         refilter(&mut u);
         paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("3-search.png")).unwrap()).unwrap();
+        u.query = "s".into();
+        refilter(&mut u);
+        paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("5-popups.png")).unwrap()).unwrap();
         u.query = "zzkrita".into();
         refilter(&mut u);
         paint_launcher(&mut u).unwrap().write_to_png(&mut std::fs::File::create(out.join("4-none.png")).unwrap()).unwrap();
