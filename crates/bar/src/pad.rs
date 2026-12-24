@@ -99,7 +99,7 @@ fn watch() -> Res<()> {
                     Some(_) if sys::locked() => {}
                     Some(Way::Left) => crate::i3_cmd("workspace next_on_output"),
                     Some(Way::Right) => crate::i3_cmd("workspace prev_on_output"),
-                    Some(Way::Up) => sys::spawn("dusk-pick windows"),
+                    Some(Way::Up) => sys::spawn("dusk-pick windows --mode stay"),
                     Some(Way::Down) | None => {}
                 }
             }

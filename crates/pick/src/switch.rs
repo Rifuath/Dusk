@@ -42,8 +42,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let mut sel = if wins.len() > 1 { 1 } else { 0 };
 
     // Alt+Tab tapped and already let go: switch straight away, nothing to draw.
-    // (opened from another popup there's no Alt to let go of)
-    let mod_keys = if groups::stepping() { vec![] } else { held_mod_keys(&xc) };
+    // (opened by a swipe, `--mode stay`, or from another popup there's no Alt to let go of)
+    let mod_keys = if groups::stepping() || args.mode.is_some() { vec![] } else { held_mod_keys(&xc) };
     if !mod_keys.is_empty() && !any_down(&xc, &mod_keys) {
         return focus(&mut i3c, &wins[sel].info);
     }
