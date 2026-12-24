@@ -3,6 +3,7 @@
 //! the same thing are merged: `mod+h`, `mod+j`, … `focus …` become one "Focus window" row
 //! with `Super` + `H J K L` and `Super` + `← ↓ ↑ →`. Plain std, no X, so it's easy to test.
 
+use dusk_core::i3::chips;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,61 +106,6 @@ fn subst(s: &str, vars: &[(String, String)]) -> String {
 fn title_case(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-/// "Mod4+Shift+h" → ["Super", "Shift", "H"]
-pub fn chips(key: &str) -> Vec<String> {
-    key.split('+').filter(|p| !p.is_empty()).map(key_name).collect()
-}
-
-fn key_name(k: &str) -> String {
-    let named = match k {
-        "Mod4" | "Super" | "Super_L" => "Super",
-        "Mod1" | "Alt" | "Alt_L" => "Alt",
-        "Control" | "Ctrl" => "Ctrl",
-        "Mod5" => "AltGr",
-        "Shift" => "Shift",
-        "Return" | "KP_Enter" => "Enter",
-        "space" => "Space",
-        "Escape" => "Esc",
-        "Tab" => "Tab",
-        "BackSpace" => "Backspace",
-        "Delete" => "Del",
-        "period" => ".",
-        "comma" => ",",
-        "slash" => "/",
-        "question" => "?",
-        "semicolon" => ";",
-        "minus" => "-",
-        "equal" => "=",
-        "grave" => "`",
-        "Print" => "Print",
-        "Left" => "←",
-        "Right" => "→",
-        "Up" => "↑",
-        "Down" => "↓",
-        "XF86AudioRaiseVolume" => "Vol +",
-        "XF86AudioLowerVolume" => "Vol −",
-        "XF86AudioMute" => "Mute",
-        "XF86AudioMicMute" => "Mic mute",
-        "XF86MonBrightnessUp" => "Bright +",
-        "XF86MonBrightnessDown" => "Bright −",
-        "XF86AudioPlay" => "Play",
-        "XF86AudioPause" => "Pause",
-        "XF86AudioNext" => "Next",
-        "XF86AudioPrev" => "Prev",
-        _ => "",
-    };
-    if !named.is_empty() {
-        return named.to_string();
-    }
-    if let Some(x) = k.strip_prefix("XF86") {
-        return x.to_string();
-    }
-    if k.chars().count() == 1 {
-        return k.to_uppercase();
-    }
-    k.to_string()
 }
 
 /// Merge combos that share their modifiers: H, J, K, L → "H J K L"; 1…9, 0 → "1 … 0".

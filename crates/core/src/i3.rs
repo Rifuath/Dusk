@@ -249,22 +249,29 @@ pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
     out
 }
 
-/// The i3 command an `exec` binding of this config runs for a key (its plain keysym) and modifiers
-/// (X11 mask bits: Shift 1, Ctrl 4, Mod1 8, Mod4 64), with `$vars` filled in. Modes are skipped.
-pub fn exec_bound(conf: &str, sym: u32, mods: u16) -> Option<String> {
+/// The `exec` bindings of this config: (key, command), with `$vars` filled in. Modes are skipped.
+fn execs(conf: &str) -> Vec<(String, String)> {
     let mut vars: Vec<(&str, &str)> = conf.lines().filter_map(|l| l.trim().strip_prefix("set ")?.trim().split_once(char::is_whitespace)).map(|(k, v)| (k, v.trim())).collect();
     vars.sort_by_key(|(k, _)| std::cmp::Reverse(k.len())); // $mod before $m
     let subst = |s: &str| vars.iter().fold(s.to_string(), |s, (k, v)| s.replace(k, v));
     let mut depth = 0;
+    let mut out = vec![];
     for line in conf.lines().map(str::trim) {
         depth += line.ends_with('{') as i32 - (line == "}") as i32;
         let Some(rest) = line.strip_prefix("bindsym ").filter(|_| depth == 0) else { continue };
         let mut words = rest.split_whitespace().skip_while(|w| w.starts_with("--"));
         let (Some(key), cmd) = (words.next(), words.collect::<Vec<_>>().join(" ")) else { continue };
-        if !cmd.starts_with("exec") {
-            continue;
+        if cmd.starts_with("exec") {
+            out.push((subst(key), subst(&cmd)));
         }
-        let key = subst(key);
+    }
+    out
+}
+
+/// The i3 command an `exec` binding of this config runs for a key (its plain keysym) and modifiers
+/// (X11 mask bits: Shift 1, Ctrl 4, Mod1 8, Mod4 64).
+pub fn exec_bound(conf: &str, sym: u32, mods: u16) -> Option<String> {
+    execs(conf).into_iter().find_map(|(key, cmd)| {
         let mut parts: Vec<&str> = key.split('+').collect();
         let name = parts.pop().unwrap_or("");
         let m = parts.iter().map(|p| match *p { "Shift" => 1, "Ctrl" | "Control" => 4, "Mod1" => 8, "Mod4" => 64, _ => 0x8000 }).fold(0u16, |a, b| a | b);
@@ -273,18 +280,76 @@ pub fn exec_bound(conf: &str, sym: u32, mods: u16) -> Option<String> {
             "grave" => 0x60, "period" => 0x2e, "comma" => 0x2c, "slash" => 0x2f, "minus" => 0x2d, "space" => 0x20,
             "Tab" => 0xff09, "Escape" => 0xff1b, "Return" => 0xff0d,
             n if n.chars().count() == 1 => n.chars().next()?.to_ascii_lowercase() as u32,
-            _ => continue,
+            _ => return None,
         };
-        if s == sym && m == mods {
-            return Some(subst(&cmd));
-        }
+        (s == sym && m == mods).then_some(cmd)
+    })
+}
+
+/// The key that runs `cmd` in this config, the first if there are more: "Super+Shift+D".
+pub fn key_of(conf: &str, cmd: &str) -> Option<String> {
+    let runs = |c: &str| c.trim_start_matches("exec").trim_start().trim_start_matches("--no-startup-id").trim() == cmd;
+    execs(conf).into_iter().find(|(_, c)| runs(c)).map(|(key, _)| chips(&key).join("+"))
+}
+
+/// "Mod4+Shift+h" → ["Super", "Shift", "H"]
+pub fn chips(key: &str) -> Vec<String> {
+    key.split('+').filter(|p| !p.is_empty()).map(key_name).collect()
+}
+
+fn key_name(k: &str) -> String {
+    let named = match k {
+        "Mod4" | "Super" | "Super_L" => "Super",
+        "Mod1" | "Alt" | "Alt_L" => "Alt",
+        "Control" | "Ctrl" => "Ctrl",
+        "Mod5" => "AltGr",
+        "Shift" => "Shift",
+        "Return" | "KP_Enter" => "Enter",
+        "space" => "Space",
+        "Escape" => "Esc",
+        "Tab" => "Tab",
+        "BackSpace" => "Backspace",
+        "Delete" => "Del",
+        "period" => ".",
+        "comma" => ",",
+        "slash" => "/",
+        "question" => "?",
+        "semicolon" => ";",
+        "minus" => "-",
+        "equal" => "=",
+        "grave" => "`",
+        "Print" => "Print",
+        "Left" => "←",
+        "Right" => "→",
+        "Up" => "↑",
+        "Down" => "↓",
+        "XF86AudioRaiseVolume" => "Vol +",
+        "XF86AudioLowerVolume" => "Vol −",
+        "XF86AudioMute" => "Mute",
+        "XF86AudioMicMute" => "Mic mute",
+        "XF86MonBrightnessUp" => "Bright +",
+        "XF86MonBrightnessDown" => "Bright −",
+        "XF86AudioPlay" => "Play",
+        "XF86AudioPause" => "Pause",
+        "XF86AudioNext" => "Next",
+        "XF86AudioPrev" => "Prev",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.to_string();
     }
-    None
+    if let Some(x) = k.strip_prefix("XF86") {
+        return x.to_string();
+    }
+    if k.chars().count() == 1 {
+        return k.to_uppercase();
+    }
+    k.to_string()
 }
 
 #[cfg(test)]
 mod bound_tests {
-    use super::exec_bound;
+    use super::{exec_bound, key_of};
 
     #[test]
     fn finds_exec_bindings() {
@@ -295,5 +360,9 @@ mod bound_tests {
         assert_eq!(exec_bound(c, 0xff0d, 64).as_deref(), Some("exec kitty"));
         assert_eq!(exec_bound(c, 'h' as u32, 64), None); // not an exec
         assert_eq!(exec_bound(c, 'x' as u32, 64), None); // inside a mode
+        assert_eq!(key_of(c, "dusk-pick clip").as_deref(), Some("Super+Shift+V"));
+        assert_eq!(key_of(c, "dusk-pick quick").as_deref(), Some("Super+O"));
+        assert_eq!(key_of(c, "kitty").as_deref(), Some("Super+Enter"));
+        assert_eq!(key_of(c, "nope"), None); // inside a mode
     }
 }

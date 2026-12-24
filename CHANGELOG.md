@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.26.0 | Rest the pointer on anything on the bar for half a second and a small label says what it is, its key, and what the wheel and the right button do: “Volume 45 %, Super+Shift+A, wheel: change, right-click: mute”. A long song title or session name is there in full. The keys come from the i3 config in use, so changed ones are right too |
 | 1.25.1 | Three fingers up shows your windows and waits for you to choose. It took you straight to the last window, because the switcher thought Alt had already been let go |
 | 1.25.0 | A line on top of each grouped popup names the others: Ctrl+L goes to the next, Ctrl+H to the one before, or click a name. From Clipboard to Emoji, from Contexts to the Shelf, from System to Storage, without a second shortcut. The next popup opens in the same spot and is drawn before the old one goes, so nothing flashes |
 | 1.24.0 | Each popup opens in one place, by key or by click. Contexts, System, Storage, Sound, the shelf, your day, LocalSend and passwords used to open in the middle by key and somewhere else by mouse; now each opens at its part of the bar, which stays lit with a line under it while the popup is open. Notifications open under the clock. Apps, windows, clipboard, emoji and shortcuts share one spot in the middle, on the monitor the pointer is on. With the bar at the bottom, a popup that grows stays off it |

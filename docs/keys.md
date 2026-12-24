@@ -89,6 +89,10 @@ shows a magnifier with the colour under the pointer. Click, Enter or Space copie
 `#rrggbb` and shows a notification with a swatch; `h j k l` (or arrows) nudge the pointer one
 pixel, ten with Shift; Esc, `q` or right click cancels.
 
+Rest the pointer on anything on the bar for half a second and a label says what it is, its key, and
+what the wheel and the right button do. The key is the one in your i3 config, so it's right when you've
+changed it.
+
 Bar: the logo opens the app launcher and the clock opens the clock panel. Wi-Fi and Bluetooth
 open quick settings on their page (Esc closes it; `h` goes back to the rest of the panel), volume and
 power open their pickers, and CPU/RAM opens btop (themed in your dusk colours). The coffee cup keeps the

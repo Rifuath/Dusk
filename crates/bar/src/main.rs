@@ -20,6 +20,7 @@
 mod day;
 mod drives;
 mod icons;
+mod label;
 mod now;
 mod pad;
 mod players;
@@ -125,6 +126,8 @@ enum Action {
     /// The calm style's status pill: quick settings; scroll changes the volume.
     Status,
     Media(&'static str),
+    /// The battery in the status pill: quick settings.
+    Battery,
     /// A removable drive ("sdb"): click opens (mounting first), right-click ejects.
     Drive(String),
 }
@@ -342,6 +345,7 @@ fn run() -> Res<()> {
         logo: Font::new(&format!("{fam} {}", size + 6.0)),
         dhivehi: dhivehi(size),
         font: Font::new(&cfg.font),
+        label: label::Label::new(ui::Kit::new(&cfg)),
         pal,
         cfg,
         hits: vec![],
@@ -364,7 +368,21 @@ fn run() -> Res<()> {
     };
     bar.draw(&st)?;
     loop {
-        let Ok(msg) = rx.recv() else { break };
+        let msg = match bar.label.due {
+            // the pointer rests on something: its label is next, unless something comes first
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(std::time::Instant::now())) {
+                Ok(m) => m,
+                Err(RecvTimeoutError::Timeout) => {
+                    bar.show_label(&st)?;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(m) => m,
+                Err(_) => break,
+            },
+        };
         let mut dirty = apply(&mut st, msg, &mut bar, &poke_tx, &tx)?;
         // Coalesce bursts (e.g. many workspace events) into one repaint.
         while let Ok(m) = rx.try_recv() {
@@ -372,6 +390,7 @@ fn run() -> Res<()> {
         }
         if dirty {
             bar.draw(&st)?;
+            bar.follow_label(&st)?;
         } else if std::mem::take(&mut bar.scroll_due) {
             bar.draw_title(&st)?;
         }
@@ -381,6 +400,10 @@ fn run() -> Res<()> {
 
 fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender<Msg>) -> Res<bool> {
     Ok(match msg {
+        Msg::X(Event::Expose(e)) if bar.is_label(e.window) => {
+            bar.redraw_label()?;
+            false
+        }
         Msg::X(Event::Expose(e)) => e.count == 0,
         Msg::X(Event::ConfigureNotify(e)) if e.window == bar.win => {
             if e.width != bar.w || e.height != bar.h {
@@ -391,7 +414,13 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
                 false
             }
         }
-        Msg::X(Event::ButtonPress(e)) => bar.click(e.event_x as f64, e.detail, st, poke),
+        Msg::X(Event::ButtonPress(e)) => {
+            // (the wheel changes what a label says)
+            if !matches!(e.detail, 4 | 5) {
+                bar.hide_label();
+            }
+            bar.click(e.event_x as f64, e.detail, st, poke)
+        }
         // hover highlight: only repaint when the pointer moves onto another module
         Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(e.event_x as f64)),
         Msg::X(Event::LeaveNotify(_)) => bar.set_hover(None),
@@ -1258,6 +1287,7 @@ struct Bar {
     /// Where each group's pill has its middle, as the popups were told last.
     places: [u32; 5],
     dnd: Option<Dnd>,
+    label: label::Label,
     /// Where the scrolling title was last drawn (x, width): a scroll frame repaints only that.
     title: std::cell::Cell<Option<(f64, f64)>>,
     /// A scroll frame is due (the next one is drawn alone unless the whole bar redraws).
@@ -1668,7 +1698,7 @@ impl Bar {
             v.push((g.to_string(), c, t, Action::Volume));
         }
         if let Some(b) = &st.bat {
-            v.push((icons::battery(b.percent, b.charging).to_string(), battery_colour(p, b, quiet), format!("{}%", b.percent), Action::Picker("quick")));
+            v.push((icons::battery(b.percent, b.charging).to_string(), battery_colour(p, b, quiet), format!("{}%", b.percent), Action::Battery));
         }
         v
     }
@@ -2167,7 +2197,11 @@ impl Bar {
     fn set_hover(&mut self, x: Option<f64>) -> bool {
         let now = x.and_then(|x| self.spans.iter().copied().find(|(a, b)| x >= *a && x <= *b));
         let hit = x.and_then(|x| self.hits.iter().find(|h| x >= h.x0 && x <= h.x1).map(|h| (h.x0, h.x1)));
-        replace(&mut self.hover, now) | replace(&mut self.hover_hit, hit)
+        let moved = replace(&mut self.hover_hit, hit);
+        if moved {
+            self.label_later(hit.is_some());
+        }
+        replace(&mut self.hover, now) | moved
     }
 
     /// Returns true if the bar needs a repaint right away.
@@ -2194,7 +2228,7 @@ impl Bar {
             (Action::Drive(dev), 1) => drive_open(st, dev),
             // ask first (a popup under the drive), then eject
             (Action::Drive(dev), 3) => self.ask_eject(st, dev, hit),
-            (Action::Status, 1) => self.picker("quick", hit),
+            (Action::Status | Action::Battery, 1) => self.picker("quick", hit),
             (Action::Status | Action::Volume, 3) => dusk_core::volume::toggle_mute(false),
             (Action::Status, 4) => sys::spawn("dusk-osd volume up"),
             (Action::Status, 5) => sys::spawn("dusk-osd volume down"),
@@ -2261,7 +2295,7 @@ impl Bar {
 /// The part of the bar something belongs to (the nakaiy has its own pill beside the clock).
 fn group_of(a: &Action) -> Option<usize> {
     match a {
-        Action::Status | Action::Volume => Some(groups::CONTROLS),
+        Action::Status | Action::Volume | Action::Battery => Some(groups::CONTROLS),
         Action::Picker("clock nakaiy") => None,
         Action::Picker(p) => groups::find(p.split(' ').next()?).map(|(g, _)| g),
         _ => None,
@@ -2472,7 +2506,7 @@ fn block_usr1() -> libc::sigset_t {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2500,7 +2534,7 @@ mod tests {
         assert!(!with_newer_modules(&cfg, &cfg.bar.right).contains(&"tray".to_string()));
     }
 
-    fn test_bar(cfg: Config, w: u16) -> Bar {
+    pub(crate) fn test_bar(cfg: Config, w: u16) -> Bar {
         let f = Font::new(&cfg.font);
         Bar {
             xc: Arc::new(Xc::connect().unwrap()),
@@ -2514,6 +2548,7 @@ mod tests {
             logo: f.sized(1.5),
             dhivehi: dhivehi(cfg.font_parts().1),
             font: f,
+            label: label::Label::new(ui::Kit::new(&cfg)),
             cfg,
             hits: vec![],
             mon_x: 0,
