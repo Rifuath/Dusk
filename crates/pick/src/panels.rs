@@ -293,7 +293,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let msg = match rx.recv_timeout(timeout) {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) if timeout < second => {
-                draw_drift(&xc, win, gc, &st, &k)?;
+                // (its corner isn't on a whole pixel at another size)
+                if x::scale() == 1.0 { draw_drift(&xc, win, gc, &st, &k)? } else { draw(&xc, win, gc, &mut st, &k)? }
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => None,
@@ -686,7 +687,7 @@ fn right(cr: &cairo::Context, f: &Font, t: &str, rx: f64, cy: f64, c: Rgb) -> f6
 fn draw(xc: &Xc, win: x::x11rb::protocol::xproto::Window, gc: x::x11rb::protocol::xproto::Gcontext, st: &mut St, k: &Kit) -> Res<()> {
     let surf = x::new_surface(st.w, st.h);
     st.hits.clear();
-    st.drift = st.tab == Tab::Nakaiy && !dusk_core::gamma::saver_on();
+    st.drift = st.tab == Tab::Nakaiy && !x::still() && !dusk_core::gamma::saver_on();
     {
         let cr = cairo::Context::new(&surf)?;
         draw_panel(&cr, st, k);
@@ -1375,14 +1376,14 @@ fn draw_footer(cr: &cairo::Context, st: &St, k: &Kit) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// DUSK_CLOCK_PNG=out.png cargo test -p dusk-pick panels::tests::picture
     /// (uses the cached weather; DUSK_CLOCK_SKIES=1 also draws every kind of sky; DUSK_CLOCK_TAB=nakaiy
     /// DUSK_CLOCK_DAY=2027-02-08 choose what's shown, DUSK_CLOCK_DRIFT=1 has the wind on its way)
     #[test]
-    fn picture() {
+    pub(crate) fn picture() {
         let Ok(out) = std::env::var("DUSK_CLOCK_PNG") else { return };
         let cfg = Config::load();
         let cache = dusk_core::config::home().join(".cache/dusk/weather.json");

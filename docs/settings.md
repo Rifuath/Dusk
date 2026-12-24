@@ -56,6 +56,12 @@ reloads in place.
   Saved under `[displays]`; `dusk display` applies it (i3 runs it at login).
 - **Fonts:** font and size; add fonts by dropping files or archives on the window (or typing a
   path); a list of the fonts you added, each with *Delete*.
+- **Comfort:** easier to see, read and hit. *Size* makes the bar, popups, notifications, the level popup
+  and the admin prompt larger (115, 130 or 150 %); a popup too tall for the screen, like the clock, gets
+  as large as fits. *Stronger contrast* makes quiet text and edges brighter. *Less motion* stops
+  sliders gliding and long titles scrolling. *Labels on the bar* come after half a second, at once or
+  never. *Keep popups open*: a click outside doesn't close them, `Esc` or a click on the bar does.
+  Settings itself, the lock screen, Notes, Music and Remote keep their size.
 - **Notifications & sharing:** weather city and units, the Hijri date a day earlier or later, notifications on/off (with a test
   button), how long they stay, Do-Not-Disturb, the now-playing card, notification history,
   screen time, and LocalSend (receive, name, folder).

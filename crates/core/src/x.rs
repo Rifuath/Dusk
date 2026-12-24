@@ -3,14 +3,15 @@
 //! Drawing is done with cairo into a client-side image and pushed with PutImage
 //! only when something changed — no GPU, no compositor, no redraw loop.
 
-use crate::Rgb;
+use crate::{Config, Rgb};
 use cairo::{Context, Format, ImageSurface};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 use x11rb::wrapper::ConnectionExt as _;
 
 pub use x11rb;
@@ -47,6 +48,92 @@ pub struct Rect {
     pub y: i16,
     pub w: u16,
     pub h: u16,
+}
+
+// ---------------------------------------------------------------- Settings › Comfort
+
+/// How many pixels a unit is (an f64's bits). Popups and the bar are drawn, placed and clicked in
+/// units; one is a pixel until `comfort` says otherwise.
+static SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
+static STILL: AtomicBool = AtomicBool::new(false);
+/// Popups stay open: how high the bar is, in pixels, below 0 when it's at the bottom. 0: they don't.
+static KEEP: AtomicI32 = AtomicI32::new(0);
+
+/// Follow Settings › Comfort from here on: the size, the motion, what a click outside does.
+/// Programs that don't ask for it (Settings, the lock screen, the apps) stay as they are.
+pub fn comfort(cfg: &Config) {
+    set_scale(cfg.comfort.scale());
+    STILL.store(cfg.comfort.less_motion, Relaxed);
+    let bar = if cfg.bar.position == "bottom" { -cfg.bar_px() } else { cfg.bar_px() };
+    KEEP.store(if cfg.comfort.keep_open { bar } else { 0 }, Relaxed);
+}
+
+pub fn scale() -> f64 {
+    f64::from_bits(SCALE.load(Relaxed))
+}
+
+pub fn set_scale(s: f64) {
+    SCALE.store(s.to_bits(), Relaxed);
+}
+
+/// Less motion: nothing glides or scrolls by itself.
+pub fn still() -> bool {
+    STILL.load(Relaxed)
+}
+
+/// Units → pixels.
+pub fn px(units: f64) -> i32 {
+    (units * scale()).round() as i32
+}
+
+/// Pixels → units.
+pub fn units(px: i32) -> f64 {
+    px as f64 / scale()
+}
+
+/// A unit is one pixel while this lives: for what covers the whole screen.
+pub struct Exact(f64);
+
+pub fn exact() -> Exact {
+    let was = scale();
+    set_scale(1.0);
+    Exact(was)
+}
+
+impl Drop for Exact {
+    fn drop(&mut self) {
+        set_scale(self.0);
+    }
+}
+
+/// Bring the size down as far as it takes for w×h units to fit on a screen of `m` (never under a
+/// pixel a unit): a popup taller than the screen would lose its key line. It stays so for this
+/// program, so ask for the monitor again after it.
+pub fn fit(m: Rect, w: f64, h: f64) {
+    let s = scale();
+    set_scale((s * (m.w as f64 / w).min(m.h as f64 / h)).max(1.0).min(s));
+}
+
+/// A monitor of so many pixels, in units.
+fn in_units(m: Rect) -> Rect {
+    Rect { x: units(m.x as i32).round() as i16, y: units(m.y as i32).round() as i16, w: units(m.w as i32) as u16, h: units(m.h as i32) as u16 }
+}
+
+/// Where the pointer is in the window, in units.
+fn point(mut ev: Event) -> Event {
+    let at = |x: &mut i16, y: &mut i16| (*x, *y) = (units(*x as i32).floor() as i16, units(*y as i32).floor() as i16);
+    match &mut ev {
+        Event::MotionNotify(e) => at(&mut e.event_x, &mut e.event_y),
+        Event::ButtonPress(e) | Event::ButtonRelease(e) => at(&mut e.event_x, &mut e.event_y),
+        _ => {}
+    }
+    ev
+}
+
+/// Is screen row `y` on the bar of monitor `m`? `bar` as in KEEP.
+fn on_bar(bar: i32, m: Rect, y: i32) -> bool {
+    let y = y - m.y as i32;
+    if bar > 0 { y < bar } else { y >= m.h as i32 + bar }
 }
 
 pub struct Xc {
@@ -89,8 +176,18 @@ impl Xc {
             .unwrap_or(false)
     }
 
-    /// Geometry of the primary monitor (or the first one / whole screen).
+    /// Geometry of the primary monitor (or the first one / whole screen), in units.
     pub fn primary_monitor(&self) -> Rect {
+        in_units(self.primary_px())
+    }
+
+    /// The primary monitor, with the size brought down so that a w×h popup fits on it.
+    pub fn room(&self, w: f64, h: f64) -> Rect {
+        fit(self.primary_monitor(), w + 12.0, h + 12.0);
+        self.primary_monitor()
+    }
+
+    fn primary_px(&self) -> Rect {
         let full = Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h };
         let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
         let Ok(r) = c.reply() else { return full };
@@ -98,7 +195,7 @@ impl Xc {
         m.map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).unwrap_or(full)
     }
 
-    /// Monitors with their RandR names (as i3 calls the outputs) and which one is primary.
+    /// Monitors with their RandR names (as i3 calls the outputs) and which one is primary, in pixels.
     pub fn monitors_named(&self) -> Vec<(String, Rect, bool)> {
         let full = vec![(String::new(), Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h }, true)];
         let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
@@ -115,7 +212,7 @@ impl Xc {
             .collect()
     }
 
-    /// All monitors (falls back to the whole screen).
+    /// All monitors (falls back to the whole screen), in pixels.
     pub fn monitors(&self) -> Vec<Rect> {
         let full = vec![Rect { x: 0, y: 0, w: self.screen_w, h: self.screen_h }];
         let Ok(c) = self.conn.randr_get_monitors(self.root, true) else { return full };
@@ -126,20 +223,38 @@ impl Xc {
         r.monitors.iter().map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).collect()
     }
 
-    /// The monitor the pointer is on.
+    /// The monitor the pointer is on, in units.
     pub fn pointer_monitor(&self) -> Rect {
-        let Some(q) = self.conn.query_pointer(self.root).ok().and_then(|c| c.reply().ok()) else { return self.primary_monitor() };
-        let (px, py) = (q.root_x as i32, q.root_y as i32);
-        let on = |m: &Rect| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32;
-        self.monitors().into_iter().find(on).unwrap_or_else(|| self.primary_monitor())
+        let at = self.conn.query_pointer(self.root).ok().and_then(|c| c.reply().ok());
+        in_units(at.map_or_else(|| self.primary_px(), |q| self.monitor_at(q.root_x as i32, q.root_y as i32)))
     }
 
-    /// Where the bar has each group (`groups::GROUPS`): the middle of its pill, on the screen.
+    fn monitor_at(&self, px: i32, py: i32) -> Rect {
+        let on = |m: &Rect| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32;
+        self.monitors().into_iter().find(on).unwrap_or_else(|| self.primary_px())
+    }
+
+    /// An event of a popup, the pointer in units. None: a click outside it that's to leave it open
+    /// (Settings › Comfort). One on the bar closes it all the same, so the mouse alone can.
+    pub fn mine(&self, ev: Event) -> Option<Event> {
+        let bar = KEEP.load(Relaxed);
+        if let (true, Event::ButtonPress(b)) = (bar != 0, &ev) {
+            let size = self.conn.get_geometry(b.event).ok().and_then(|c| c.reply().ok()).map_or((0, 0), |g| (g.width as i32, g.height as i32));
+            let inside = (0..size.0).contains(&(b.event_x as i32)) && (0..size.1).contains(&(b.event_y as i32));
+            let (x, y) = (b.root_x as i32, b.root_y as i32);
+            if !inside && !on_bar(bar, self.monitor_at(x, y), y) {
+                return None;
+            }
+        }
+        Some(point(ev))
+    }
+
+    /// Where the bar has each group (`groups::GROUPS`): the middle of its pill, on the screen, in units.
     pub fn bar_groups(&self) -> [Option<i32>; 5] {
         let r = self.conn.get_property(false, self.root, self.atoms._DUSK_BAR, AtomEnum::CARDINAL, 0, 5).ok().and_then(|c| c.reply().ok());
         let mut v = r.iter().flat_map(|r| r.value32()).flatten();
         // (one more than it is, so 0 is "not on the bar")
-        std::array::from_fn(|_| v.next().filter(|x| *x > 0).map(|x| x as i32 - 1))
+        std::array::from_fn(|_| v.next().filter(|x| *x > 0).map(|x| units(x as i32 - 1) as i32))
     }
 
     /// The group whose popup is open, from the window that holds `_DUSK_POPUP`.
@@ -162,12 +277,13 @@ impl Xc {
     }
 
     /// Upload a cairo RGB24 image into a drawable, split into chunks that fit the request size.
-    /// In a popup, 0, 0 is where its own picture starts (under its line).
+    /// `dx`, `dy` in units; in a popup, 0, 0 is where its own picture starts (under its line).
     pub fn put_surface(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16) -> Res<()> {
-        self.put_surface_depth(dst, gc, surf, dx, dy + self.line(dst), self.depth)
+        self.put_surface_depth(dst, gc, surf, px(dx as f64) as i16, (px(dy as f64) + px(self.line(dst) as f64)) as i16, self.depth)
     }
 
-    /// `put_surface` for a drawable of another depth (32 for an ARGB32 surface on an ARGB window).
+    /// `put_surface` for a drawable of another depth (32 for an ARGB32 surface on an ARGB window), at
+    /// a pixel.
     pub fn put_surface_depth(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16, depth: u8) -> Res<()> {
         let w = surf.width() as usize;
         let h = surf.height() as usize;
@@ -206,7 +322,7 @@ impl Xc {
     }
 
     /// Cut the window to a rounded rectangle with the X SHAPE extension. Works without a
-    /// compositor (edges are hard, not anti-aliased); with picom running it rounds them too.
+    /// compositor (edges are hard, not anti-aliased); with picom running it rounds them too. In pixels.
     pub fn round_corners(&self, win: Window, w: u16, h: u16, r: u16) -> Res<()> {
         if r == 0 {
             return Ok(());
@@ -237,11 +353,10 @@ impl Xc {
 
     /// Move and size a popup; `r` is for its own picture, as `popup` took it.
     pub fn resize(&self, win: Window, r: Rect) -> Res<()> {
-        let line = self.line(win);
-        let h = r.h + line as u16;
-        self.conn.configure_window(win, &ConfigureWindowAux::new().x(r.x as i32).y((r.y - line) as i32).width(r.w as u32).height(h as u32))?;
+        let r = with_line(r, self.line(win));
+        self.conn.configure_window(win, &ConfigureWindowAux::new().x(r.x as i32).y(r.y as i32).width(r.w as u32).height(r.h as u32))?;
         // the rounded-corner mask was made for the old size
-        self.round_corners(win, r.w, h, 12)
+        self.round_corners(win, r.w, r.h, px(12.0) as u16)
     }
 
     /// Override-redirect popup at a fixed position; grabs keyboard + pointer like dmenu. A grouped
@@ -250,7 +365,7 @@ impl Xc {
         let first = self.grabbed.load(Relaxed) == x11rb::NONE;
         let group = crate::groups::open().filter(|_| first);
         let line = if group.is_some() { crate::groups::LINE as i16 } else { 0 };
-        let r = Rect { y: r.y - line, h: r.h + line as u16, ..r };
+        let r = with_line(r, line);
         // over the popup it was opened from: no black while it's drawn
         let look = CreateWindowAux::new();
         let look = if crate::groups::stepping() { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(0) };
@@ -278,7 +393,7 @@ impl Xc {
                 ),
         )?;
         self.set_title(win, title, "dusk-pick")?;
-        let _ = self.round_corners(win, r.w, r.h, 12);
+        let _ = self.round_corners(win, r.w, r.h, px(12.0) as u16);
         let gc = self.conn.generate_id()?;
         self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
         // the first one: a `?` popup over it closes again
@@ -429,8 +544,23 @@ impl Xc {
 
 // ---------------------------------------------------------------- drawing
 
+/// A popup of `r` units with `line` units more on top, in pixels: the picture of each part has a
+/// whole number of them.
+fn with_line(r: Rect, line: i16) -> Rect {
+    let p = |v: i16| px(v as f64);
+    Rect { x: p(r.x) as i16, y: (p(r.y) - p(line)) as i16, w: px(r.w as f64).max(1) as u16, h: (px(r.h as f64) + p(line)).max(1) as u16 }
+}
+
+/// A picture to draw a w×h popup on, in units.
 pub fn new_surface(w: u16, h: u16) -> ImageSurface {
-    ImageSurface::create(Format::Rgb24, w.max(1) as i32, h.max(1) as i32).expect("cairo surface")
+    surface(Format::Rgb24, px(w as f64), px(h as f64))
+}
+
+/// A picture of w×h pixels, drawn on in units.
+pub fn surface(f: Format, w: i32, h: i32) -> ImageSurface {
+    let s = ImageSurface::create(f, w.max(1), h.max(1)).expect("cairo surface");
+    s.set_device_scale(scale(), scale());
+    s
 }
 
 pub fn set(cr: &Context, c: Rgb) {
@@ -672,5 +802,54 @@ impl Keymap {
             _ => Key::Other,
         };
         (key, ctrl)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a process of its own: the size is for the whole program.
+    #[test]
+    fn units_and_pixels() {
+        if std::env::var_os("DUSK_LARGER").is_none() {
+            let me = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "x::tests::units_and_pixels"]).env("DUSK_LARGER", "1").output().unwrap();
+            assert!(me.status.success(), "{}", String::from_utf8_lossy(&me.stdout));
+            return;
+        }
+        let screen = |w, h| in_units(Rect { x: 1920, y: 0, w, h });
+        for size in [100, 115, 130, 150] {
+            set_scale(size as f64 / 100.0);
+            // a popup's window is as high as the pictures of its line and of itself
+            for h in [264, 400, 621, 879] {
+                let r = with_line(Rect { x: 700, y: 252, w: 521, h }, 36);
+                let (line, own) = (new_surface(521, 36), new_surface(521, h));
+                assert_eq!((r.w as i32, r.h as i32), (own.width(), own.height() + line.height()));
+                assert_eq!(r.y as i32, px(252.0) - line.height());
+            }
+            // the second monitor starts where the first ends
+            assert_eq!(px(screen(1920, 1080).x as f64), 1920);
+            // what fits keeps its size, what doesn't gets what there is
+            fit(screen(1920, 1080), 520.0, 440.0);
+            assert_eq!(scale(), size as f64 / 100.0);
+            fit(screen(1920, 1080), 384.0, 930.0);
+            assert!(scale() >= 1.0 && px(930.0) <= 1080, "{}", scale());
+            // (a small screen: never smaller than it is today)
+            fit(screen(1366, 768), 384.0, 930.0);
+            assert_eq!(scale(), 1.0);
+        }
+        set_scale(1.3);
+        {
+            let _exact = exact();
+            assert_eq!(px(100.0), 100);
+        }
+        assert_eq!(px(100.0), 130);
+    }
+
+    #[test]
+    fn a_click_on_the_bar() {
+        let second = Rect { x: 1920, y: 100, w: 1920, h: 1080 };
+        assert!(on_bar(46, second, 100) && on_bar(46, second, 145) && !on_bar(46, second, 146));
+        assert!(on_bar(-46, second, 1179) && on_bar(-46, second, 1134) && !on_bar(-46, second, 1133));
     }
 }

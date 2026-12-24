@@ -29,9 +29,10 @@ pub fn area(mon: Rect, bar: Option<(u16, bool)>) -> Rect {
 
 /// Darken the screens; the windows go when the connection does (or with `close`).
 pub fn open(xc: &Xc, cfg: &Config) -> Res<Vec<Window>> {
+    let _exact = x::exact();
     let mons = xc.monitors_named();
     let multi = cfg.bar.all_monitors && mons.len() > 1;
-    let bar = |primary: bool| (primary || multi).then_some((cfg.bar.height, cfg.bar.position == "bottom"));
+    let bar = |primary: bool| (primary || multi).then_some((cfg.bar_px() as u16, cfg.bar.position == "bottom"));
     let see_through = if xc.compositor_running() { xc.argb_visual() } else { None };
     let mut out = vec![];
     for (i, (_, mon, primary)) in mons.iter().enumerate() {

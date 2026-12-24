@@ -84,6 +84,7 @@ fn parse(args: &[String]) -> Zargs {
 pub fn run(args: &[String]) -> i32 {
     let z = parse(args);
     let cfg = Config::load();
+    x::comfort(&cfg);
     let xc = match Xc::connect() {
         Ok(x) => x,
         Err(e) => {
@@ -191,7 +192,7 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
         (W - PAD - right - widths[i], h - FOOT - 20.0 - BTN, widths[i], BTN)
     };
     let inside = |r: (f64, f64, f64, f64), x: f64, y: f64| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
-    let mon = xc.primary_monitor();
+    let mon = xc.room(W, h);
     let rect = Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.4) as i16, w: W as u16, h: h as u16 };
     let (win, gc) = xc.popup(rect, "dusk message")?;
     let keymap = Keymap::load(&xc)?;
@@ -225,7 +226,8 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
     };
     draw(sel, hover)?;
     let answer = loop {
-        let ev = k.clicks(&keymap, xc.conn.wait_for_event()?);
+        let Some(ev) = xc.mine(xc.conn.wait_for_event()?) else { continue };
+        let ev = k.clicks(&keymap, ev);
         match ev {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {

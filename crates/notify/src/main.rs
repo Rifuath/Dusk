@@ -302,6 +302,7 @@ fn main() {
 fn run() -> Res<()> {
     sys::replace_previous_instance("dusk-notify");
     let cfg = Config::load();
+    x::comfort(&cfg);
     let (tx, rx) = channel::<Cmd>();
     let next = Arc::new(AtomicU32::new(1));
     let default_timeout = cfg.panels.notify_timeout.max(1);
@@ -339,7 +340,7 @@ fn run() -> Res<()> {
     }
     let k = Kit::new(&cfg);
     let mon = xc.primary_monitor();
-    let start_y = if cfg.bar.position == "bottom" { mon.y as i32 + 10 } else { mon.y as i32 + cfg.bar.height as i32 + 10 };
+    let start_y = if cfg.bar.position == "bottom" { mon.y as i32 + 10 } else { mon.y as i32 + x::units(cfg.bar_px()).ceil() as i32 + 10 };
     let x0 = mon.x as i32 + (mon.w as i32 - W as i32) / 2;
     let media_timeout = Duration::from_secs(default_timeout as u64 + 3);
 
@@ -544,7 +545,7 @@ fn run() -> Res<()> {
             }
             Some(Cmd::X(Event::MotionNotify(e))) => {
                 if let Some(p) = pops.iter_mut().find(|p| p.win == e.event) {
-                    let m = (e.event_x as f64, e.event_y as f64);
+                    let m = (x::units(e.event_x as i32), x::units(e.event_y as i32));
                     // repaint only when the pointer moves onto another button (or off one)
                     let before = button_at(p.win, p.mouse);
                     p.mouse = Some(m);
@@ -554,7 +555,7 @@ fn run() -> Res<()> {
                 }
             }
             Some(Cmd::X(Event::ButtonPress(e))) => {
-                let (bx, by) = (e.event_x as f64, e.event_y as f64);
+                let (bx, by) = (x::units(e.event_x as i32), x::units(e.event_y as i32));
                 let on = pops.iter().find(|p| p.win == e.event && hot(Some((bx, by)), (0.0, 0.0, W as f64, p.h as f64))).map(|p| (p.kind.id(), p.win));
                 match on {
                     // beside the popups, while one has the keyboard: let go
@@ -585,7 +586,7 @@ fn run() -> Res<()> {
         if relayout {
             let mut y = start_y;
             for p in &pops {
-                xc.conn.configure_window(p.win, &ConfigureWindowAux::new().x(x0).y(y).stack_mode(StackMode::ABOVE))?;
+                xc.conn.configure_window(p.win, &ConfigureWindowAux::new().x(x::px(x0 as f64)).y(x::px(y as f64)).stack_mode(StackMode::ABOVE))?;
                 xc.conn.map_window(p.win)?;
                 draw(&xc, p, &k)?;
                 y += p.h as i32 + 8;
@@ -703,8 +704,9 @@ fn act(xc: &Xc, conn: &zbus::blocking::Connection, pops: &mut Vec<Popup>, id: u3
 fn fit(xc: &Xc, p: &mut Popup, k: &Kit) -> Res<()> {
     let h = height(k, &p.kind);
     if p.h != h {
-        xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h as u32))?;
-        let _ = xc.round_corners(p.win, W, h, 12);
+        let (w_px, h_px) = (x::px(W as f64), x::px(h as f64));
+        xc.conn.configure_window(p.win, &ConfigureWindowAux::new().height(h_px as u32))?;
+        let _ = xc.round_corners(p.win, w_px as u16, h_px as u16, x::px(12.0) as u16);
         p.h = h;
     }
     Ok(())
@@ -730,14 +732,15 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
         return Ok(());
     }
     let win = xc.conn.generate_id()?;
+    let (w_px, h_px) = (x::px(W as f64) as u16, x::px(h as f64) as u16);
     xc.conn.create_window(
         xc.depth,
         win,
         xc.root,
-        x0 as i16,
-        y0 as i16,
-        W,
-        h,
+        x::px(x0 as f64) as i16,
+        x::px(y0 as f64) as i16,
+        w_px,
+        h_px,
         0,
         WindowClass::INPUT_OUTPUT,
         xc.visual,
@@ -747,7 +750,7 @@ fn upsert(xc: &Xc, pops: &mut Vec<Popup>, kind: Kind, pic: Option<cairo::ImageSu
             .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW | EventMask::POINTER_MOTION),
     )?;
     xc.set_title(win, "dusk notification", "dusk-notify")?;
-    let _ = xc.round_corners(win, W, h, 12);
+    let _ = xc.round_corners(win, w_px, h_px, x::px(12.0) as u16);
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
     let popup = Popup {
@@ -930,11 +933,13 @@ fn height(k: &Kit, kind: &Kind) -> u16 {
 
 /// `pic` scaled to cover a `size` square at (x, y) with rounded corners.
 fn picture(cr: &cairo::Context, pic: &cairo::ImageSurface, x0: f64, y0: f64, size: f64, rad: f64) -> Res<()> {
-    let s = (size / pic.width() as f64).max(size / pic.height() as f64);
+    let one = pic.device_scale().0;
+    let (pw, ph) = (pic.width() as f64 / one, pic.height() as f64 / one);
+    let s = (size / pw).max(size / ph);
     cr.save()?;
     x::rounded(cr, x0, y0, size, size, rad);
     cr.clip();
-    cr.translate(x0 + size / 2.0 - pic.width() as f64 * s / 2.0, y0 + size / 2.0 - pic.height() as f64 * s / 2.0);
+    cr.translate(x0 + size / 2.0 - pw * s / 2.0, y0 + size / 2.0 - ph * s / 2.0);
     cr.scale(s, s);
     cr.set_source_surface(pic, 0.0, 0.0)?;
     cr.source().set_filter(cairo::Filter::Good);

@@ -44,7 +44,7 @@ mod storage;
 mod tray;
 mod updates;
 
-use dusk_core::x::{Rect, Res, Xc};
+use dusk_core::x::{fit, units, Rect, Res, Xc};
 use dusk_core::{groups, Config};
 
 pub struct Args {
@@ -149,6 +149,7 @@ fn run(args: Args) -> Res<()> {
     }
     groups::set_open(groups::find(&args.kind));
     let cfg = Config::load();
+    dusk_core::x::comfort(&cfg);
     let xc = Xc::connect()?;
     let done = match args.kind.as_str() {
         "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
@@ -340,15 +341,20 @@ fn focused_is_bare_workspace(tree: &serde_json::Value) -> bool {
 
 /// Where a w×h popup goes. A grouped one (`groups`) has one spot, by key or by click: at its part
 /// of the bar, or in the middle for the launcher and its neighbours. One that stands alone is
-/// centred on `--x`, just under (or above, with `--up`) `--y`.
+/// centred on `--x`, just under (or above, with `--up`) `--y` (pixels). In units.
 pub fn place(xc: &Xc, cfg: &Config, args: &Args, w: u16, h: u16) -> Rect {
-    if let Some((g, _)) = groups::find(&args.kind) {
-        let mon = if g == groups::START { xc.pointer_monitor() } else { xc.primary_monitor() };
+    let group = groups::find(&args.kind).map(|(g, _)| g);
+    let on = || if group == Some(groups::START) { xc.pointer_monitor() } else { xc.primary_monitor() };
+    let mon = on();
+    // under the bar, with its line
+    let under = Rect { h: mon.h.saturating_sub(units(cfg.bar_px()).ceil() as u16), ..mon };
+    fit(under, w as f64 + 12.0, h as f64 + 12.0 + if group.is_some() { groups::LINE } else { 0.0 });
+    let mon = on();
+    if let Some(g) = group {
         return spot(g, xc.bar_groups()[g], mon, cfg, w, h);
     }
-    let mon = xc.primary_monitor();
-    let cx = args.x.unwrap_or(mon.x as i32 + mon.w as i32 / 2);
-    let mut y = args.y.unwrap_or(mon.y as i32 + mon.h as i32 / 5);
+    let cx = args.x.map_or(mon.x as i32 + mon.w as i32 / 2, |x| units(x) as i32);
+    let mut y = args.y.map_or(mon.y as i32 + mon.h as i32 / 5, |y| units(y) as i32);
     if args.up {
         y -= h as i32;
     }
@@ -366,7 +372,7 @@ pub fn place(xc: &Xc, cfg: &Config, args: &Args, w: u16, h: u16) -> Rect {
 fn spot(g: usize, pill: Option<i32>, mon: Rect, cfg: &Config, w: u16, h: u16) -> Rect {
     let (mx, my, mw, mh, w32, h32) = (mon.x as i32, mon.y as i32, mon.w as i32, mon.h as i32, w as i32, h as i32);
     let gap = (cfg.i3.gaps as i32).max(6);
-    let bar = cfg.bar.height as i32 + gap;
+    let bar = units(cfg.bar_px()).ceil() as i32 + gap;
     let (left, right) = (mx + gap, mx + mw - gap - w32);
     let pill = pill.unwrap_or(match g {
         groups::TODAY => mx,
@@ -450,6 +456,37 @@ mod tests {
         assert_eq!(at(TODAY, None, &cfg, 460, 364), (6, 1080 - 41 - 364));
         // taller than what's left: it stays on the screen
         assert_eq!(at(START, None, &cfg, 900, 918).1, 156);
+    }
+
+    /// Settings › Comfort at 130 %, in a process of its own (the size is for the whole program).
+    /// DUSK_LARGER_PICS=dir also draws the launcher and the clock.
+    #[test]
+    fn larger_popups() {
+        if std::env::var_os("DUSK_LARGER").is_none() {
+            let me = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::larger_popups"]).env("DUSK_LARGER", "1").output().unwrap();
+            assert!(me.status.success(), "{}", String::from_utf8_lossy(&me.stdout));
+            return;
+        }
+        let mut cfg = Config::default();
+        (cfg.bar.height, cfg.i3.gaps, cfg.comfort.size) = (35, 5, 130);
+        dusk_core::x::comfort(&cfg);
+        let mon = Rect { x: 0, y: 0, w: 1476, h: 830 };
+        // under the 46 pixels of the bar, its line between them
+        let r = spot(groups::TODAY, None, mon, &cfg, 460, 364);
+        assert_eq!((r.x, r.y), (6, 36 + 6 + 36));
+        assert_eq!(spot(groups::TIME, None, mon, &cfg, 384, 600).x, 1476 - 6 - 384);
+        let pics = std::env::var("DUSK_LARGER_PICS").ok();
+        if let Some(d) = &pics {
+            std::env::set_var("DUSK_LAUNCHER_PNG", d);
+            crate::list::launcher_tests::pictures();
+        }
+        // the clock is too tall for that: as large as fits
+        fit(Rect { h: 830 - 36, ..mon }, 384.0, 879.0 + groups::LINE);
+        assert!(dusk_core::x::scale() > 1.1 && dusk_core::x::px(879.0 + groups::LINE) + 46 <= 1080);
+        if let Some(d) = &pics {
+            std::env::set_var("DUSK_CLOCK_PNG", format!("{d}/clock.png"));
+            crate::panels::tests::picture();
+        }
     }
 
     #[test]

@@ -310,6 +310,7 @@ fn save_in(s: &cairo::ImageSurface, dir: &Path, base: &str) -> Res<PathBuf> {
 /// Show the frozen screen, dimmed; drag a rectangle. Esc / right click cancels; a click
 /// without dragging picks the monitor under the pointer.
 fn select(xc: &Xc, shot: &cairo::ImageSurface, p: &Palette) -> Res<Option<Rect>> {
+    let _exact = x::exact();
     let (sw, sh) = (xc.screen_w, xc.screen_h);
     let win = xc.conn.generate_id()?;
     xc.conn.create_window(

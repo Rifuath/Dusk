@@ -139,6 +139,7 @@ fn draw_loupe(cr: &cairo::Context, (ox, oy): (f64, f64), px: &Pixels, (cx, cy): 
 
 /// Show the frozen screen with the loupe; returns the picked colour.
 pub fn pick(xc: &Xc, shot: &cairo::ImageSurface, p: &Palette) -> Res<Option<(u8, u8, u8)>> {
+    let _exact = x::exact();
     let (sw, sh) = (xc.screen_w, xc.screen_h);
     let px = Pixels::of(shot)?;
     let win = xc.conn.generate_id()?;

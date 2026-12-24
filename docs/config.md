@@ -66,6 +66,13 @@ dim_before_lock = true
 [hotspot]
 data_limit_mb = 0    # all devices together, each time it's on (1000 = 1 GB; 0 = no limit)
 
+[comfort]
+size = 100                  # the bar, popups and notifications, in percent (100 … 200)
+contrast = false            # brighter quiet text and edges
+keep_open = false           # a click outside doesn't close a popup
+labels = "soon"             # the bar's labels: "off", "soon" (after 0.5 s) or "now"
+less_motion = false         # sliders jump, long titles stand still
+
 [touchpad]
 tap_to_click = true
 tap_buttons = "lrm"         # 2-finger tap = right, 3 = middle ("lmr" swaps them)

@@ -1757,7 +1757,7 @@ pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurfac
     let tw = W - EDGE * 2.0;
     let th = (tw * sh / sw.max(1.0)).min(220.0);
     let h = TOP + th + 12.0 + ui::FIELD + 16.0 + FOOT;
-    let mon = xc.primary_monitor();
+    let mon = xc.room(W, h);
     let rect = x::Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.6) as i16, w: W as u16, h: h as u16 };
     let (win, gc) = xc.popup(rect, "dusk screenshot name")?;
     let keymap = Keymap::load(xc)?;

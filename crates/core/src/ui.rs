@@ -182,7 +182,7 @@ impl Glide {
 
     /// Move to `v`, from wherever it is now.
     pub fn go(&mut self, v: f64) {
-        let from = if crate::gamma::saver_on() { v } else { self.now() };
+        let from = if x::still() || crate::gamma::saver_on() { v } else { self.now() };
         *self = Glide { from, to: v, since: Instant::now() };
     }
 
@@ -369,7 +369,7 @@ impl Kit {
     }
 
     fn outline(&self, cr: &Context, w: f64, top: f64, bottom: f64, c: Rgb) {
-        x::set(cr, c.mix(self.p.base, 0.35));
+        x::set(cr, if self.p.strong { c } else { c.mix(self.p.base, 0.35) });
         cr.set_line_width(1.5);
         x::rounded(cr, 0.75, top + 0.75, w - 1.5, bottom - top - 1.5, RADIUS - 0.75);
         let _ = cr.stroke();
@@ -430,7 +430,8 @@ impl Kit {
     /// The line on top of a grouped popup: draws it, follows the pointer over it, and goes to a
     /// neighbour by a click or Ctrl+H / Ctrl+L. The rest is the popup's, counted from its own
     /// picture, which starts under the line.
-    pub fn on_line(&self, xc: &Xc, keymap: &Keymap, mut ev: Event) -> Option<Event> {
+    pub fn on_line(&self, xc: &Xc, keymap: &Keymap, ev: Event) -> Option<Event> {
+        let mut ev = xc.mine(ev)?;
         let Some((g, at)) = groups::open() else { return Some(ev) };
         let win = xc.grabbed.load(Relaxed);
         let n = groups::GROUPS[g].popups.len();
@@ -1238,6 +1239,10 @@ mod tests {
             assert!(ratio(k.quiet, k.card) >= 4.5, "{id} {darken}: quiet on card");
             assert!(ratio(k.quiet_lit, k.p.surface0) >= 4.5, "{id} {darken}: quiet on a lit row");
             assert!(ratio(k.p.text, k.p.surface1) >= 4.5, "{id} {darken}: keys");
+            // Settings › Comfort › Stronger contrast
+            let s = Kit::with(Palette::theme(id, darken).stronger(), "monospace 9");
+            assert!(ratio(s.quiet, s.card) >= 7.0 && ratio(s.quiet_lit, s.p.surface0) >= 7.0, "{id} {darken}: quiet text, stronger");
+            assert!(ratio(s.p.overlay0, s.p.base) >= 4.5 && ratio(s.p.lavender, s.p.base) >= 4.5, "{id} {darken}: edges, stronger");
         }
     }
 }

@@ -233,26 +233,29 @@ fn show(first: State, before: Option<(f64, bool)>, cfg: &Config) -> Res<()> {
         }
     };
 
+    x::comfort(cfg);
     let ui = Ui { k: Kit::new(cfg), layouts: cfg.keyboard.layouts.clone() };
     let xc = Xc::connect()?;
     let mon = xc.primary_monitor();
     let (wx, wy) = (mon.x + (mon.w as i16 - W as i16) / 2, mon.y + mon.h as i16 - H as i16 - BOTTOM);
     let win = xc.conn.generate_id()?;
+    let px = |v: f64| x::px(v) as i16;
+    let (w_px, h_px) = (px(W as f64) as u16, px(H as f64) as u16);
     xc.conn.create_window(
         xc.depth,
         win,
         xc.root,
-        wx,
-        wy,
-        W,
-        H,
+        px(wx as f64),
+        px(wy as f64),
+        w_px,
+        h_px,
         0,
         WindowClass::INPUT_OUTPUT,
         xc.visual,
         &CreateWindowAux::new().override_redirect(1).background_pixel(0).event_mask(EventMask::EXPOSURE),
     )?;
     xc.set_title(win, "dusk-osd", "dusk-osd")?;
-    let _ = xc.round_corners(win, W, H, 12);
+    let _ = xc.round_corners(win, w_px, h_px, px(12.0) as u16);
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
     xc.conn.map_window(win)?;

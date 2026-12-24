@@ -994,7 +994,7 @@ pub fn pick(xc: Xc, cfg: &Config, opts: Opts) -> Res<Option<Vec<PathBuf>>> {
     let k = Kit::new(cfg);
     let mut st = State::new(opts);
     // like a password prompt: in the middle, a little above
-    let mon = xc.primary_monitor();
+    let mon = xc.room(W, H);
     let rect = Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - H) / 2.4).max(0.0) as i16, w: W as u16, h: H as u16 };
     let (win, gc) = xc.popup(rect, "dusk files")?;
     let keymap = Keymap::load(&xc)?;

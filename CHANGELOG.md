@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.29.0 | Settings has a Comfort page. Size makes the bar, popups, notifications, the level popup and the admin prompt larger (115, 130 or 150 %; a popup too tall for the screen gets as large as fits). Stronger contrast brightens quiet text and edges, Less motion stops gliding sliders and scrolling titles, Labels on the bar come after half a second, at once or never, and Keep popups open ignores a click outside. Everything starts as it was |
 | 1.28.0 | Warnings on the bar have a sign, not only a colour. An app in the background that wants you gets a “!”, updates with Arch news to read first say “news”, CPU, memory or disk near full shows a warning sign and a bold figure on red, and the bell is crossed out while Do not disturb is on |
 | 1.27.0 | One key finds every popup: Super+/ shows them all by group, each with a letter that opens it (S for storage, C for the calendar), and says its own key for the next time. / searches, Tab shows the keyboard shortcuts that were there before. The launcher finds popups too: type “clip”, “storage” or “timer” |
 | 1.26.0 | Rest the pointer on anything on the bar for half a second and a small label says what it is, its key, and what the wheel and the right button do: “Volume 45 %, Super+Shift+A, wheel: change, right-click: mute”. A long song title or session name is there in full. The keys come from the i3 config in use, so changed ones are right too |

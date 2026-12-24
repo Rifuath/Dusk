@@ -89,7 +89,7 @@ shows a magnifier with the colour under the pointer. Click, Enter or Space copie
 `#rrggbb` and shows a notification with a swatch; `h j k l` (or arrows) nudge the pointer one
 pixel, ten with Shift; Esc, `q` or right click cancels.
 
-Rest the pointer on anything on the bar for half a second and a label says what it is, its key, and
+Rest the pointer on anything on the bar for half a second (*Settings › Comfort* changes that) and a label says what it is, its key, and
 what the wheel and the right button do. The key is the one in your i3 config, so it's right when you've
 changed it.
 

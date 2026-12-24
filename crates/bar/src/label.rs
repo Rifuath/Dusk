@@ -1,12 +1,11 @@
-//! The bar says what things are: rest the pointer on one for half a second and a small label
-//! names it, its key, and what the wheel and the right button do.
+//! The bar says what things are: rest the pointer on one for a moment and a small label names it,
+//! its key, and what the wheel and the right button do.
 
 use super::*;
 use dusk_core::calendars::{hijri, HIJRI_MONTHS};
 use dusk_core::ui::Kit;
 use std::time::Instant;
 
-const WAIT: Duration = Duration::from_millis(500);
 const EDGE: f64 = 12.0;
 const MAX_W: f64 = 420.0;
 
@@ -24,6 +23,8 @@ fn say(title: impl Into<String>, cmd: &str, sub: impl Into<String>) -> Option<Sa
 
 pub struct Label {
     kit: Kit,
+    /// How long the pointer rests before it comes. None: there are no labels.
+    wait: Option<Duration>,
     /// NONE before the first one.
     win: Window,
     gc: Gcontext,
@@ -34,8 +35,13 @@ pub struct Label {
 }
 
 impl Label {
-    pub fn new(kit: Kit) -> Label {
-        Label { kit, win: x11rb::NONE, gc: 0, due: None, shown: None }
+    pub fn new(cfg: &Config) -> Label {
+        let wait = match cfg.comfort.labels.as_str() {
+            "off" => None,
+            "now" => Some(Duration::ZERO),
+            _ => Some(Duration::from_millis(500)),
+        };
+        Label { kit: Kit::new(cfg), wait, win: x11rb::NONE, gc: 0, due: None, shown: None }
     }
 
     /// Its picture, as wide as what it says.
@@ -64,7 +70,7 @@ impl Bar {
     /// The pointer is on something else now (`on`), or off the bar.
     pub fn label_later(&mut self, on: bool) {
         self.hide_label();
-        self.label.due = on.then(|| Instant::now() + WAIT);
+        self.label.due = self.label.wait.filter(|_| on).map(|w| Instant::now() + w);
     }
 
     pub fn hide_label(&mut self) {
@@ -103,8 +109,8 @@ impl Bar {
         let surf = self.label.picture(&what, &key)?;
         let (w, h) = (surf.width(), surf.height());
         let left = self.mon_x as i32 + 6;
-        let x = (self.mon_x as i32 + middle as i32 - w / 2).min(self.mon_x as i32 + self.w as i32 - w - 6).max(left);
-        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - 6 - h } else { self.bar_y as i32 + self.h as i32 + 6 };
+        let x = (self.mon_x as i32 + x::px(middle) - w / 2).min(self.mon_x as i32 + self.size.0 as i32 - w - 6).max(left);
+        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - 6 - h } else { self.bar_y as i32 + self.size.1 as i32 + 6 };
         let conn = &self.xc.conn;
         if self.label.win == x11rb::NONE {
             let win = conn.generate_id()?;
@@ -116,7 +122,7 @@ impl Bar {
             (self.label.win, self.label.gc) = (win, gc);
         }
         conn.configure_window(self.label.win, &ConfigureWindowAux::new().x(x).y(y).width(w as u32).height(h as u32).stack_mode(StackMode::ABOVE))?;
-        self.xc.round_corners(self.label.win, w as u16, h as u16, 8)?;
+        self.xc.round_corners(self.label.win, w as u16, h as u16, x::px(8.0) as u16)?;
         conn.map_window(self.label.win)?;
         self.xc.put_surface(self.label.win, self.label.gc, &surf, 0, 0)?;
         conn.flush()?;

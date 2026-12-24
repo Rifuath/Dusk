@@ -38,7 +38,7 @@ use dusk_core::x::x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEvent, 
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::x11rb::wrapper::ConnectionExt as _;
-use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Font, Rect, Res, Xc};
 use dusk_core::{groups, Config, Palette, Rgb};
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -200,13 +200,14 @@ fn run() -> Res<()> {
     // before any thread starts so only the waiting thread below receives it.
     let usr1 = block_usr1();
     let cfg = Config::load();
+    x::comfort(&cfg);
     let pal = cfg.palette();
     let xc = Arc::new(Xc::connect()?);
     let mons = xc.monitors_named();
     let multi = cfg.bar.all_monitors && mons.len() > 1;
     let (output, mon) = match &child_of {
         Some(name) => mons.iter().find(|m| &m.0 == name).map(|m| (m.0.clone(), m.1)).ok_or("no such monitor")?,
-        None => mons.iter().find(|m| m.2).or(mons.first()).map(|m| (m.0.clone(), m.1)).unwrap_or((String::new(), xc.primary_monitor())),
+        None => mons.iter().find(|m| m.2).or(mons.first()).map(|m| (m.0.clone(), m.1)).unwrap_or((String::new(), Rect { x: 0, y: 0, w: xc.screen_w, h: xc.screen_h })),
     };
     if multi && child_of.is_none() {
         if let Ok(me) = std::env::current_exe() {
@@ -215,7 +216,8 @@ fn run() -> Res<()> {
             }
         }
     }
-    let h = cfg.bar.height;
+    // the window is in pixels, what's in it in units
+    let h = cfg.bar_px() as u16;
     let bottom = cfg.bar.position == "bottom";
     let y = if bottom { mon.y + mon.h as i16 - h as i16 } else { mon.y };
 
@@ -340,14 +342,15 @@ fn run() -> Res<()> {
         xc: xc.clone(),
         win,
         gc,
-        w: mon.w,
-        h,
+        w: x::units(mon.w as i32) as u16,
+        h: cfg.bar.height,
+        size: (mon.w, h),
         bold: Font::new(&format!("{fam} Bold {size}")),
         icon: Font::new(&format!("{fam} {}", size + 2.0)),
         logo: Font::new(&format!("{fam} {}", size + 6.0)),
         dhivehi: dhivehi(size),
         font: Font::new(&cfg.font),
-        label: label::Label::new(ui::Kit::new(&cfg)),
+        label: label::Label::new(&cfg),
         pal,
         cfg,
         hits: vec![],
@@ -408,9 +411,10 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
         }
         Msg::X(Event::Expose(e)) => e.count == 0,
         Msg::X(Event::ConfigureNotify(e)) if e.window == bar.win => {
-            if e.width != bar.w || e.height != bar.h {
-                bar.w = e.width;
-                bar.h = e.height;
+            if (e.width, e.height) != bar.size {
+                bar.size = (e.width, e.height);
+                bar.w = x::units(e.width as i32) as u16;
+                bar.h = x::units(e.height as i32).round() as u16;
                 true
             } else {
                 false
@@ -421,10 +425,10 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
             if !matches!(e.detail, 4 | 5) {
                 bar.hide_label();
             }
-            bar.click(e.event_x as f64, e.detail, st, poke)
+            bar.click(x::units(e.event_x as i32), e.detail, st, poke)
         }
         // hover highlight: only repaint when the pointer moves onto another module
-        Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(e.event_x as f64)),
+        Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(x::units(e.event_x as i32))),
         Msg::X(Event::LeaveNotify(_)) => bar.set_hover(None),
         Msg::X(Event::XfixesSelectionNotify(e)) if e.selection == bar.xc.atoms._DUSK_POPUP => {
             let g = (e.subtype == SelectionEvent::SET_SELECTION_OWNER).then(|| bar.xc.popup_group(e.owner)).flatten();
@@ -1256,8 +1260,10 @@ struct Bar {
     xc: Arc<Xc>,
     win: Window,
     gc: Gcontext,
+    /// What's drawn is in units (Settings › Comfort): its size in them, and in pixels.
     w: u16,
     h: u16,
+    size: (u16, u16),
     pal: Palette,
     font: Font,
     bold: Font,
@@ -2032,7 +2038,7 @@ impl Bar {
                 let tx = x + box_w + 10.0;
                 let room = self.title_width(cr, st).min(*room);
                 // a title longer than its room scrolls round in it, while it plays
-                if room > 0.0 && m.playing && self.bold.measure(cr, &m.label).0 > room {
+                if room > 0.0 && m.playing && !x::still() && self.bold.measure(cr, &m.label).0 > room {
                     self.title.set(Some((tx, room)));
                     self.scrolled_title(cr, st, tx, room);
                     scroll_on();
@@ -2072,10 +2078,10 @@ impl Bar {
     /// (a full redraw 15 times a second cost the bar ~9% CPU and Xorg ~5%).
     fn draw_title(&self, st: &State) -> Res<()> {
         let Some((tx, room)) = self.title.get() else { return Ok(()) };
-        let (x0, x1) = (tx.floor(), (tx + room).ceil().min(self.w as f64));
-        let sw = (x1 - x0).max(1.0) as u16;
+        // whole pixels
+        let (x0, x1) = ((tx * x::scale()).floor() as i32, ((tx + room) * x::scale()).ceil().min(self.size.0 as f64) as i32);
         let see_through = self.depth == 32;
-        let surf = if see_through { cairo::ImageSurface::create(cairo::Format::ARgb32, sw as i32, self.h.max(1) as i32)? } else { x::new_surface(sw, self.h) };
+        let surf = x::surface(if see_through { cairo::Format::ARgb32 } else { cairo::Format::Rgb24 }, x1 - x0, self.size.1 as i32);
         {
             let cr = cairo::Context::new(&surf)?;
             // the bar's own background, as `draw` paints it
@@ -2085,7 +2091,7 @@ impl Bar {
             cr.set_source_rgba(r, g, b, alpha);
             cr.paint()?;
             cr.set_operator(cairo::Operator::Over);
-            cr.translate(-x0, 0.0);
+            cr.translate(-x::units(x0), 0.0);
             self.scrolled_title(&cr, st, tx, room);
         }
         self.xc.put_surface_depth(self.win, self.gc, &surf, x0 as i16, 0, self.depth)?;
@@ -2110,7 +2116,7 @@ impl Bar {
     fn places(&self) -> [u32; 5] {
         std::array::from_fn(|g| {
             let pill = self.spans.iter().find(|(a, b)| self.hits.iter().any(|h| h.x0 >= *a - STATUS_GAP && h.x1 <= *b + STATUS_GAP && group_of(&h.action) == Some(g)));
-            pill.map_or(0, |(a, b)| (self.mon_x as f64 + (a + b) / 2.0).max(0.0) as u32 + 1)
+            pill.map_or(0, |(a, b)| (self.mon_x as f64 + x::scale() * (a + b) / 2.0).max(0.0) as u32 + 1)
         })
     }
 
@@ -2119,11 +2125,7 @@ impl Bar {
         self.title.set(None);
         self.scroll_due = false;
         let see_through = self.depth == 32;
-        let surf = if see_through {
-            cairo::ImageSurface::create(cairo::Format::ARgb32, self.w.max(1) as i32, self.h.max(1) as i32)?
-        } else {
-            x::new_surface(self.w, self.h)
-        };
+        let surf = x::surface(if see_through { cairo::Format::ARgb32 } else { cairo::Format::Rgb24 }, self.size.0 as i32, self.size.1 as i32);
         let mut hits = Vec::new();
         {
             let cr = cairo::Context::new(&surf)?;
@@ -2133,7 +2135,7 @@ impl Bar {
             cr.set_source_rgba(r, g, b, alpha);
             cr.paint()?;
             cr.set_operator(cairo::Operator::Over);
-            let w = self.w as f64;
+            let w = x::units(self.size.0 as i32);
             let mut placed = false;
             let (left, center, right) = (self.modules(&self.cfg.bar.left, &mut placed), self.modules(&self.cfg.bar.center, &mut placed), self.modules(&self.cfg.bar.right, &mut placed));
             let collect = |names: &Vec<String>| -> Vec<(Look, Option<Action>)> { names.iter().flat_map(|n| self.looks(n, st)).collect() };
@@ -2306,10 +2308,10 @@ impl Bar {
     fn ask_eject(&self, st: &State, dev: &str, hit: &Hit) {
         let (Some(d), Some(script)) = (st.drives.iter().find(|d| d.dev == dev), eject_script(st, dev)) else { return };
         let text = if d.mount().is_some() { "Unmounts it so it's safe to unplug" } else { "Powers it off so it's safe to unplug" }.to_string();
-        let anchor = self.mon_x as f64 + (hit.x0 + hit.x1) / 2.0;
+        let anchor = self.mon_x as f64 + x::scale() * (hit.x0 + hit.x1) / 2.0;
         let gap = 6;
         let bottom = self.cfg.bar.position == "bottom";
-        let y = if bottom { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.h as i32 + gap };
+        let y = if bottom { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.size.1 as i32 + gap };
         let mut cmd = std::process::Command::new("dusk-pick");
         cmd.args(["confirm", "--x", &(anchor.round() as i32).to_string(), "--y", &y.to_string()]);
         if bottom {
@@ -2320,9 +2322,9 @@ impl Bar {
     }
 
     fn picker(&self, name: &str, hit: &Hit) {
-        let anchor = self.mon_x as f64 + (hit.x0 + hit.x1) / 2.0;
+        let anchor = self.mon_x as f64 + x::scale() * (hit.x0 + hit.x1) / 2.0;
         let gap = 6;
-        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.h as i32 + gap };
+        let y = if self.cfg.bar.position == "bottom" { self.bar_y as i32 - gap } else { self.bar_y as i32 + self.size.1 as i32 + gap };
         let up = if self.cfg.bar.position == "bottom" { " --up" } else { "" };
         sys::spawn(&format!("dusk-pick {name} --x {} --y {y}{up}", anchor.round() as i32));
     }
@@ -2584,13 +2586,14 @@ pub(crate) mod tests {
             gc: 0,
             w,
             h: cfg.bar.height,
+            size: (x::px(w as f64) as u16, cfg.bar_px() as u16),
             pal: cfg.palette(),
             bold: f.bold(),
             icon: f.sized(1.2),
             logo: f.sized(1.5),
             dhivehi: dhivehi(cfg.font_parts().1),
             font: f,
-            label: label::Label::new(ui::Kit::new(&cfg)),
+            label: label::Label::new(&cfg),
             cfg,
             hits: vec![],
             mon_x: 0,
@@ -2736,6 +2739,32 @@ pub(crate) mod tests {
             }
             drop(cr);
             page.write_to_png(&mut std::fs::File::create(format!("{out}/bar-{theme}-{w}.png")).unwrap()).unwrap();
+        }
+    }
+
+    /// The bar at 130 %: every pixel of its window drawn, everything on it, the last module at the
+    /// right edge. In a process of its own: the size is for the whole program.
+    #[test]
+    fn a_larger_bar() {
+        if std::env::var_os("DUSK_LARGER").is_none() {
+            let me = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "tests::a_larger_bar"]).env("DUSK_LARGER", "1").output().unwrap();
+            assert!(me.status.success(), "{}", String::from_utf8_lossy(&me.stdout));
+            return;
+        }
+        let mut cfg = Config::default();
+        (cfg.bar.height, cfg.bar.style, cfg.comfort.size) = (35, "colourful".into(), 130);
+        x::comfort(&cfg);
+        let mut bar = test_bar(cfg, 1476);
+        bar.size.0 = 1920;
+        let st = State { cpu: 12, mem: "9.4G".into(), mem_pct: 60, disk: "134G".into(), disk_pct: 30, clock: "06:54 PM".into(), missed: 2, ..State::default() };
+        let surf = bar.compose(&st).unwrap();
+        assert_eq!((surf.width(), surf.height()), (1920, 46));
+        let end = bar.spans.iter().map(|s| s.1).fold(0.0, f64::max);
+        assert!(((end + GAP) * 1.3 - 1920.0).abs() < 1.0, "{end}");
+        // where the popups go is in pixels
+        assert!(bar.places()[groups::TIME] > 1700);
+        if let Ok(f) = std::env::var("DUSK_LARGER_PNG") {
+            surf.write_to_png(&mut std::fs::File::create(f).unwrap()).unwrap();
         }
     }
 

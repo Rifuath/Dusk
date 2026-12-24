@@ -180,7 +180,7 @@ or `nakaiy` opens it there.
 | `t`, `0`, Home | today |
 | Enter, Space, `y`, a click on a day | copy that date (2026-12-13) |
 | `r` | fetch the weather again |
-| Esc, `q`, a click outside | close |
+| Esc, `q`, a click outside | close (*Settings › Comfort* can leave it open on a click outside) |
 
 ## Now
 

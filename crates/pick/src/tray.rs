@@ -82,9 +82,9 @@ fn app_at(n: usize, y: f64) -> Option<usize> {
 
 /// Top right, under (or over) the bar, like quick settings.
 fn place_right(xc: &Xc, cfg: &Config, h: f64) -> Rect {
-    let mon = xc.primary_monitor();
+    let mon = xc.room(W, h + cfg.bar.height as f64);
     let gap = (cfg.i3.gaps as i32).max(6);
-    let bar = cfg.bar.height as i32;
+    let bar = x::units(cfg.bar_px()).ceil() as i32;
     let x = mon.x as i32 + mon.w as i32 - gap - W as i32;
     let y = if cfg.bar.position == "bottom" { mon.y as i32 + mon.h as i32 - bar - gap - h as i32 } else { mon.y as i32 + bar + gap };
     Rect { x: x as i16, y: y as i16, w: W as u16, h: h as u16 }

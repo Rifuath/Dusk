@@ -540,7 +540,7 @@ fn drag(k: &Kit, what: &[Item]) -> Res<bool> {
     let xc = Arc::new(Xc::connect()?);
     let w = paint_label(&cairo::Context::new(&x::new_surface(1, 1))?, k, what, false);
     let at = xc.conn.query_pointer(xc.root)?.reply()?;
-    let (win, gc) = xc.popup(Rect { x: at.root_x + OFF, y: at.root_y + OFF, w: w as u16, h: ROW1 as u16 }, "dusk shelf drag")?;
+    let (win, gc) = xc.popup(Rect { x: x::units(at.root_x as i32) as i16 + OFF, y: x::units(at.root_y as i32) as i16 + OFF, w: w as u16, h: ROW1 as u16 }, "dusk shelf drag")?;
     // a popup doesn't ask for the button being let go
     let grab = xc.conn.grab_pointer(true, win, EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?.reply()?;
     if grab.status != GrabStatus::SUCCESS {
@@ -568,7 +568,7 @@ fn drag(k: &Kit, what: &[Item]) -> Res<bool> {
         Ok(())
     };
     // moved before anyone asks what's under the pointer, so that's never the label itself
-    let follow = |x: i16, y: i16| xc.conn.configure_window(win, &ConfigureWindowAux::new().x((x + OFF) as i32).y((y + OFF) as i32)).map(|_| ());
+    let follow = |x: i16, y: i16| xc.conn.configure_window(win, &ConfigureWindowAux::new().x(x as i32 + x::px(OFF as f64)).y(y as i32 + x::px(OFF as f64))).map(|_| ());
     paint(false)?;
     // it moved on, or was let go already, while the shelf went away
     let at = xc.conn.query_pointer(xc.root)?.reply()?;

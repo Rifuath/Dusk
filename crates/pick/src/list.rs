@@ -1167,7 +1167,7 @@ fn paint_launcher(ui: &mut Ui) -> Res<cairo::ImageSurface> {
 }
 
 #[cfg(test)]
-mod launcher_tests {
+pub(crate) mod launcher_tests {
     use super::*;
 
     fn ui(marks: sources::Marks) -> Ui {
@@ -1311,7 +1311,7 @@ mod launcher_tests {
 
     /// DUSK_LAUNCHER_PNG=dir cargo test -p dusk-pick launcher_tests::pictures
     #[test]
-    fn pictures() {
+    pub(crate) fn pictures() {
         let Ok(out) = std::env::var("DUSK_LAUNCHER_PNG") else { return };
         let out = std::path::PathBuf::from(out);
         std::fs::create_dir_all(&out).unwrap();

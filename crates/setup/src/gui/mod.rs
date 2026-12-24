@@ -53,6 +53,7 @@ enum Page {
     Mouse,
     Displays,
     Fonts,
+    Comfort,
     Panels,
     Sound,
     Notes,
@@ -61,7 +62,7 @@ enum Page {
     System,
 }
 
-const PAGES: [(Page, &str, &str); 16] = [
+const PAGES: [(Page, &str, &str); 17] = [
     (Page::Appearance, "\u{f03d8}", "Appearance"),
     (Page::Bar, "\u{f056e}", "Top bar"),
     (Page::Wallpaper, "\u{f02e9}", "Wallpaper"),
@@ -72,6 +73,7 @@ const PAGES: [(Page, &str, &str); 16] = [
     (Page::Mouse, "\u{f037d}", "Mouse & touchpad"),
     (Page::Displays, "\u{f0379}", "Displays"),
     (Page::Fonts, "\u{f06d6}", "Fonts"),
+    (Page::Comfort, "\u{f02e6}", "Comfort"),
     (Page::Panels, "\u{f009a}", "Notifications & sharing"),
     (Page::Sound, "\u{f057e}", "Sound"),
     (Page::Notes, "\u{f082e}", "Notes"),
@@ -776,6 +778,7 @@ fn render_page(ui: &mut Ui, app: &mut App, area: R, tx: &Sender<Msg>) {
         Page::Mouse => page_mouse(ui, app, area),
         Page::Displays => displays::page(ui, app, area),
         Page::Fonts => page_fonts(ui, app, area, tx),
+        Page::Comfort => page_comfort(ui, app, area),
         Page::Panels => page_panels(ui, app, area),
         Page::Sound => page_sound(ui, app, area),
         Page::Notes => page_notes(ui, app, area),
@@ -1001,7 +1004,7 @@ fn sidebar(ui: &mut Ui, app: &mut App, fh: f64) -> bool {
     let sr = R::new(12.0, 54.0, app.side - 24.0, 36.0);
     let (_, sclick) = ui.hit(ui::id("nav/search"), sr);
     k.field(ui.cr, sr.x, sr.y, sr.w, G_SEARCH, "", "Search", FieldState::Rest);
-    // thirteen pages, closer together in a low window
+    // seventeen pages, closer together in a low window
     let rh = ((fh - 102.0 - 12.0) / PAGES.len() as f64).floor().clamp(28.0, 36.0);
     for (i, (pg, icon, label)) in PAGES.into_iter().enumerate() {
         let r = R::new(8.0, 102.0 + i as f64 * rh, app.side - 16.0, rh);
@@ -1120,6 +1123,8 @@ fn changes(a: &str, b: &str) -> Vec<String> {
             "opacity" if section == "notes" => "notes opacity".into(),
             "name" if section == "localsend" => "LocalSend name".into(),
             "folder" if section == "localsend" => "save folder".into(),
+            "size" if section == "comfort" => "size of the bar and popups".into(),
+            "labels" if section == "comfort" => "bar labels".into(),
             _ => key.replace('_', " "),
         };
         if !out.contains(&name) {
@@ -2017,6 +2022,27 @@ fn speed_stepper(ui: &mut Ui, key: &str, cy: f64, area: R, v: &mut f64) {
     if ui.stepper(key, right(area), cy, &mut s, -10.0, 10.0, 1.0, &|v| if v == 0.0 { "normal".to_string() } else { format!("{v:+}") }) {
         *v = s / 10.0;
     }
+}
+
+fn page_comfort(ui: &mut Ui, app: &mut App, area: R) {
+    let mut y = title(ui, area, "Comfort", "Easier to see, read and hit");
+    let c = &mut app.cfg.comfort;
+    section(ui, area, &mut y, "Seeing");
+    let cy = row(ui, area, &mut y, "Size", "The bar, popups and notifications");
+    let mut size = c.size.to_string();
+    if ui.segmented("cfsize", right(area), cy, &mut size, &[("100", "100 %"), ("115", "115 %"), ("130", "130 %"), ("150", "150 %")]) {
+        c.size = size.parse().unwrap_or(100);
+    }
+    let cy = row(ui, area, &mut y, "Stronger contrast", "Quiet text and edges stand out more");
+    ui.toggle("cfcontrast", right(area), cy, &mut c.contrast);
+    let cy = row(ui, area, &mut y, "Less motion", "Sliders jump, long titles stand still");
+    ui.toggle("cfmotion", right(area), cy, &mut c.less_motion);
+    y += 12.0;
+    section(ui, area, &mut y, "Pointing");
+    let cy = row(ui, area, &mut y, "Labels on the bar", "Its name and key, under the pointer");
+    ui.segmented("cflabels", right(area), cy, &mut c.labels, &[("off", "Off"), ("soon", "After 0.5 s"), ("now", "At once")]);
+    let cy = row(ui, area, &mut y, "Keep popups open", "A click outside doesn't close them; Esc or a click on the bar does");
+    ui.toggle("cfopen", right(area), cy, &mut c.keep_open);
 }
 
 fn page_mouse(ui: &mut Ui, app: &mut App, area: R) {
@@ -3105,10 +3131,14 @@ mod pictures {
             Ok("bar") => Page::Bar,
             Ok("appearance") => Page::Appearance,
             Ok("sound") => Page::Sound,
+            Ok("comfort") => Page::Comfort,
             Ok("panels") => Page::Panels,
             _ => Page::Keyboard,
         };
         app.kb_query = std::env::var("DUSK_SETUP_TYPED").unwrap_or_default();
+        if std::env::var_os("DUSK_SETUP_STRONG").is_some() {
+            (app.cfg.comfort.contrast, app.cfg.comfort.size) = (true, 130);
+        }
         let (w, h) = (860.0, 900.0);
         let pal = app.cfg.palette();
         let (family, _) = app.cfg.font_parts();

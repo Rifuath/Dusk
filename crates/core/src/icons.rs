@@ -168,7 +168,7 @@ pub fn lookup(name: &str, size: u32, theme: &str) -> Option<PathBuf> {
     None
 }
 
-/// Load an icon file (svg or png) into a `size`×`size` ARGB surface.
+/// Load an icon file (svg or png) into a `size`×`size` ARGB surface (in units: sharp at any size).
 pub fn load(path: &Path, size: u32) -> Option<cairo::ImageSurface> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ext == "svg" || ext == "svgz" {
@@ -176,7 +176,8 @@ pub fn load(path: &Path, size: u32) -> Option<cairo::ImageSurface> {
     }
     let mut f = std::fs::File::open(path).ok()?;
     let src = cairo::ImageSurface::create_from_png(&mut f).ok()?;
-    let out = cairo::ImageSurface::create(cairo::Format::ARgb32, size as i32, size as i32).ok()?;
+    let side = crate::x::px(size as f64);
+    let out = crate::x::surface(cairo::Format::ARgb32, side, side);
     {
         let cr = cairo::Context::new(&out).ok()?;
         let s = (size as f64 / src.width() as f64).min(size as f64 / src.height() as f64);
@@ -190,6 +191,7 @@ pub fn load(path: &Path, size: u32) -> Option<cairo::ImageSurface> {
 
 /// Draw an SVG into a `size`×`size` ARGB surface.
 pub fn load_svg(data: &[u8], size: u32) -> Option<cairo::ImageSurface> {
+    let size = crate::x::px(size as f64) as u32;
     let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
     let mut pm = resvg::tiny_skia::Pixmap::new(size, size)?;
     let ts = tree.size();
@@ -197,7 +199,9 @@ pub fn load_svg(data: &[u8], size: u32) -> Option<cairo::ImageSurface> {
     let tx = (size as f32 - ts.width() * s) / 2.0;
     let ty = (size as f32 - ts.height() * s) / 2.0;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_row(s, 0.0, 0.0, s, tx, ty), &mut pm.as_mut());
-    from_premultiplied_rgba(pm.data(), size, size)
+    let s = from_premultiplied_rgba(pm.data(), size, size)?;
+    s.set_device_scale(crate::x::scale(), crate::x::scale());
+    Some(s)
 }
 
 /// Draw an app's logo (a built-in SVG, in its own colours) `size` px big, centred on (cx, cy).

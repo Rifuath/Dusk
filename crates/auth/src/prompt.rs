@@ -162,6 +162,7 @@ fn render(k: &Kit, req: &Request, why: &[String], h: f64, pass: &str, status: &S
 /// does (None).
 pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) -> Outcome) -> Res<Option<String>> {
     let cfg = Config::load();
+    x::comfort(&cfg);
     let k = Kit::new(&cfg);
     let msg = if req.message.trim().is_empty() { "An app wants to change your system." } else { req.message.trim() };
     let why = {
@@ -174,7 +175,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
     // other Dusk popups (Packages) let go of the keyboard while this is up
     let _open = dusk_core::sys::prompt_open();
     let xc = Arc::new(Xc::connect()?);
-    let mon = xc.primary_monitor();
+    let mon = xc.room(W, h);
     // everything else goes dark (other popups too), the bar stays; then the popup on top
     let dim = crate::backdrop::open(&xc, &cfg).unwrap_or_default();
     // in the middle of the screen
@@ -233,6 +234,7 @@ pub fn ask(req: &Request, cancelled: &AtomicBool, check: &mut dyn FnMut(&str) ->
         };
         let mut submit = false;
         // a click on a key of the key line presses it
+        let Some(ev) = xc.mine(ev) else { continue };
         match k.clicks(&keymap, ev) {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {

@@ -28,6 +28,7 @@ pub struct Config {
     pub gtk: GtkConfig,
     pub night: NightConfig,
     pub power: PowerConfig,
+    pub comfort: ComfortConfig,
     pub touchpad: TouchpadConfig,
     pub mouse: MouseConfig,
     pub localsend: LocalSendConfig,
@@ -226,6 +227,35 @@ impl LocalSendConfig {
             None if f == "~" => home(),
             None => PathBuf::from(f),
         }
+    }
+}
+
+/// Settings › Comfort: the bar and the popups easier to see, read and hit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComfortConfig {
+    /// Size of the bar, its popups, notifications and the level popup, in percent (100 … 200). A
+    /// popup too tall for the screen stays as large as fits.
+    pub size: u16,
+    /// Quiet text and the edges of popups and fields stand out more.
+    pub contrast: bool,
+    /// A click outside doesn't close a popup (Esc, its own key and a click on the bar do).
+    pub keep_open: bool,
+    /// The bar's labels: "off", "soon" (after half a second) or "now".
+    pub labels: String,
+    /// Sliders jump instead of gliding, long titles stand still.
+    pub less_motion: bool,
+}
+
+impl Default for ComfortConfig {
+    fn default() -> Self {
+        ComfortConfig { size: 100, contrast: false, keep_open: false, labels: "soon".into(), less_motion: false }
+    }
+}
+
+impl ComfortConfig {
+    pub fn scale(&self) -> f64 {
+        self.size.clamp(100, 200) as f64 / 100.0
     }
 }
 
@@ -528,6 +558,7 @@ impl Default for Config {
             gtk: GtkConfig::default(),
             night: NightConfig::default(),
             power: PowerConfig::default(),
+            comfort: ComfortConfig::default(),
             touchpad: TouchpadConfig::default(),
             mouse: MouseConfig::default(),
             localsend: LocalSendConfig::default(),
@@ -722,8 +753,20 @@ impl Config {
         }
     }
 
+    /// The colours Dusk draws itself with.
     pub fn palette(&self) -> crate::Palette {
+        let p = self.theme_palette();
+        if self.comfort.contrast { p.stronger() } else { p }
+    }
+
+    /// The theme's own colours, as the terminal and other apps get them.
+    pub fn theme_palette(&self) -> crate::Palette {
         crate::Palette::theme(&self.theme, self.darken).with_accent(&self.accent)
+    }
+
+    /// How high the bar is on the screen, in pixels.
+    pub fn bar_px(&self) -> i32 {
+        (self.bar.height as f64 * self.comfort.scale()).round() as i32
     }
 
     pub fn to_toml(&self) -> String {

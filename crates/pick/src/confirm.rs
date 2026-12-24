@@ -65,7 +65,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(on_ok, hover)?;
     let mut go = false;
     loop {
-        let ev = k.clicks(&keymap, xc.conn.wait_for_event()?);
+        let Some(ev) = xc.mine(xc.conn.wait_for_event()?) else { continue };
+        let ev = k.clicks(&keymap, ev);
         let before = (on_ok, hover);
         match ev {
             Event::Expose(_) => draw(on_ok, hover)?,

@@ -66,6 +66,8 @@ pub struct Palette {
     pub accent: Rgb,
     /// 16 terminal colours (kitty colour0–15).
     pub ansi: [Rgb; 16],
+    /// `stronger`: outlines in their full colour.
+    pub strong: bool,
 }
 
 /// Built-in themes: (id, display name, default accent, default darken).
@@ -93,6 +95,7 @@ impl Palette {
     pub fn manhattan(darken: f64) -> Self {
         let h = Rgb::hex;
         Palette {
+            strong: false,
             rosewater: h(0xf3cbe0),
             flamingo: h(0xe8a6c9),
             pink: h(0xdb86ba),
@@ -136,9 +139,16 @@ impl Palette {
         self
     }
 
+    /// Settings › Comfort › Stronger contrast: every quiet text one or two steps brighter, the edges
+    /// of fields and popups clearly there.
+    pub fn stronger(self) -> Self {
+        Palette { overlay0: self.overlay2, overlay1: self.subtext0, overlay2: self.subtext1, subtext0: self.text, subtext1: self.text, strong: true, ..self }
+    }
+
     /// Mocha with base/mantle/crust darkened by `darken` (0.3 = 30% darker).
     pub fn mocha(darken: f64) -> Self {
         Palette {
+            strong: false,
             rosewater: Rgb::hex(0xf5e0dc),
             flamingo: Rgb::hex(0xf2cdcd),
             pink: Rgb::hex(0xf5c2e7),

@@ -124,7 +124,7 @@ pub fn render(t: &str, cfg: &Config, hw: &Hw) -> String {
             if cfg.remote == Some(true) { "# remote: open your other PCs' screens, wake them first if they sleep\nbindsym $mod+Shift+o exec --no-startup-id dusk-remote" } else { "" },
         )
         .replace("{{notify_line}}", if cfg.panels.notifications { "exec_always --no-startup-id dusk-notify" } else { "exec_always --no-startup-id pkill -x dusk-notify" });
-    cfg.palette().render(&out)
+    cfg.theme_palette().render(&out)
 }
 
 /// (path, content) for every per-user file.
@@ -313,7 +313,7 @@ pub fn write_gtk(cfg: &Config) -> std::io::Result<Vec<String>> {
         set_ini(&p, "Settings", "gtk-application-prefer-dark-theme", if g.prefer_dark { "1" } else { "0" })?;
         log.push(format!("update {}", p.display()));
         let css = c.join(v).join("gtk.css");
-        let block = g.dusk_colors.then(|| cfg.palette().render(T_GTK_CSS));
+        let block = g.dusk_colors.then(|| cfg.theme_palette().render(T_GTK_CSS));
         if set_css_block(&css, block.as_deref())? {
             log.push(format!("update {}", css.display()));
         }
@@ -447,13 +447,13 @@ pub fn reload_session(old: &Config, cfg: &Config, log: &[String]) {
             run("dusk display");
         }
         // what dusk-bar and dusk-wall read at start (they replace their older copy)
-        if mons || differ(|c| format!("{:?}{:?}{:?}{:?}{:?}{}{:?}{}{}{}{}{}{}", c.bar, c.keyboard, c.power, c.night, c.i3, c.touchpad.disable_while_typing, c.touchpad.typing_wait, c.touchpad.swipes, c.theme, c.accent, c.accent_from_wallpaper, c.darken, c.font)) {
+        if mons || differ(|c| format!("{:?}{:?}{:?}{:?}{:?}{:?}{}{:?}{}{}{}{}{}{}", c.bar, c.comfort, c.keyboard, c.power, c.night, c.i3, c.touchpad.disable_while_typing, c.touchpad.typing_wait, c.touchpad.swipes, c.theme, c.accent, c.accent_from_wallpaper, c.darken, c.font)) {
             dusk_core::sys::spawn("dusk-bar");
         }
         if mons || differ(|c| format!("{:?}{}{}{}", c.wallpaper, c.theme, c.accent, c.darken)) {
             dusk_core::sys::spawn("dusk-wall");
         }
-        if cfg.panels.notifications && differ(|c| format!("{:?}{:?}{}{}{}{}", c.panels, c.bar, c.theme, c.accent, c.darken, c.font)) {
+        if cfg.panels.notifications && differ(|c| format!("{:?}{:?}{:?}{}{}{}{}", c.panels, c.bar, c.comfort, c.theme, c.accent, c.darken, c.font)) {
             dusk_core::sys::spawn("dusk-notify");
         }
         if differ(|c| format!("{:?}{:?}", c.touchpad, c.mouse)) {
