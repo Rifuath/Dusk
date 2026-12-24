@@ -15,6 +15,10 @@ mouse. That pill stays lit, with a line under it, until the popup closes:
 | Controls | Wi-Fi to battery | quick settings, sound, LocalSend, passwords |
 | Time | the clock | calendar, notifications |
 
+The line on top of a popup names the others in its group: `Ctrl+L` goes to the next, `Ctrl+H` to the
+one before, or click a name. The next one opens in the same spot. (A narrow popup shows the others as
+icons.)
+
 Move a pill to another side of the bar and its popups go with it. Packages, updates, the apps in
 the background, screenshot, the eyedropper and power stand alone.
 

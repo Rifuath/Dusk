@@ -162,8 +162,9 @@ impl Xc {
     }
 
     /// Upload a cairo RGB24 image into a drawable, split into chunks that fit the request size.
+    /// In a popup, 0, 0 is where its own picture starts (under its line).
     pub fn put_surface(&self, dst: Drawable, gc: Gcontext, surf: &ImageSurface, dx: i16, dy: i16) -> Res<()> {
-        self.put_surface_depth(dst, gc, surf, dx, dy, self.depth)
+        self.put_surface_depth(dst, gc, surf, dx, dy + self.line(dst), self.depth)
     }
 
     /// `put_surface` for a drawable of another depth (32 for an ARGB32 surface on an ARGB window).
@@ -225,8 +226,34 @@ impl Xc {
         Ok(())
     }
 
-    /// Override-redirect popup at a fixed position; grabs keyboard + pointer like dmenu.
+    /// How much of popup `win` is above its own picture: the line that names its group.
+    pub fn line(&self, win: Window) -> i16 {
+        if win == self.grabbed.load(Relaxed) && crate::groups::open().is_some() {
+            crate::groups::LINE as i16
+        } else {
+            0
+        }
+    }
+
+    /// Move and size a popup; `r` is for its own picture, as `popup` took it.
+    pub fn resize(&self, win: Window, r: Rect) -> Res<()> {
+        let line = self.line(win);
+        let h = r.h + line as u16;
+        self.conn.configure_window(win, &ConfigureWindowAux::new().x(r.x as i32).y((r.y - line) as i32).width(r.w as u32).height(h as u32))?;
+        // the rounded-corner mask was made for the old size
+        self.round_corners(win, r.w, h, 12)
+    }
+
+    /// Override-redirect popup at a fixed position; grabs keyboard + pointer like dmenu. A grouped
+    /// one (`groups::open`) gets room for its line above `r`.
     pub fn popup(&self, r: Rect, title: &str) -> Res<(Window, Gcontext)> {
+        let first = self.grabbed.load(Relaxed) == x11rb::NONE;
+        let group = crate::groups::open().filter(|_| first);
+        let line = if group.is_some() { crate::groups::LINE as i16 } else { 0 };
+        let r = Rect { y: r.y - line, h: r.h + line as u16, ..r };
+        // over the popup it was opened from: no black while it's drawn
+        let look = CreateWindowAux::new();
+        let look = if crate::groups::stepping() { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(0) };
         let win = self.conn.generate_id()?;
         self.conn.create_window(
             self.depth,
@@ -239,9 +266,9 @@ impl Xc {
             0,
             WindowClass::INPUT_OUTPUT,
             self.visual,
-            &CreateWindowAux::new()
+            &look
                 .override_redirect(1)
-                .background_pixel(0)
+                .bit_gravity(Gravity::NORTH_WEST)
                 .event_mask(
                     EventMask::EXPOSURE
                         | EventMask::KEY_PRESS
@@ -255,16 +282,25 @@ impl Xc {
         let gc = self.conn.generate_id()?;
         self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
         // the first one: a `?` popup over it closes again
-        if self.grabbed.load(Relaxed) == x11rb::NONE {
+        if first {
             self.grabbed.store(win, Relaxed);
             // the bar keeps the pill lit that it belongs to, for as long as this window lives
-            if let Some((g, _)) = crate::groups::open() {
+            if let Some((g, _)) = group {
                 self.conn.change_property32(PropMode::REPLACE, win, self.atoms._DUSK_GROUP, AtomEnum::CARDINAL, &[g as u32])?;
                 self.conn.set_selection_owner(win, self.atoms._DUSK_POPUP, x11rb::CURRENT_TIME)?;
             }
         }
         self.conn.map_window(win)?;
         self.conn.flush()?;
+        // opened from another popup: that one keeps the keyboard until this one is drawn
+        if !crate::groups::stepping() {
+            self.grab(win)?;
+        }
+        Ok((win, gc))
+    }
+
+    /// Take the keyboard and pointer for a popup.
+    pub fn grab(&self, win: Window) -> Res<()> {
         // Keyboard may be held by i3 for a moment after a keybinding fired — retry.
         for _ in 0..100 {
             let k = self
@@ -298,7 +334,7 @@ impl Xc {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        Ok((win, gc))
+        Ok(())
     }
 
     /// One try at taking the keyboard and pointer for a popup (true: it has both).

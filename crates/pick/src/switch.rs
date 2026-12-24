@@ -17,7 +17,7 @@ use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{Kit, EDGE, FOOT, RADIUS};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{Config, Rgb};
+use dusk_core::{groups, Config, Rgb};
 
 const TILE: f64 = 108.0;
 const ICON: u32 = 56;
@@ -42,7 +42,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let mut sel = if wins.len() > 1 { 1 } else { 0 };
 
     // Alt+Tab tapped and already let go: switch straight away, nothing to draw.
-    let mod_keys = held_mod_keys(&xc);
+    // (opened from another popup there's no Alt to let go of)
+    let mod_keys = if groups::stepping() { vec![] } else { held_mod_keys(&xc) };
     if !mod_keys.is_empty() && !any_down(&xc, &mod_keys) {
         return focus(&mut i3c, &wins[sel].info);
     }
@@ -154,7 +155,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let mut hover = None;
     let chosen = loop {
         let before = (sel, hover);
-        match k.clicks(&keymap, xc.conn.wait_for_event()?) {
+        // not `event`: with Alt held, Tab would be i3's Alt+Tab again
+        let Some(ev) = k.on_line(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        match k.clicks(&keymap, ev) {
             Event::Expose(e) if e.count == 0 => draw(&wins, sel, hover)?,
             Event::KeyRelease(e) if mod_keys.contains(&e.detail) => break Some(sel),
             Event::KeyPress(e) => {

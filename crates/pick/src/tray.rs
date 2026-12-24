@@ -7,7 +7,7 @@
 
 use crate::{place, Args};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, Kit, RowState, EDGE, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, Key, Keymap, Rect, Res, Xc};
@@ -389,9 +389,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 rect = if args.x.is_some() { place(&xc, cfg, args, W as u16, h as u16) } else { place_right(&xc, cfg, h) };
             }
             rect.h = h as u16;
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(h as u32))?;
-            // the rounded-corner mask was made for the old size
-            let _ = xc.round_corners(win, W as u16, h as u16, 12);
+            xc.resize(win, rect)?;
         }
         draw(sel, hover, &menu, armed, &note, h)?;
     }

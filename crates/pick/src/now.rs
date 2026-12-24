@@ -15,7 +15,7 @@ use dusk_core::ctx::{self, Upcoming};
 use dusk_core::now::{self, Kind, Plan, Transfer};
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, EDGE, FIELD, FOOT, HERO, INSET, ROW, ROW1, STRIP, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config, Rgb};
@@ -602,10 +602,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let was = h;
         h = st.height(max_h);
         if h != was {
-            let r = at(h);
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(r.y as i32).height(h as u32))?;
-            // the rounded-corner mask was made for the old size
-            let _ = xc.round_corners(win, W as u16, h as u16, 12);
+            xc.resize(win, at(h))?;
         }
         let surf = x::new_surface(W as u16, h as u16);
         paint(&cairo::Context::new(&surf)?, &k, &st, h)?;

@@ -141,8 +141,10 @@ fn run(args: Args) -> Res<()> {
     if args.kind == "now" && args.mode.is_some() {
         return now::headless(&args);
     }
-    // Only one picker at a time: a second invocation closes the first (toggle behaviour).
-    if single_instance_toggle(&args.kind) {
+    // Only one picker at a time: a second invocation closes the first (toggle behaviour). One opened
+    // from another popup takes its place once it's drawn.
+    groups::set_stepping(std::env::args().any(|a| a == "--step"));
+    if !groups::stepping() && single_instance_toggle(&args.kind) {
         return Ok(());
     }
     groups::set_open(groups::find(&args.kind));
@@ -378,45 +380,36 @@ fn spot(g: usize, pill: Option<i32>, mon: Rect, cfg: &Config, w: u16, h: u16) ->
         1 => (pill - 300).min(right).max(left),
         _ => right,
     };
-    let bottom = cfg.bar.position == "bottom";
+    // its line is above it
+    let line = groups::LINE as i32;
     let y = if g == groups::START {
         my + mh / 5
-    } else if bottom {
-        my + mh - bar - h32
+    } else if cfg.bar.position == "bottom" {
+        my + mh - bar - h32 - line
     } else {
         my + bar
     };
     // a tall popup on a small screen: its key line stays in sight
-    let y = y.min(my + mh - h32 - 6).max(my);
+    let y = y.min(my + mh - h32 - line - 6).max(my) + line;
     Rect { x: x as i16, y: y as i16, w, h }
 }
 
 /// Closes any open picker. Returns true if it was the same kind (so this call just toggles it off).
 fn single_instance_toggle(kind: &str) -> bool {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    let pidfile = std::path::Path::new(&dir).join("dusk-pick.pid");
-    if let Ok(s) = std::fs::read_to_string(&pidfile) {
-        let mut parts = s.split_whitespace();
-        let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
-        let old_kind = parts.next().unwrap_or("").to_string();
-        if let Some(pid) = pid {
-            let alive = std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .map(|c| c.trim() == "dusk-pick")
-                .unwrap_or(false);
-            // a picker opened over its popup by Print (`Xc::global_key`): the popup stays, and keeps the file
-            if alive && pid == std::os::unix::process::parent_id() {
-                return false;
-            }
-            if alive && pid != std::process::id() {
-                let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
-                let _ = std::fs::remove_file(&pidfile);
-                if old_kind == kind {
-                    return true;
-                }
+    if let Some((pid, old)) = groups::showing() {
+        // a picker opened over its popup by Print (`Xc::global_key`): the popup stays, and keeps the file
+        if pid == std::os::unix::process::parent_id() {
+            return false;
+        }
+        if pid != std::process::id() {
+            let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+            let _ = std::fs::remove_file(groups::pidfile());
+            if old == kind {
+                return true;
             }
         }
     }
-    let _ = std::fs::write(&pidfile, format!("{} {kind}", std::process::id()));
+    groups::write_pidfile(kind);
     false
 }
 
@@ -444,13 +437,13 @@ mod tests {
         use groups::{COMPUTER, CONTROLS, START, TIME, TODAY};
         // whether the bar said where its pills are or not
         for (today, sys, status, clock) in [(None, None, None, None), (Some(133), Some(960), Some(1500), Some(1790))] {
-            assert_eq!(at(TODAY, today, &cfg, 460, 364), (6, 41));
-            assert_eq!(at(COMPUTER, sys, &cfg, 600, 644), (660, 41));
-            assert_eq!(at(COMPUTER, sys, &cfg, 780, 620), (660, 41)); // Storage: the same left edge
-            assert_eq!(at(CONTROLS, status, &cfg, 356, 776), (1558, 41));
-            assert_eq!(at(TIME, clock, &cfg, 780, 520), (1134, 41));
+            assert_eq!(at(TODAY, today, &cfg, 460, 364), (6, 77));
+            assert_eq!(at(COMPUTER, sys, &cfg, 600, 644), (660, 77));
+            assert_eq!(at(COMPUTER, sys, &cfg, 780, 620), (660, 77)); // Storage: the same left edge
+            assert_eq!(at(CONTROLS, status, &cfg, 356, 776), (1558, 77));
+            assert_eq!(at(TIME, clock, &cfg, 780, 520), (1134, 77));
         }
-        assert_eq!(at(START, Some(20), &cfg, 520, 400), (700, 216));
+        assert_eq!(at(START, Some(20), &cfg, 520, 400), (700, 252));
         // the system pill moved to the right of the bar: its popups go with it
         assert_eq!(at(COMPUTER, Some(1500), &cfg, 600, 644).0, 1314);
         cfg.bar.position = "bottom".into();

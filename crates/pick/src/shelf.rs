@@ -712,8 +712,7 @@ fn show(cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, 
     let after = loop {
         if h != st.height() {
             h = st.height();
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(at(h).y as i32).height(h as u32))?;
-            let _ = xc.round_corners(win, W as u16, h as u16, 12);
+            xc.resize(win, at(h))?;
         }
         st.now = now::unix();
         for p in st.wanted() {

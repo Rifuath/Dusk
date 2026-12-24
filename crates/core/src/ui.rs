@@ -7,13 +7,14 @@
 //! the same line.
 
 use crate::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
-use crate::{Config, Palette, Rgb};
+use crate::{groups, Config, Palette, Rgb};
 use cairo::Context;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, KeyPressEvent, KEY_PRESS_EVENT};
+use x11rb::protocol::xproto::{ConnectionExt as _, CreateGCAux, KeyPressEvent, KEY_PRESS_EVENT};
 use x11rb::protocol::Event;
 
 /// Where text, buttons, fields and tiles start and end.
@@ -141,6 +142,11 @@ pub struct Kit {
     /// The keys of the key line as drawn last: (x, y, width, name). Clicking one presses it.
     chips: RefCell<Vec<(f64, f64, f64, String)>>,
     help: RefCell<Option<Help>>,
+    /// The line of a grouped popup: how wide and in what outline its frame was drawn last, where
+    /// its names are (from, to), and the one under the pointer.
+    framed: Cell<(f64, Rgb)>,
+    names: RefCell<Vec<(f64, f64)>>,
+    over: Cell<Option<usize>>,
 }
 
 /// "All keys", while it's open.
@@ -324,6 +330,9 @@ impl Kit {
             it: f.sized(1.9),
             chips: RefCell::default(),
             help: RefCell::default(),
+            framed: Cell::new((0.0, p.lavender)),
+            names: RefCell::default(),
+            over: Cell::default(),
             f,
             p,
         }
@@ -349,10 +358,133 @@ impl Kit {
     pub fn frame_in(&self, cr: &Context, w: f64, h: f64, c: Rgb) {
         x::set(cr, self.p.base);
         let _ = cr.paint();
+        // a grouped popup goes on above its own picture, in its line
+        let line = if groups::open().is_some() {
+            self.framed.set((w, c));
+            groups::LINE
+        } else {
+            0.0
+        };
+        self.outline(cr, w, -line, h, c);
+    }
+
+    fn outline(&self, cr: &Context, w: f64, top: f64, bottom: f64, c: Rgb) {
         x::set(cr, c.mix(self.p.base, 0.35));
         cr.set_line_width(1.5);
-        x::rounded(cr, 0.75, 0.75, w - 1.5, h - 1.5, RADIUS - 0.75);
+        x::rounded(cr, 0.75, top + 0.75, w - 1.5, bottom - top - 1.5, RADIUS - 0.75);
         let _ = cr.stroke();
+    }
+
+    // ------------------------------------------------------------ the line of its group
+
+    /// The line on top of a grouped popup: its neighbours by name, itself lit, the keys that go
+    /// from one to the next. A narrow one names only itself. Returns where each name is.
+    pub fn draw_line(&self, cr: &Context, (w, c): (f64, Rgb), (g, at): (usize, usize), over: Option<usize>) -> Vec<(f64, f64)> {
+        let (h, cy) = (groups::LINE, groups::LINE / 2.0 + 0.5);
+        x::set(cr, self.card);
+        let _ = cr.paint();
+        // the outline ends in the popup's own picture
+        self.outline(cr, w, 0.0, h * 3.0, c);
+        let popups = groups::GROUPS[g].popups;
+        let keys = "Ctrl+H/L";
+        let end = w - 12.0 - self.key_w(cr, keys);
+        let icon = 16.0;
+        let wide = |i: usize, named: bool| 8.0 + icon + if named { 6.0 + self.sb.measure(cr, popups[i].name).0 } else { 0.0 } + 8.0;
+        let all = 12.0 + (0..popups.len()).map(|i| wide(i, true) + 4.0).sum::<f64>() <= end;
+        let mut x = 12.0;
+        let mut spots = Vec::with_capacity(popups.len());
+        for (i, p) in popups.iter().enumerate() {
+            let (lit, named) = (i == at, all || i == at);
+            let iw = wide(i, named);
+            if lit || over == Some(i) {
+                fill_rounded(cr, x, cy - 13.0, iw, 26.0, 6.0, if lit { self.p.surface1 } else { self.p.surface0 });
+            }
+            let ink = if lit { self.p.text } else if over == Some(i) { self.quiet_lit } else { self.quiet };
+            self.f.draw_centered(cr, p.icon, x + 8.0 + icon / 2.0, cy, if lit { self.p.accent } else { ink });
+            if named {
+                (if lit { &self.sb } else { &self.s }).draw(cr, p.name, x + 8.0 + icon + 6.0, cy, ink);
+            }
+            spots.push((x, x + iw));
+            x += iw + 4.0;
+        }
+        self.key(cr, end, cy, keys);
+        spots
+    }
+
+    fn show_line(&self, xc: &Xc, at: (usize, usize)) -> Res<()> {
+        let win = xc.grabbed.load(Relaxed);
+        let framed = self.framed.get();
+        if framed.0 < 1.0 {
+            return Ok(());
+        }
+        let surf = x::new_surface(framed.0 as u16, groups::LINE as u16);
+        self.names.replace(self.draw_line(&Context::new(&surf)?, framed, at, self.over.get()));
+        let gc = xc.conn.generate_id()?;
+        xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
+        xc.put_surface_depth(win, gc, &surf, 0, 0, xc.depth)?;
+        xc.conn.free_gc(gc)?;
+        xc.conn.flush()?;
+        Ok(())
+    }
+
+    /// The line on top of a grouped popup: draws it, follows the pointer over it, and goes to a
+    /// neighbour by a click or Ctrl+H / Ctrl+L. The rest is the popup's, counted from its own
+    /// picture, which starts under the line.
+    pub fn on_line(&self, xc: &Xc, keymap: &Keymap, mut ev: Event) -> Option<Event> {
+        let Some((g, at)) = groups::open() else { return Some(ev) };
+        let win = xc.grabbed.load(Relaxed);
+        let n = groups::GROUPS[g].popups.len();
+        let step = |to: usize| {
+            if to != at {
+                groups::step(groups::GROUPS[g].popups[to].kinds[0]);
+            }
+        };
+        let line = groups::LINE as i16;
+        match &mut ev {
+            Event::Expose(e) if e.window == win => {
+                let _ = self.show_line(xc, (g, at));
+                if groups::stepping() {
+                    // it's all there: now the popup it was opened from can go
+                    groups::arrived(&std::env::args().nth(1).unwrap_or_default());
+                    let _ = xc.grab(win);
+                }
+            }
+            Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {
+                (Key::Char('l'), true) => {
+                    step((at + 1) % n);
+                    return None;
+                }
+                (Key::Char('h'), true) => {
+                    step((at + n - 1) % n);
+                    return None;
+                }
+                _ => {}
+            },
+            Event::MotionNotify(e) if e.event == win => {
+                let over = self.name_at(e.event_x, e.event_y);
+                if over != self.over.replace(over) {
+                    let _ = self.show_line(xc, (g, at));
+                }
+                e.event_y -= line;
+            }
+            Event::ButtonPress(e) if e.event == win => {
+                if (0..line).contains(&e.event_y) && e.event_x >= 0 && (e.event_x as f64) < self.framed.get().0 {
+                    if let (1, Some(i)) = (e.detail, self.name_at(e.event_x, e.event_y)) {
+                        step(i);
+                    }
+                    return None;
+                }
+                e.event_y -= line;
+            }
+            Event::ButtonRelease(e) if e.event == win => e.event_y -= line,
+            _ => {}
+        }
+        Some(ev)
+    }
+
+    fn name_at(&self, x: i16, y: i16) -> Option<usize> {
+        let x = x as f64;
+        self.names.borrow().iter().position(|(a, b)| (0..groups::LINE as i16).contains(&y) && x >= *a && x < *b)
     }
 
     /// The soft circle an icon lies in, a tint of `c`. `bg`: what it lies on. Returns its fill.
@@ -522,6 +654,8 @@ impl Kit {
                 return None;
             }
         }
+        // "all keys" has everything but the line's own picture
+        let ev = if self.help.borrow().is_none() || matches!(ev, Event::Expose(_)) { self.on_line(xc, keymap, ev)? } else { ev };
         let Some(help) = self.help.borrow_mut().take() else { return Some(self.clicks(keymap, ev)) };
         let back = match &ev {
             Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {
@@ -954,8 +1088,12 @@ impl Kit {
 
     fn show_help(&self, xc: &Xc, v: &Help) -> Res<()> {
         let surf = x::new_surface(v.w as u16, v.h as u16);
-        let chips = self.chips.take();
+        let (chips, framed) = (self.chips.take(), self.framed.get());
+        // it isn't in a group itself
+        let group = groups::set_open(None);
         self.draw_help(&Context::new(&surf)?, v.w, v.h, v.name, v.groups);
+        groups::set_open(group);
+        self.framed.set(framed);
         self.chips.replace(chips);
         xc.put_surface(v.win, v.gc, &surf, 0, 0)?;
         xc.conn.flush()?;
@@ -1022,6 +1160,45 @@ mod tests {
         // held by the mouse once it has arrived: exactly there
         g.hold(33.3);
         assert_eq!(g.after(ms(100)), 33.3);
+    }
+
+    /// The line of every group at the widths its popups have. To see them:
+    /// `DUSK_LINE_PNG=/some/file.png cargo test -p dusk-core the_line_fits`
+    #[test]
+    fn the_line_fits() {
+        let k = Kit::with(Palette::theme("mocha", 0.6), "JetBrainsMono Nerd Font 9");
+        let widths: [&[f64]; 5] = [&[520.0, 436.0, 780.0], &[440.0, 460.0, 520.0], &[600.0, 780.0], &[356.0, 440.0, 460.0], &[384.0, 780.0]];
+        let surf = x::new_surface(840, 13 * 110 + 20);
+        let cr = Context::new(&surf).unwrap();
+        x::set(&cr, k.p.surface0);
+        let _ = cr.paint();
+        let mut y = 20.0;
+        for (g, ws) in widths.iter().enumerate() {
+            for (i, w) in ws.iter().enumerate() {
+                let at = (g, i % groups::GROUPS[g].popups.len());
+                let own = x::new_surface(*w as u16, 90);
+                let c = Context::new(&own).unwrap();
+                // the popup under its line, as the window shows them
+                c.translate(0.0, groups::LINE);
+                groups::set_open(Some(at));
+                k.frame(&c, *w, 54.0);
+                groups::set_open(None);
+                k.f.draw(&c, "its own picture", EDGE, 27.0, k.p.text);
+                let line = x::new_surface(*w as u16, groups::LINE as u16);
+                let spots = k.draw_line(&Context::new(&line).unwrap(), (*w, k.p.lavender), at, Some(0));
+                c.identity_matrix();
+                c.set_source_surface(&line, 0.0, 0.0).unwrap();
+                c.paint().unwrap();
+                assert_eq!(spots.len(), groups::GROUPS[g].popups.len());
+                assert!(spots.windows(2).all(|s| s[0].1 <= s[1].0) && spots[spots.len() - 1].1 < w - 80.0, "{g} {w}: {spots:?}");
+                cr.set_source_surface(&own, 20.0, y).unwrap();
+                cr.paint().unwrap();
+                y += 110.0;
+            }
+        }
+        if let Ok(f) = std::env::var("DUSK_LINE_PNG") {
+            surf.write_to_png(&mut std::fs::File::create(f).unwrap()).unwrap();
+        }
     }
 
     #[test]

@@ -726,8 +726,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, page: Option<&str>) -> Res<()> {
         } as u16;
         if want != rect.h {
             rect = crate::place(&xc, cfg, args, W as u16, want);
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(want as u32))?;
-            let _ = xc.round_corners(win, W as u16, want, 12);
+            xc.resize(win, rect)?;
             redraw = true;
         }
         st.follow();

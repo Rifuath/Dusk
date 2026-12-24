@@ -10,7 +10,7 @@ use chrono::{Datelike, Days, NaiveDate, Timelike};
 use dusk_core::day::{self, Block, NORMAL};
 use dusk_core::ui::{self, BtnKind, Kit, RowState, EDGE, FOOT, INSET, ROW, TABS, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, glyphs, now, Config, Rgb};
@@ -359,8 +359,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     loop {
         if h != st.height() {
             h = st.height();
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(at(h).y as i32).height(h as u32))?;
-            let _ = xc.round_corners(win, W as u16, h as u16, 12);
+            xc.resize(win, at(h))?;
         }
         let surf = x::new_surface(W as u16, h as u16);
         paint(&cairo::Context::new(&surf)?, &k, &st, h)?;

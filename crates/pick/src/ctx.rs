@@ -20,7 +20,7 @@
 use crate::Args;
 use dusk_core::ctx::{self as c, Active, CtxSettings, SessSettings, Upcoming};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, BTN, EDGE, FOOT, HERO, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
@@ -1040,8 +1040,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         if nh != h {
             h = nh;
             rect = crate::place(&xc, cfg, args, W as u16, h as u16);
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(h as u32))?;
-            let _ = xc.round_corners(win, W as u16, h as u16, 12);
+            xc.resize(win, rect)?;
         }
         draw(&xc, win, gc, &mut st, &kit, h)?;
     }
