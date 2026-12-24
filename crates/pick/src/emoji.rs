@@ -12,7 +12,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, EDGE, FIELD, FOOT};
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config};
 use std::collections::HashMap;
 
@@ -202,7 +202,7 @@ fn tab_at(x: f64, y: f64) -> Option<usize> {
     (t >= 0.0 && (t as usize) < n).then_some(t as usize)
 }
 
-pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
+pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let list = data::load();
     // most used first
     let recent: Vec<usize> = {
@@ -215,16 +215,8 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let f = Font::new(&cfg.font);
     let (emoji, tab) = (f.sized(1.75), f.sized(1.3));
 
-    let mon = {
-        let q = xc.conn.query_pointer(xc.root)?.reply()?;
-        let (px, py) = (q.root_x as i32, q.root_y as i32);
-        xc.monitors()
-            .into_iter()
-            .find(|m| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32)
-            .unwrap_or_else(|| xc.primary_monitor())
-    };
     let (w16, h16) = (W as u16, H as u16);
-    let rect = Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - H) / 2.0) as i16, w: w16, h: h16 };
+    let rect = crate::place(&xc, cfg, args, w16, h16);
     let (win, gc) = xc.popup(rect, "dusk emoji")?;
     let keymap = Keymap::load(&xc)?;
 

@@ -12,6 +12,7 @@ pub mod glyphs;
 pub mod gpu;
 pub mod monitor;
 pub mod msi;
+pub mod groups;
 pub mod i3;
 pub mod icons;
 pub mod input;

@@ -4,6 +4,20 @@
 
 ## Launcher extras, clipboard, emoji, windows
 
+Each popup belongs to a part of the bar and always opens there, whether you use its key or the
+mouse. That pill stays lit, with a line under it, until the popup closes:
+
+| Group | On the bar | Popups |
+|---|---|---|
+| Start | the logo | apps, windows, clipboard, emoji, shortcuts (in the middle of the screen) |
+| Today | the pill at the left | now, contexts, the shelf, your day |
+| Computer | CPU, memory and disk | system, storage |
+| Controls | Wi-Fi to battery | quick settings, sound, LocalSend, passwords |
+| Time | the clock | calendar, notifications |
+
+Move a pill to another side of the bar and its popups go with it. Packages, updates, the apps in
+the background, screenshot, the eyedropper and power stand alone.
+
 - **The launcher uses vim keys.** It opens in **normal** mode:
   - `j` / `k` move, `g` / `G` jump to the first or last app, and `Ctrl+d` / `Ctrl+u` move half a page.
   - Enter (or `l` / `o`) opens the app.
@@ -110,8 +124,8 @@
 
 ## Clock, calendar and weather
 
-`mod+c` opens it at the top right, where quick settings opens; a click on the bar's clock opens
-it under the clock, and one on the optional `nakaiy` module on its *Nakaiy* tab.
+`mod+c` or a click on the bar's clock opens it at the top right; a click on the optional `nakaiy`
+module opens it on its *Nakaiy* tab.
 
 - **The time** with seconds, the date, the week number and how many days are left this year.
 Under the time are three tabs; `Tab` or a click goes from one to the next. `dusk-pick clock hijri`

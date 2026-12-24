@@ -23,7 +23,7 @@ use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode, GrabStatus, KeyButMask};
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, x11rb, Key, Keymap, Rect, Res, Xc};
-use dusk_core::{ctx, now, sys, Config, Palette, Rgb};
+use dusk_core::{ctx, groups, now, sys, Config, Palette, Rgb};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -639,7 +639,11 @@ pub fn run(cfg: &Config, args: &Args) -> Res<()> {
         st.set(shelf::load());
         let pick = |mode: Mode, title: &str| -> Res<Option<Vec<PathBuf>>> {
             let start = (mode == Mode::Folder).then(ctx::root).filter(|d| d.is_dir());
-            files::pick(Xc::connect()?, cfg, Opts { mode, multiple: mode == Mode::Open, confirm_overwrite: false, title: Some(title.into()), start, filters: Vec::<Filter>::new() })
+            // the file picker isn't the shelf: it stands alone, in the middle
+            let was = groups::set_open(None);
+            let got = files::pick(Xc::connect()?, cfg, Opts { mode, multiple: mode == Mode::Open, confirm_overwrite: false, title: Some(title.into()), start, filters: Vec::<Filter>::new() });
+            groups::set_open(was);
+            got
         };
         match show(cfg, args, &k, &mut st, go.take())? {
             After::Close => return Ok(()),
@@ -654,7 +658,10 @@ pub fn run(cfg: &Config, args: &Args) -> Res<()> {
                 }
             }
             After::Drag(what) => {
-                if drag(&k, &what)? {
+                let was = groups::set_open(None);
+                let dropped = drag(&k, &what)?;
+                groups::set_open(was);
+                if dropped {
                     return Ok(());
                 }
             }
@@ -662,10 +669,11 @@ pub fn run(cfg: &Config, args: &Args) -> Res<()> {
     }
 }
 
-fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, PathBuf)>) -> Res<After> {
+fn show(cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, PathBuf)>) -> Res<After> {
     let xc = Arc::new(Xc::connect()?);
     let mut h = st.height();
-    let (win, gc) = xc.popup(place(&xc, args, W as u16, h as u16), "dusk shelf")?;
+    let at = |h: f64| place(&xc, cfg, args, W as u16, h as u16);
+    let (win, gc) = xc.popup(at(h), "dusk shelf")?;
     // a click is over when the button is let go: until then it may become a drag
     let events = EventMask::EXPOSURE | EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION | EventMask::STRUCTURE_NOTIFY;
     xc.conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().event_mask(events))?;
@@ -704,7 +712,7 @@ fn show(_cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>,
     let after = loop {
         if h != st.height() {
             h = st.height();
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().height(h as u32))?;
+            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(at(h).y as i32).height(h as u32))?;
             let _ = xc.round_corners(win, W as u16, h as u16, 12);
         }
         st.now = now::unix();

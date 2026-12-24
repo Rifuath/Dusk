@@ -33,11 +33,12 @@ use dusk_core::dnd::{Dnd, DndEvent};
 use dusk_core::i3::{self, WinInfo, Workspace, I3};
 use dusk_core::sys::{self, Battery, WifiStatus};
 use dusk_core::x::x11rb::connection::Connection;
+use dusk_core::x::x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEvent, SelectionEventMask};
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::x11rb::wrapper::ConnectionExt as _;
 use dusk_core::x::{self, fill_rounded, Font, Res, Xc};
-use dusk_core::{Config, Palette, Rgb};
+use dusk_core::{groups, Config, Palette, Rgb};
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -243,6 +244,13 @@ fn run() -> Res<()> {
     let gc = xc.conn.generate_id()?;
     xc.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
     xc.conn.map_window(win)?;
+    // which popup is open (its window holds this selection until it goes): its pill stays lit
+    if let Ok(c) = xc.conn.xfixes_query_version(5, 0) {
+        if c.reply().is_ok() {
+            let when = SelectionEventMask::SET_SELECTION_OWNER | SelectionEventMask::SELECTION_WINDOW_DESTROY | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+            xc.conn.xfixes_select_selection_input(win, xc.atoms._DUSK_POPUP, when)?;
+        }
+    }
     xc.conn.flush()?;
 
     let all: Vec<&String> = cfg.bar.left.iter().chain(&cfg.bar.center).chain(&cfg.bar.right).collect();
@@ -346,6 +354,9 @@ fn run() -> Res<()> {
         spans: vec![],
         hover: None,
         hover_hit: None,
+        open: None,
+        main: child_of.is_none(),
+        places: [0; 5],
         // the context pill says what happens to them
         dnd: if takes_files { Some(Dnd::new(&xc, win)?) } else { None },
         title: Default::default(),
@@ -384,6 +395,10 @@ fn apply(st: &mut State, msg: Msg, bar: &mut Bar, poke: &Sender<()>, tx: &Sender
         // hover highlight: only repaint when the pointer moves onto another module
         Msg::X(Event::MotionNotify(e)) => bar.set_hover(Some(e.event_x as f64)),
         Msg::X(Event::LeaveNotify(_)) => bar.set_hover(None),
+        Msg::X(Event::XfixesSelectionNotify(e)) if e.selection == bar.xc.atoms._DUSK_POPUP => {
+            let g = (e.subtype == SelectionEvent::SET_SELECTION_OWNER).then(|| bar.xc.popup_group(e.owner)).flatten();
+            replace(&mut bar.open, g)
+        }
         Msg::X(Event::ClientMessage(e)) => {
             let ev = bar.dnd.as_mut().map_or(DndEvent::None, |d| d.client_message(&bar.xc, bar.win, &e));
             dropped(st, ev, bar, tx)
@@ -1236,6 +1251,12 @@ struct Bar {
     hover: Option<(f64, f64)>,
     /// The click area under the pointer (for modules with several buttons, like media).
     hover_hit: Option<(f64, f64)>,
+    /// The group whose popup is open.
+    open: Option<usize>,
+    /// The bar the popups open at (not one of another monitor).
+    main: bool,
+    /// Where each group's pill has its middle, as the popups were told last.
+    places: [u32; 5],
     dnd: Option<Dnd>,
     /// Where the scrolling title was last drawn (x, width): a scroll frame repaints only that.
     title: std::cell::Cell<Option<(f64, f64)>>,
@@ -1717,14 +1738,15 @@ impl Bar {
         (self.bold.measure(cr, name).0 + 14.0).max(ph - 2.0)
     }
 
-    /// Draw module at x, returns hits.
-    fn paint(&self, cr: &cairo::Context, x: f64, l: &Look, action: Option<Action>, st: &State, hits: &mut Vec<Hit>) {
+    /// Draw module at x, returns hits. `lit`: its popup is open.
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, cr: &cairo::Context, x: f64, l: &Look, action: Option<Action>, st: &State, lit: bool, hits: &mut Vec<Hit>) {
         let p = &self.pal;
         let (pad, ph, r) = self.geom();
         let cy = self.h as f64 / 2.0;
         let w = self.width(cr, l, st);
         // under the pointer (calm modules light up a little)
-        let hot = self.hover.is_some_and(|(a, _)| (a - x).abs() < 0.5);
+        let hot = lit || self.hover.is_some_and(|(a, _)| (a - x).abs() < 0.5);
         let calm = self.calm();
         let cell = if hot { p.surface1 } else { p.surface0 };
         match l {
@@ -2008,8 +2030,21 @@ impl Bar {
     fn draw(&mut self, st: &State) -> Res<()> {
         let surf = self.compose(st)?;
         self.xc.put_surface_depth(self.win, self.gc, &surf, 0, 0, self.depth)?;
+        let places = self.places();
+        if self.main && places != self.places {
+            self.places = places;
+            self.xc.conn.change_property32(PropMode::REPLACE, self.xc.root, self.xc.atoms._DUSK_BAR, AtomEnum::CARDINAL, &places)?;
+        }
         self.xc.conn.flush()?;
         Ok(())
+    }
+
+    /// The middle of each group's pill on the screen, and one more: 0 is "not on the bar".
+    fn places(&self) -> [u32; 5] {
+        std::array::from_fn(|g| {
+            let pill = self.spans.iter().find(|(a, b)| self.hits.iter().any(|h| h.x0 >= *a - STATUS_GAP && h.x1 <= *b + STATUS_GAP && group_of(&h.action) == Some(g)));
+            pill.map_or(0, |(a, b)| (self.mon_x as f64 + (a + b) / 2.0).max(0.0) as u32 + 1)
+        })
     }
 
     /// The whole bar as a picture, with where everything is for the mouse.
@@ -2107,7 +2142,17 @@ impl Bar {
                 let mut x = start;
                 for (l, a, mw, g) in mods {
                     x += g;
-                    self.paint(&cr, x, &l, a, st, &mut hits);
+                    let on = match (&l, &a) {
+                        (Look::Status(items), None) => items.first().and_then(|i| group_of(&i.3)),
+                        (_, a) => a.as_ref().and_then(group_of),
+                    };
+                    let lit = on.is_some() && on == self.open;
+                    self.paint(&cr, x, &l, a, st, lit, &mut hits);
+                    if lit {
+                        // a line too: never colour alone
+                        let (pad, ph, _) = self.geom();
+                        fill_rounded(&cr, x + 10.0, pad + ph - 2.0, mw - 20.0, 2.0, 1.0, self.pal.accent);
+                    }
                     spans.push((x, x + mw));
                     x += mw;
                 }
@@ -2212,6 +2257,16 @@ impl Bar {
     }
 }
 
+
+/// The part of the bar something belongs to (the nakaiy has its own pill beside the clock).
+fn group_of(a: &Action) -> Option<usize> {
+    match a {
+        Action::Status | Action::Volume => Some(groups::CONTROLS),
+        Action::Picker("clock nakaiy") => None,
+        Action::Picker(p) => groups::find(p.split(' ').next()?).map(|(g, _)| g),
+        _ => None,
+    }
+}
 
 /// What the pill says after its figure.
 fn words(t: &now::Thing) -> String {
@@ -2470,6 +2525,9 @@ mod tests {
             spans: vec![],
             hover: None,
             hover_hit: None,
+            open: None,
+            main: false,
+            places: [0; 5],
             dnd: None,
             title: Default::default(),
             scroll_due: false,
@@ -2577,6 +2635,7 @@ mod tests {
                     missed: [0, 2, 14][i % 3],
                     ..State::default()
                 };
+                bar.open = [None, Some(0), Some(1), Some(2), Some(3), Some(4)][i % 6];
                 let surf = bar.compose(&st).unwrap();
                 cr.set_source_surface(&surf, 0.0, 0.0).unwrap();
                 cr.paint().unwrap();
@@ -2592,6 +2651,10 @@ mod tests {
                     let pause = bar.hits.iter().find(|h| matches!(h.action, Action::Media("play-pause")));
                     assert!(pause.is_none_or(|h| bar.spans.iter().any(|s| s.0 < h.x0 && s.1 >= h.x1 + 90.0)), "{i}: no title");
                     assert!(((sys[0].x0 + sys[sys.len() - 1].x1) / 2.0 - w as f64 / 2.0).abs() <= 1.0);
+                    // the popups hear where each group is, in the order of the bar
+                    let at = bar.places();
+                    assert!(at[0] > 0 && at.windows(2).all(|p| p[0] < p[1]), "{at:?}");
+                    assert!(at[2].abs_diff(961) <= 1);
                 }
             }
             drop(cr);
@@ -2639,7 +2702,7 @@ mod tests {
             let mut x = 10.0;
             for (l, a) in looks {
                 let mut hits = vec![];
-                bar.paint(&cr, x, &l, a, &st, &mut hits);
+                bar.paint(&cr, x, &l, a, &st, false, &mut hits);
                 // the button is found before the pill under it, and both lie inside what's drawn
                 let end = x + bar.width(&cr, &l, &st);
                 assert!(hits.iter().all(|h| h.x0 >= x && h.x1 <= end + 0.5));
@@ -2673,7 +2736,7 @@ mod tests {
             let l = Look::Nakaiy { span: s, day: d, named: true };
             let w = bar.width(&cr, &l, &st);
             assert!((45.0..=110.0).contains(&w), "{}: {w}", NAKAIY[s.i].name);
-            bar.paint(&cr, 0.0, &l, None, &st, &mut vec![]);
+            bar.paint(&cr, 0.0, &l, None, &st, false, &mut vec![]);
             cr.translate(w + GAP, 0.0);
             d = s.first + chrono::Duration::days(s.len + 8);
         }

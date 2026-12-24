@@ -96,7 +96,7 @@ fn uptime() -> String {
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let k = Kit::new(cfg);
     let p = &k.p;
-    let rect = place(&xc, args, W as u16, H as u16);
+    let rect = place(&xc, cfg, args, W as u16, H as u16);
     let (win, gc) = xc.popup(rect, "dusk power")?;
     let keymap = Keymap::load(&xc)?;
     let name = user_name();

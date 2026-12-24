@@ -14,7 +14,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, FOOT, TOP};
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::Config;
 
 const PAD: f64 = ui::EDGE;
@@ -101,7 +101,7 @@ fn col_height(c: &[&Group]) -> f64 {
     c.iter().map(|g| group_height(g)).sum::<f64>() - GROUP_GAP
 }
 
-pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
+pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let groups = keyparse::parse(&load_config());
     let k = Kit::new(cfg);
     let p = &k.p;
@@ -117,14 +117,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     };
     let col_w = key_w + KEY_GAP + desc_w;
 
-    let mon = {
-        let q = xc.conn.query_pointer(xc.root)?.reply()?;
-        let (px, py) = (q.root_x as i32, q.root_y as i32);
-        xc.monitors()
-            .into_iter()
-            .find(|m| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32)
-            .unwrap_or_else(|| xc.primary_monitor())
-    };
+    let mon = xc.pointer_monitor();
     let width_for = |c: usize| PAD * 2.0 + c as f64 * col_w + (c - 1) as f64 * COL_GAP;
     let content_for = |gs: &[Group], c: usize| columns(gs, c).iter().map(|c| col_height(c)).fold(0.0, f64::max);
     let top = TOP;
@@ -136,7 +129,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let h = (top + content_for(&groups, cols) + 12.0 + FOOT).clamp(260.0, max_h);
     let view_h = h - top - 12.0 - FOOT;
     let (w16, h16) = (w as u16, h as u16);
-    let rect = Rect { x: mon.x + ((mon.w as f64 - w) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.0) as i16, w: w16, h: h16 };
+    let rect = crate::place(&xc, cfg, args, w16, h16);
     let (win, gc) = xc.popup(rect, "dusk keys")?;
     let keymap = Keymap::load(&xc)?;
 

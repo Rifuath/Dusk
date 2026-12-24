@@ -33,6 +33,9 @@ x11rb::atom_manager! {
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
         _NET_WM_CM_S0,
+        _DUSK_POPUP,
+        _DUSK_GROUP,
+        _DUSK_BAR,
     }
 }
 
@@ -121,6 +124,27 @@ impl Xc {
             return full;
         }
         r.monitors.iter().map(|m| Rect { x: m.x, y: m.y, w: m.width, h: m.height }).collect()
+    }
+
+    /// The monitor the pointer is on.
+    pub fn pointer_monitor(&self) -> Rect {
+        let Some(q) = self.conn.query_pointer(self.root).ok().and_then(|c| c.reply().ok()) else { return self.primary_monitor() };
+        let (px, py) = (q.root_x as i32, q.root_y as i32);
+        let on = |m: &Rect| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32;
+        self.monitors().into_iter().find(on).unwrap_or_else(|| self.primary_monitor())
+    }
+
+    /// Where the bar has each group (`groups::GROUPS`): the middle of its pill, on the screen.
+    pub fn bar_groups(&self) -> [Option<i32>; 5] {
+        let r = self.conn.get_property(false, self.root, self.atoms._DUSK_BAR, AtomEnum::CARDINAL, 0, 5).ok().and_then(|c| c.reply().ok());
+        let mut v = r.iter().flat_map(|r| r.value32()).flatten();
+        // (one more than it is, so 0 is "not on the bar")
+        std::array::from_fn(|_| v.next().filter(|x| *x > 0).map(|x| x as i32 - 1))
+    }
+
+    /// The group whose popup is open, from the window that holds `_DUSK_POPUP`.
+    pub fn popup_group(&self, owner: Window) -> Option<usize> {
+        self.conn.get_property(false, owner, self.atoms._DUSK_GROUP, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?.value32()?.next().map(|g| g as usize)
     }
 
     pub fn set_title(&self, win: Window, title: &str, class: &str) -> Res<()> {
@@ -230,12 +254,17 @@ impl Xc {
         let _ = self.round_corners(win, r.w, r.h, 12);
         let gc = self.conn.generate_id()?;
         self.conn.create_gc(gc, win, &CreateGCAux::new().graphics_exposures(0))?;
-        self.conn.map_window(win)?;
-        self.conn.flush()?;
         // the first one: a `?` popup over it closes again
         if self.grabbed.load(Relaxed) == x11rb::NONE {
             self.grabbed.store(win, Relaxed);
+            // the bar keeps the pill lit that it belongs to, for as long as this window lives
+            if let Some((g, _)) = crate::groups::open() {
+                self.conn.change_property32(PropMode::REPLACE, win, self.atoms._DUSK_GROUP, AtomEnum::CARDINAL, &[g as u32])?;
+                self.conn.set_selection_owner(win, self.atoms._DUSK_POPUP, x11rb::CURRENT_TIME)?;
+            }
         }
+        self.conn.map_window(win)?;
+        self.conn.flush()?;
         // Keyboard may be held by i3 for a moment after a keybinding fired — retry.
         for _ in 0..100 {
             let k = self

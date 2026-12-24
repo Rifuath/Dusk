@@ -17,7 +17,7 @@ use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, EDGE, FIEL
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config, Rgb};
 use dusk_pkg::Job;
 use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -492,15 +492,6 @@ fn example_at(y: f64) -> Option<usize> {
     (i >= 0.0 && (i as usize) < EXAMPLES.len()).then_some(i as usize)
 }
 
-/// Top left under (or over) the bar, where the context pill is.
-fn place_left(xc: &Xc, cfg: &Config, h: f64) -> Rect {
-    let mon = xc.primary_monitor();
-    let gap = (cfg.i3.gaps as i32).max(6);
-    let bar = cfg.bar.height as i32;
-    let y = if cfg.bar.position == "bottom" { mon.y as i32 + mon.h as i32 - bar - gap - h as i32 } else { mon.y as i32 + bar + gap };
-    Rect { x: (mon.x as i32 + gap) as i16, y: y as i16, w: W as u16, h: h as u16 }
-}
-
 /// Done or 5 more minutes, from the notification.
 pub fn headless(args: &Args) -> Res<()> {
     let id: u64 = args.cmd.as_deref().unwrap_or("").parse().map_err(|_| "--cmd needs the timer's number")?;
@@ -591,7 +582,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     st.refresh();
     let max_h = (xc.primary_monitor().h as f64 * 0.75).floor();
     let mut h = st.height(max_h);
-    let at = |h: f64| if args.x.is_some() { place(&xc, args, W as u16, h as u16) } else { place_left(&xc, cfg, h) };
+    let at = |h: f64| place(&xc, cfg, args, W as u16, h as u16);
     let (win, gc) = xc.popup(at(h), "dusk now")?;
     let keymap = Keymap::load(&xc)?;
     let (tx, rx) = channel();

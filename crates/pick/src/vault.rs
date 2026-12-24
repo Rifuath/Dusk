@@ -289,7 +289,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         }
     }
 
-    let rect = place(&xc, args, W as u16, H as u16);
+    let rect = place(&xc, cfg, args, W as u16, H as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk passwords")?;
     let keymap = Keymap::load(&xc)?;

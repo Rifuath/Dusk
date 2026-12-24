@@ -22,7 +22,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let text = args.text.clone().unwrap_or_default();
     let ok = args.ok.clone().unwrap_or_else(|| "OK".into());
     let icon = args.icon.clone().unwrap_or_else(|| "\u{f0026}".into());
-    let rect = place(&xc, args, W as u16, H as u16);
+    let rect = place(&xc, cfg, args, W as u16, H as u16);
     let (win, gc) = xc.popup(rect, "dusk confirm")?;
     let keymap = Keymap::load(&xc)?;
 

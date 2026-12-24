@@ -103,7 +103,7 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let k = Kit::new(cfg);
     let p = &k.p;
     let (w, h) = (W as u16, H as u16);
-    let rect = place(xc, args, w, h);
+    let rect = place(xc, cfg, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk screenshot")?;
     let keymap = Keymap::load(xc)?;
     let dir = tilde(&shots_dir());

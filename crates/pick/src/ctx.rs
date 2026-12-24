@@ -955,7 +955,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let mut st = St { view: View::Home, sel: 0, scroll: 0.0, hover: None, hot: None, editing: false, armed: false, note: None, chips: vec![] };
     let _ = std::fs::create_dir_all(c::root());
     let mut h = height(&st, &p);
-    let mut rect = crate::place(&xc, args, W as u16, h as u16);
+    let mut rect = crate::place(&xc, cfg, args, W as u16, h as u16);
     let (win, gc) = xc.popup(rect, "dusk contexts")?;
     let keymap = Keymap::load(&xc)?;
     draw(&xc, win, gc, &mut st, &kit, h)?;
@@ -1039,9 +1039,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         let nh = height(&st, &p);
         if nh != h {
             h = nh;
-            if args.up {
-                rect = crate::place(&xc, args, W as u16, h as u16);
-            }
+            rect = crate::place(&xc, cfg, args, W as u16, h as u16);
             xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(h as u32))?;
             let _ = xc.round_corners(win, W as u16, h as u16, 12);
         }

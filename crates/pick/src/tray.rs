@@ -97,7 +97,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
 
     let mut h = list_h(apps.len());
     // from the bar: under its icon (kept inside the screen); from the keyboard: top right
-    let mut rect = if args.x.is_some() { place(&xc, args, W as u16, h as u16) } else { place_right(&xc, cfg, h) };
+    let mut rect = if args.x.is_some() { place(&xc, cfg, args, W as u16, h as u16) } else { place_right(&xc, cfg, h) };
     let (win, gc) = xc.popup(rect, "dusk tray")?;
     let keymap = Keymap::load(&xc)?;
 
@@ -386,7 +386,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         };
         if h != before_h {
             if args.x.is_none() || cfg.bar.position == "bottom" {
-                rect = if args.x.is_some() { place(&xc, args, W as u16, h as u16) } else { place_right(&xc, cfg, h) };
+                rect = if args.x.is_some() { place(&xc, cfg, args, W as u16, h as u16) } else { place_right(&xc, cfg, h) };
             }
             rect.h = h as u16;
             xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(h as u32))?;

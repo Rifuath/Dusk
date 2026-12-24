@@ -16,7 +16,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{Kit, EDGE, FOOT, RADIUS};
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{Config, Rgb};
 
 const TILE: f64 = 108.0;
@@ -32,7 +32,7 @@ struct Win {
     icon: Option<cairo::ImageSurface>,
 }
 
-pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
+pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let mut i3c = i3::I3::connect()?;
     let tree = i3c.tree()?;
     let mut wins: Vec<Win> = i3::windows_mru(&tree).into_iter().map(|(info, ws)| Win { info, ws, icon: None }).collect();
@@ -53,14 +53,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let p = &k.p;
 
     // the monitor under the pointer
-    let mon = {
-        let q = xc.conn.query_pointer(xc.root)?.reply()?;
-        let (px, py) = (q.root_x as i32, q.root_y as i32);
-        xc.monitors()
-            .into_iter()
-            .find(|m| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32)
-            .unwrap_or_else(|| xc.primary_monitor())
-    };
+    let mon = xc.pointer_monitor();
     let fit = ((mon.w as f64 - 80.0 - PAD * 2.0 + GAP) / (TILE + GAP)).floor().max(1.0) as usize;
     let cols = wins.len().min(MAX_COLS).min(fit);
     let rows = wins.len().div_ceil(cols);
@@ -68,7 +61,7 @@ pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
     let w = (PAD * 2.0 + grid_w).max(440.0);
     let h = PAD + rows as f64 * TILE + (rows - 1) as f64 * GAP + INFO_H + FOOT;
     let (w16, h16) = (w as u16, h as u16);
-    let rect = Rect { x: mon.x + ((mon.w as f64 - w) / 2.0) as i16, y: mon.y + ((mon.h as f64 - h) / 2.0) as i16, w: w16, h: h16 };
+    let rect = crate::place(&xc, cfg, args, w16, h16);
     let (win, gc) = xc.popup(rect, "dusk windows")?;
     let keymap = Keymap::load(&xc)?;
 

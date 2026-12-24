@@ -293,7 +293,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let files: Vec<PathBuf> = args.files.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
     let mut st = St { files, text: None, typing: false, peers: load_favs(), sel: 0, top: 0, hover: None, browse: None, note: None, tick: 0, scanning: true };
 
-    let rect = place(&xc, args, W as u16, H as u16);
+    let rect = place(&xc, cfg, args, W as u16, H as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk send")?;
     let keymap = Keymap::load(&xc)?;

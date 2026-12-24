@@ -12,7 +12,7 @@ use dusk_core::ui::{self, BtnKind, Kit, RowState, EDGE, FOOT, INSET, ROW, TABS, 
 use dusk_core::x::x11rb::connection::Connection as _;
 use dusk_core::x::x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 use dusk_core::x::x11rb::protocol::Event;
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, glyphs, now, Config, Rgb};
 
 const W: f64 = 520.0;
@@ -353,14 +353,13 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let known: Vec<String> = ctx::contexts().into_iter().map(|c| c.name).collect();
     let mut st = St { today, now: now::unix(), at: days.len() - 1, week: false, sel: 0, top: 0, hover: None, on: cfg.panels.screen_time, note: None, colours: colours(&k.p, &known, &days), days, fmt: cfg.bar.clock_format.clone() };
     let mut h = st.height();
-    let rect: Rect = place(&xc, args, W as u16, h as u16);
-    let (win, gc) = xc.popup(rect, "dusk day")?;
+    let at = |h: f64| place(&xc, cfg, args, W as u16, h as u16);
+    let (win, gc) = xc.popup(at(h), "dusk day")?;
     let keymap = Keymap::load(&xc)?;
     loop {
-        // it grows and shrinks downwards, from where it opened
         if h != st.height() {
             h = st.height();
-            xc.conn.configure_window(win, &ConfigureWindowAux::new().height(h as u32))?;
+            xc.conn.configure_window(win, &ConfigureWindowAux::new().y(at(h).y as i32).height(h as u32))?;
             let _ = xc.round_corners(win, W as u16, h as u16, 12);
         }
         let surf = x::new_surface(W as u16, h as u16);

@@ -32,7 +32,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, FieldState, Glide, Kit, FRAME, RowState, EDGE, FOOT, INSET, ROW1, TOP};
-use dusk_core::x::{self, fill_rounded, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -442,24 +442,9 @@ fn layout(st: &State) -> (Vec<Vec<(Item, x::Rect)>>, f64) {
     (rows, y)
 }
 
-/// Right edge of the primary monitor, just under (or above) the bar, lined up with the window gaps.
-pub(crate) fn place_right(xc: &Xc, cfg: &Config, h: u16) -> Rect {
-    place_right_w(xc, cfg, W as u16, h)
-}
-
-/// The same spot for a panel of another width (the clock panel opened by a key).
-pub(crate) fn place_right_w(xc: &Xc, cfg: &Config, w: u16, h: u16) -> Rect {
-    let mon = xc.primary_monitor();
-    let gap = (cfg.i3.gaps as i32).max(6);
-    let bar = cfg.bar.height as i32;
-    let x = mon.x as i32 + mon.w as i32 - gap - w as i32;
-    let y = if cfg.bar.position == "bottom" { mon.y as i32 + mon.h as i32 - bar - gap - h as i32 } else { mon.y as i32 + bar + gap };
-    Rect { x: x as i16, y: y as i16, w, h }
-}
-
 /// `page`: open straight on that details page ("wifi", "bluetooth", "hotspot", "gpu");
 /// back (h / Esc) still goes to the main panel.
-pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
+pub fn run(xc: Xc, cfg: &Config, args: &Args, page: Option<&str>) -> Res<()> {
     let kit = Kit::new(cfg);
     let p = kit.p.clone();
     let mut st = State::read();
@@ -473,7 +458,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
     };
     // The panel keeps its size while open (media can't appear mid-way and shift things). A page
     // opened on its own starts small and only grows, when its list needs it.
-    let mut rect = place_right(&xc, cfg, if page.is_some() { PAGE_H.min(h) } else { h } as u16);
+    let mut rect = crate::place(&xc, cfg, args, W as u16, if page.is_some() { PAGE_H.min(h) } else { h } as u16);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk quick settings")?;
     let keymap = Keymap::load(&xc)?;
@@ -740,7 +725,7 @@ pub fn run(xc: Xc, cfg: &Config, _args: &Args, page: Option<&str>) -> Res<()> {
             None => h,
         } as u16;
         if want != rect.h {
-            rect = place_right(&xc, cfg, want);
+            rect = crate::place(&xc, cfg, args, W as u16, want);
             xc.conn.configure_window(win, &ConfigureWindowAux::new().y(rect.y as i32).height(want as u32))?;
             let _ = xc.round_corners(win, W as u16, want, 12);
             redraw = true;

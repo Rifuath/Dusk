@@ -142,7 +142,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     let l = lay(kind, &spec);
     let h = height(&l, &spec);
     let w = spec.width;
-    let rect = place(&xc, args, w, h);
+    let rect = place(&xc, cfg, args, w, h);
     let level = (kind == Kind::Audio).then(|| dusk_core::pulse::level(false)).flatten().unwrap_or((0.0, false));
     let mut ui = Ui {
         kind,

@@ -16,7 +16,7 @@ use dusk_core::x::x11rb::connection::Connection;
 use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, TOP};
-use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Rect, Res, Xc};
+use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
 use dusk_core::{sys, Config, Palette, Rgb};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -197,23 +197,15 @@ impl Images {
     }
 }
 
-pub fn run(xc: Xc, cfg: &Config) -> Res<()> {
+pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let k = Kit::new(cfg);
     let mono = Font::new("monospace 10");
     let mut st = State { all: data::load(&dir()), shown: vec![], sel: 0, scroll: 0.0, query: String::new(), searching: false, hover: None, pending_d: false, gone: vec![], note: None };
     st.refilter();
     let enabled = cfg.panels.clipboard;
 
-    let mon = {
-        let q = xc.conn.query_pointer(xc.root)?.reply()?;
-        let (px, py) = (q.root_x as i32, q.root_y as i32);
-        xc.monitors()
-            .into_iter()
-            .find(|m| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32)
-            .unwrap_or_else(|| xc.primary_monitor())
-    };
     let (w16, h16) = (W as u16, H as u16);
-    let rect = Rect { x: mon.x + ((mon.w as f64 - W) / 2.0) as i16, y: mon.y + ((mon.h as f64 - H) / 2.0) as i16, w: w16, h: h16 };
+    let rect = crate::place(&xc, cfg, args, w16, h16);
     let (win, gc) = xc.popup(rect, "dusk clipboard")?;
     let keymap = Keymap::load(&xc)?;
     let images = RefCell::new(Images::default());

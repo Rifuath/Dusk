@@ -266,8 +266,7 @@ fn fetch(tx: &Sender<Msg>, cfg: &Config, force: bool) {
 
 pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let (w, h) = (W as u16, panel_h() as u16);
-    // from the bar: under the clock; from a key: top right, like quick settings
-    let rect = if args.x.is_some() { place(&xc, args, w, h) } else { crate::quick::place_right_w(&xc, cfg, w, h) };
+    let rect = place(&xc, cfg, args, w, h);
     let xc = Arc::new(xc);
     let (win, gc) = xc.popup(rect, "dusk clock")?;
     let keymap = Keymap::load(&xc)?;

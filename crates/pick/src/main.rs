@@ -45,7 +45,7 @@ mod tray;
 mod updates;
 
 use dusk_core::x::{Rect, Res, Xc};
-use dusk_core::Config;
+use dusk_core::{groups, Config};
 
 pub struct Args {
     pub kind: String,
@@ -145,6 +145,7 @@ fn run(args: Args) -> Res<()> {
     if single_instance_toggle(&args.kind) {
         return Ok(());
     }
+    groups::set_open(groups::find(&args.kind));
     let cfg = Config::load();
     let xc = Xc::connect()?;
     let done = match args.kind.as_str() {
@@ -181,11 +182,11 @@ fn run(args: Args) -> Res<()> {
         "storage" | "disk" | "clean" | "cleaner" => storage::run(xc, &cfg, &args),
         // the password vault (Bitwarden, through rbw)
         "vault" | "passwords" | "pass" => vault::run(xc, &cfg, &args),
-        "emoji" => emoji::run(xc, &cfg),
-        "clip" | "clipboard" => clip::run(xc, &cfg),
-        "windows" | "switch" => switch::run(xc, &cfg),
-        "keys" | "shortcuts" | "help" => keys::run(xc, &cfg),
-        "notes" | "notifications" | "history" => notes::run(xc, &cfg),
+        "emoji" => emoji::run(xc, &cfg, &args),
+        "clip" | "clipboard" => clip::run(xc, &cfg, &args),
+        "windows" | "switch" => switch::run(xc, &cfg, &args),
+        "keys" | "shortcuts" | "help" => keys::run(xc, &cfg, &args),
+        "notes" | "notifications" | "history" => notes::run(xc, &cfg, &args),
         "ctx" | "context" | "contexts" => ctx::run(xc, &cfg, &args),
         _ => {
             eprintln!("{USAGE}");
@@ -335,8 +336,14 @@ fn focused_is_bare_workspace(tree: &serde_json::Value) -> bool {
     find(tree).is_some_and(|n| n.get("type").and_then(|t| t.as_str()) == Some("workspace") && has_window(n))
 }
 
-/// Place a w×h popup centred on `--x`, just under (or above, with `--up`) `--y`.
-pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
+/// Where a w×h popup goes. A grouped one (`groups`) has one spot, by key or by click: at its part
+/// of the bar, or in the middle for the launcher and its neighbours. One that stands alone is
+/// centred on `--x`, just under (or above, with `--up`) `--y`.
+pub fn place(xc: &Xc, cfg: &Config, args: &Args, w: u16, h: u16) -> Rect {
+    if let Some((g, _)) = groups::find(&args.kind) {
+        let mon = if g == groups::START { xc.pointer_monitor() } else { xc.primary_monitor() };
+        return spot(g, xc.bar_groups()[g], mon, cfg, w, h);
+    }
     let mon = xc.primary_monitor();
     let cx = args.x.unwrap_or(mon.x as i32 + mon.w as i32 / 2);
     let mut y = args.y.unwrap_or(mon.y as i32 + mon.h as i32 / 5);
@@ -348,6 +355,39 @@ pub fn place(xc: &Xc, args: &Args, w: u16, h: u16) -> Rect {
     let x = (cx - w as i32 / 2).clamp(min_x, max_x.max(min_x));
     // a tall popup on a small screen: its key line stays in sight
     let y = y.min((mon.y as i32 + mon.h as i32 - h as i32 - 6).max(mon.y as i32));
+    Rect { x: x as i16, y: y as i16, w, h }
+}
+
+/// The spot of group `g`, whose pill has its middle at `pill` on the bar: at the edge of the screen
+/// when it's near one, else under it. The popups of one group share their left edge (or right,
+/// at the right), so going from one to the next moves nothing sideways.
+fn spot(g: usize, pill: Option<i32>, mon: Rect, cfg: &Config, w: u16, h: u16) -> Rect {
+    let (mx, my, mw, mh, w32, h32) = (mon.x as i32, mon.y as i32, mon.w as i32, mon.h as i32, w as i32, h as i32);
+    let gap = (cfg.i3.gaps as i32).max(6);
+    let bar = cfg.bar.height as i32 + gap;
+    let (left, right) = (mx + gap, mx + mw - gap - w32);
+    let pill = pill.unwrap_or(match g {
+        groups::TODAY => mx,
+        groups::COMPUTER => mx + mw / 2,
+        _ => mx + mw,
+    });
+    let x = match (pill - mx) * 3 / mw.max(1) {
+        _ if g == groups::START => mx + (mw - w32) / 2,
+        0 => left,
+        // System is 600 wide: it's the one in the middle of its pill
+        1 => (pill - 300).min(right).max(left),
+        _ => right,
+    };
+    let bottom = cfg.bar.position == "bottom";
+    let y = if g == groups::START {
+        my + mh / 5
+    } else if bottom {
+        my + mh - bar - h32
+    } else {
+        my + bar
+    };
+    // a tall popup on a small screen: its key line stays in sight
+    let y = y.min(my + mh - h32 - 6).max(my);
     Rect { x: x as i16, y: y as i16, w, h }
 }
 
@@ -390,6 +430,33 @@ mod tests {
         assert!(focused_is_bare_workspace(&ws(true, true)));
         assert!(!focused_is_bare_workspace(&ws(true, false))); // empty workspace: nothing to focus
         assert!(!focused_is_bare_workspace(&ws(false, true))); // a window has focus
+    }
+
+    #[test]
+    fn each_group_has_its_spot() {
+        let mut cfg = Config::default();
+        (cfg.bar.height, cfg.i3.gaps) = (35, 5);
+        let mon = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let at = |g, pill, cfg: &Config, w, h| {
+            let r = spot(g, pill, mon, cfg, w, h);
+            (r.x, r.y)
+        };
+        use groups::{COMPUTER, CONTROLS, START, TIME, TODAY};
+        // whether the bar said where its pills are or not
+        for (today, sys, status, clock) in [(None, None, None, None), (Some(133), Some(960), Some(1500), Some(1790))] {
+            assert_eq!(at(TODAY, today, &cfg, 460, 364), (6, 41));
+            assert_eq!(at(COMPUTER, sys, &cfg, 600, 644), (660, 41));
+            assert_eq!(at(COMPUTER, sys, &cfg, 780, 620), (660, 41)); // Storage: the same left edge
+            assert_eq!(at(CONTROLS, status, &cfg, 356, 776), (1558, 41));
+            assert_eq!(at(TIME, clock, &cfg, 780, 520), (1134, 41));
+        }
+        assert_eq!(at(START, Some(20), &cfg, 520, 400), (700, 216));
+        // the system pill moved to the right of the bar: its popups go with it
+        assert_eq!(at(COMPUTER, Some(1500), &cfg, 600, 644).0, 1314);
+        cfg.bar.position = "bottom".into();
+        assert_eq!(at(TODAY, None, &cfg, 460, 364), (6, 1080 - 41 - 364));
+        // taller than what's left: it stays on the screen
+        assert_eq!(at(START, None, &cfg, 900, 918).1, 156);
     }
 
     #[test]

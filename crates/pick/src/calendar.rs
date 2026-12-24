@@ -44,7 +44,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     let p = &k.p;
     let w = (PAD * 2.0 + CW * 7.0) as u16;
     let h = (GRID_Y + CH * 6.0 + 12.0 + FOOT) as u16;
-    let rect = place(&xc, args, w, h);
+    let rect = place(&xc, cfg, args, w, h);
     let (win, gc) = xc.popup(rect, "dusk calendar")?;
     let keymap = Keymap::load(&xc)?;
     let today = Local::now().date_naive();
