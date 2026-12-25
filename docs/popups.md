@@ -9,7 +9,7 @@ mouse. That pill stays lit, with a line under it, until the popup closes:
 
 | Group | On the bar | Popups |
 |---|---|---|
-| Start | the logo | apps, windows, clipboard, emoji, shortcuts (in the middle of the screen) |
+| Start | the logo | apps, clipboard, emoji, shortcuts (in the middle of the screen) |
 | Today | the pill at the left | now, contexts, the shelf, your day |
 | Computer | CPU, memory and disk | system, storage |
 | Controls | Wi-Fi to battery | quick settings, sound, LocalSend, passwords |
@@ -23,8 +23,8 @@ icons.) The Controls popups have no such line: each stands by itself, at the sam
 storage, `c` for the calendar), or `/` and a few letters of the name. The line at the bottom says the
 popup's own key for the next time. `Tab` shows every keyboard shortcut instead.
 
-Move a pill to another side of the bar and its popups go with it. Packages, updates, the apps in
-the background, screenshot, the eyedropper and power stand alone.
+Move a pill to another side of the bar and its popups go with it. The window switcher, packages,
+updates, the apps in the background, screenshot, the eyedropper and power stand alone.
 
 - **The launcher uses vim keys.** It opens in **normal** mode:
   - `j` / `k` move, `g` / `G` jump to the first or last app, and `Ctrl+d` / `Ctrl+u` move half a page.

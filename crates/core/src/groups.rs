@@ -1,6 +1,6 @@
 //! Every popup belongs to a part of the bar, in this order: where it opens, what stays lit, and
-//! which popups are one step away. What isn't here stands alone (Screenshot, the colour picker,
-//! Power, Packages and its updates, the apps in the background).
+//! which popups are one step away. What isn't here stands alone (the window switcher, Screenshot,
+//! the colour picker, Power, Packages and its updates, the apps in the background).
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -47,7 +47,6 @@ pub static GROUPS: [Group; 5] = [
         name: "Start",
         popups: &[
             p(&["apps", "launcher", "run"], "\u{f003b}", "Apps", "d", "every app, and a calculator"),
-            p(&["windows", "switch"], "\u{f05b2}", "Windows", "w", "everything that’s open"),
             p(&["clip", "clipboard"], "\u{f0147}", "Clipboard", "v", "what you copied lately"),
             p(&["emoji"], "\u{f01f2}", "Emoji", "e", "find one by its name"),
             p(&["keys", "shortcuts", "help"], "\u{f030c}", "Shortcuts", "Tab", "every key there is"),
@@ -88,7 +87,8 @@ pub static GROUPS: [Group; 5] = [
 ];
 
 /// The popups that stand alone.
-pub static ALONE: [Popup; 5] = [
+pub static ALONE: [Popup; 6] = [
+    p(&["windows", "switch"], "\u{f05b2}", "Windows", "w", "everything that’s open"),
     p(&["packages", "pkg", "install"], "\u{f03d7}", "Packages", "i", "install, remove, update"),
     p(&["tray", "background"], "\u{f0328}", "Background apps", "t", "what runs without a window"),
     p(&["screenshot", "shot"], "\u{f0e51}", "Screenshot", "", "the screen, an area, or with a timer"),
@@ -195,8 +195,10 @@ pub fn go(kind: &str) -> bool {
         step(kind);
         return false;
     }
+    // (the switcher is opened to stay: there's no Alt to let go of)
+    let stay = if kind == "windows" { " --mode stay" } else { "" };
     // (the colour picker takes a picture of the screen: not with this popup still on it)
-    crate::sys::spawn(&format!("sh -c 'sleep 0.1; exec dusk-pick {kind}'"));
+    crate::sys::spawn(&format!("sh -c 'sleep 0.1; exec dusk-pick {kind}{stay}'"));
     true
 }
 
@@ -211,9 +213,9 @@ mod tests {
             assert!(!all[..i].contains(k), "{k} twice");
         }
         assert_eq!(find("bluetooth"), Some((CONTROLS, 0)));
-        assert_eq!(find("clip"), Some((START, 2)));
+        assert_eq!(find("clip"), Some((START, 1)));
         // these stay as they were
-        for alone in ["updates", "packages", "tray", "power", "screenshot", "color", "confirm"] {
+        for alone in ["windows", "updates", "packages", "tray", "power", "screenshot", "color", "confirm"] {
             assert_eq!(find(alone), None);
         }
     }

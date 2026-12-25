@@ -17,7 +17,7 @@ use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{Kit, EDGE, FOOT, RADIUS};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{groups, Config, Rgb};
+use dusk_core::{Config, Rgb};
 
 const TILE: f64 = 108.0;
 const ICON: u32 = 56;
@@ -42,8 +42,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let mut sel = if wins.len() > 1 { 1 } else { 0 };
 
     // Alt+Tab tapped and already let go: switch straight away, nothing to draw.
-    // (opened by a swipe, `--mode stay`, or from another popup there's no Alt to let go of)
-    let mod_keys = if groups::stepping() || args.mode.is_some() { vec![] } else { held_mod_keys(&xc) };
+    // (opened by a swipe or from another popup, `--mode stay`, there's no Alt to let go of)
+    let mod_keys = if args.mode.is_some() { vec![] } else { held_mod_keys(&xc) };
     if !mod_keys.is_empty() && !any_down(&xc, &mod_keys) {
         return focus(&mut i3c, &wins[sel].info);
     }
@@ -62,7 +62,10 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let w = (PAD * 2.0 + grid_w).max(440.0);
     let h = PAD + rows as f64 * TILE + (rows - 1) as f64 * GAP + INFO_H + FOOT;
     let (w16, h16) = (w as u16, h as u16);
-    let rect = crate::place(&xc, cfg, args, w16, h16);
+    // the middle of it
+    x::fit(mon, w + 12.0, h + 12.0);
+    let mon = xc.pointer_monitor();
+    let rect = x::Rect { x: mon.x + (mon.w as i16 - w16 as i16) / 2, y: mon.y + (mon.h as i16 - h16 as i16) / 2, w: w16, h: h16 };
     let (win, gc) = xc.popup(rect, "dusk windows")?;
     let keymap = Keymap::load(&xc)?;
 

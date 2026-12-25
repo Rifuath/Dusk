@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.29.2 | The window switcher is on its own again: it’s out of the launcher’s line (Ctrl+L goes from Apps to Clipboard) and opens in the middle of the screen your pointer is on. The launcher and Super+/ still find it by name, and from there it stays open until you choose |
 | 1.29.1 | Quick settings, Sound, LocalSend and Passwords stand by themselves again: no line on top with the others’ names, and Ctrl+H and Ctrl+L don’t go from one to the next. They open at the same spot, under the right end of the bar |
 | 1.29.0 | Settings has a Comfort page. Size makes the bar, popups, notifications, the level popup and the admin prompt larger (115, 130 or 150 %; a popup too tall for the screen gets as large as fits). Stronger contrast brightens quiet text and edges, Less motion stops gliding sliders and scrolling titles, Labels on the bar come after half a second, at once or never, and Keep popups open ignores a click outside. Everything starts as it was |
 | 1.28.0 | Warnings on the bar have a sign, not only a colour. An app in the background that wants you gets a “!”, updates with Arch news to read first say “news”, CPU, memory or disk near full shows a warning sign and a bold figure on red, and the bell is crossed out while Do not disturb is on |

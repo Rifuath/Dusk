@@ -37,7 +37,7 @@ const BODY: f64 = TOP + 32.0 + 14.0;
 /// The Popups tab: its width, a popup's row, and the strip of those that stand alone.
 const W: f64 = 860.0;
 const CELL_H: f64 = 30.0;
-const ALONE_Y: f64 = BODY + 26.0 + 5.0 * CELL_H + 14.0;
+const ALONE_Y: f64 = BODY + 26.0 + 4.0 * CELL_H + 14.0;
 const ALONE_H: f64 = 44.0;
 const H: f64 = ALONE_Y + ALONE_H + 12.0 + FOOT;
 
@@ -482,10 +482,10 @@ mod tests {
         assert!(all.iter().all(|c| c.x + c.w <= W - PAD), "the strip is too long");
         let go = |from: &str, way| all[beside(&all, at(from), way, "")].popup.kinds[0];
         let (left, right, up, down) = ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0));
-        assert_eq!((go("apps", right), go("apps", down), go("apps", left), go("apps", up)), ("now", "windows", "apps", "apps"));
-        assert_eq!(go("keys", right), "day"); // a shorter column: its last one
-        assert_eq!(go("keys", down), "packages"); // the strip
-        assert_eq!((go("packages", right), go("packages", up)), ("tray", "day"));
+        assert_eq!((go("apps", right), go("apps", down), go("apps", left), go("apps", up)), ("now", "clip", "apps", "apps"));
+        assert_eq!(go("vault", right), "notes"); // a shorter column: its last one
+        assert_eq!(go("keys", down), "windows"); // the strip
+        assert_eq!((go("windows", right), go("windows", up)), ("packages", "day"));
         assert_eq!(all[cell_at(&all, all[7].x + 20.0, all[7].y + 5.0, "").unwrap()].popup.name, all[7].popup.name);
         if let Ok(out) = std::env::var("DUSK_KEYS_PNG") {
             for (name, st) in [("popups", State { lit: at("storage"), ..State::default() }), ("search", State { lit: at("clip"), query: "clip".into(), searching: true, ..State::default() }), ("none", State { query: "zz".into(), ..State::default() })] {
