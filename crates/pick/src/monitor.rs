@@ -17,7 +17,6 @@ use dusk_core::monitor::{self, rate, App, Sample, Sampler, CPU, GPU, MEM, NET};
 use dusk_core::storage::human;
 use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, G_ALERT, G_SEARCH, INSET};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{glyphs, i3, Config, Palette, Rgb};
@@ -384,7 +383,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -532,8 +531,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         }
         draw(&st)?;
     }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    xc.close(win);
     if btop {
         open_btop(cfg);
     }

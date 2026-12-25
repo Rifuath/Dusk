@@ -104,7 +104,7 @@ impl Bar {
         let key = match &self.label.shown {
             Some((s, key)) if s.cmd == what.cmd => key.clone(),
             _ if what.cmd.is_empty() => String::new(),
-            _ => I3::connect().and_then(|mut i3| i3.config()).ok().and_then(|c| dusk_core::i3::key_of(&c, &what.cmd)).unwrap_or_default(),
+            _ => I3::connect().and_then(|mut i3| i3.config()).ok().and_then(|c| dusk_core::i3::key_of(&dusk_core::i3::execs(&c), &what.cmd)).unwrap_or_default(),
         };
         let surf = self.label.picture(&what, &key)?;
         let (w, h) = (surf.width(), surf.height());

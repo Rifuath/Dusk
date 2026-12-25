@@ -159,7 +159,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let chosen = loop {
         let before = (sel, hover);
         // not `event`: with Alt held, Tab would be i3's Alt+Tab again
-        let Some(ev) = k.on_line(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.on_line(&xc, &keymap, xc.wait()?) else { continue };
         match k.clicks(&keymap, ev) {
             Event::Expose(e) if e.count == 0 => draw(&wins, sel, hover)?,
             Event::KeyRelease(e) if mod_keys.contains(&e.detail) => break Some(sel),

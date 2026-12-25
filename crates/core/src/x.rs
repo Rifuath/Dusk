@@ -11,7 +11,11 @@ use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
 use x11rb::wrapper::ConnectionExt as _;
 
 pub use x11rb;
@@ -136,8 +140,13 @@ fn on_bar(bar: i32, m: Rect, y: i32) -> bool {
     if bar > 0 { y < bar } else { y >= m.h as i32 + bar }
 }
 
+thread_local! {
+    /// The popup another one takes the place of: it stays, with the keyboard, until that's drawn.
+    static BEFORE: RefCell<Option<(Arc<RustConnection>, Window)>> = const { RefCell::new(None) };
+}
+
 pub struct Xc {
-    pub conn: RustConnection,
+    pub conn: Arc<RustConnection>,
     pub root: Window,
     pub depth: u8,
     pub visual: Visualid,
@@ -155,7 +164,7 @@ impl Xc {
         let (root, depth, visual, sw, sh) =
             (s.root, s.root_depth, s.root_visual, s.width_in_pixels, s.height_in_pixels);
         let atoms = Atoms::new(&conn)?.reply()?;
-        Ok(Xc { conn, root, depth, visual, atoms, screen_w: sw, screen_h: sh, grabbed: std::sync::atomic::AtomicU32::new(x11rb::NONE) })
+        Ok(Xc { conn: Arc::new(conn), root, depth, visual, atoms, screen_w: sw, screen_h: sh, grabbed: std::sync::atomic::AtomicU32::new(x11rb::NONE) })
     }
 
     /// A 32-bit TrueColor visual (RGB + alpha), for windows that can be see-through when a
@@ -232,6 +241,17 @@ impl Xc {
     fn monitor_at(&self, px: i32, py: i32) -> Rect {
         let on = |m: &Rect| px >= m.x as i32 && py >= m.y as i32 && px < m.x as i32 + m.w as i32 && py < m.y as i32 + m.h as i32;
         self.monitors().into_iter().find(on).unwrap_or_else(|| self.primary_px())
+    }
+
+    /// The next event. A window that has to be drawn again says so once: X does for every piece of it,
+    /// and the round corners make twenty of them.
+    pub fn wait(&self) -> Result<Event, x11rb::errors::ConnectionError> {
+        loop {
+            match self.conn.wait_for_event()? {
+                Event::Expose(e) if e.count > 0 => {}
+                e => return Ok(e),
+            }
+        }
     }
 
     /// An event of a popup, the pointer in units. None: a click outside it that's to leave it open
@@ -365,7 +385,8 @@ impl Xc {
         let r = with_line(r, line);
         // over the popup it was opened from: no black while it's drawn
         let look = CreateWindowAux::new();
-        let look = if crate::groups::stepping() { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(0) };
+        let stepping = BEFORE.with_borrow(|b| b.is_some());
+        let look = if stepping { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(0) };
         let win = self.conn.generate_id()?;
         self.conn.create_window(
             self.depth,
@@ -405,10 +426,38 @@ impl Xc {
         self.conn.map_window(win)?;
         self.conn.flush()?;
         // opened from another popup: that one keeps the keyboard until this one is drawn
-        if !crate::groups::stepping() {
+        if !stepping {
             self.grab(win)?;
         }
         Ok((win, gc))
+    }
+
+    /// Close a popup. When another comes in its place (`groups::go`) it stays until that one has
+    /// drawn itself (`arrived`).
+    pub fn close(&self, win: Window) {
+        if crate::groups::leaving() {
+            BEFORE.set(Some((self.conn.clone(), win)));
+        } else {
+            let _ = self.conn.destroy_window(win);
+            let _ = self.conn.flush();
+        }
+    }
+
+    /// This popup is drawn (or needs the screen before it is): the one it was opened from goes, and
+    /// the keyboard and pointer are this one's.
+    pub fn arrived(&self) {
+        let Some((conn, before)) = BEFORE.take() else { return };
+        let _ = conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = conn.destroy_window(before);
+        // the answer comes after all that is done, so the grab below doesn't have to wait
+        let _ = conn.get_input_focus().map(|c| c.reply());
+        let win = self.grabbed.load(Relaxed);
+        if win != x11rb::NONE {
+            let _ = self.grab(win);
+        }
+        // SAFETY: gives the last popup's freed memory back to the system; no arguments that matter.
+        unsafe { libc::malloc_trim(0) };
     }
 
     /// Take the keyboard and pointer for a popup.
@@ -593,29 +642,83 @@ pub fn panel_bg(cr: &Context, w: f64, h: f64, bg: Rgb, border: Rgb) {
 }
 
 /// Text rendering through Pango (system fonts, Nerd Font glyph fallback).
+/// How many texts are kept, at most.
+const TEXTS: usize = 400;
+
+thread_local! {
+    /// Texts set out before, by what they say, their font and their room (a hash): most of a popup
+    /// reads the same the next time it's drawn, and setting a text out takes longer than drawing it.
+    static SET: RefCell<Option<Set>> = const { RefCell::new(None) };
+}
+
+struct Set {
+    ctx: pango::Context,
+    /// What it's drawn on: a text is set out for that.
+    on: ([f64; 4], cairo::SurfaceType),
+    kept: HashMap<u64, pango::Layout>,
+}
+
 pub struct Font {
     pub desc: pango::FontDescription,
+    /// The same for the same font, whoever made it.
+    id: u64,
 }
 
 impl Font {
     pub fn new(spec: &str) -> Font {
-        Font { desc: pango::FontDescription::from_string(spec) }
+        Font::of(pango::FontDescription::from_string(spec))
+    }
+    fn of(desc: pango::FontDescription) -> Font {
+        let mut id = DefaultHasher::new();
+        desc.to_str().hash(&mut id);
+        Font { id: id.finish(), desc }
     }
     pub fn sized(&self, scale: f64) -> Font {
         let mut d = self.desc.clone();
         d.set_size(((d.size() as f64) * scale) as i32);
-        Font { desc: d }
+        Font::of(d)
     }
     pub fn bold(&self) -> Font {
         let mut d = self.desc.clone();
         d.set_weight(pango::Weight::Bold);
-        Font { desc: d }
+        Font::of(d)
     }
     fn layout(&self, cr: &Context, text: &str) -> pango::Layout {
-        let l = pangocairo::functions::create_layout(cr);
-        l.set_font_description(Some(&self.desc));
-        l.set_text(text);
-        l
+        self.set_out(cr, text, None, None)
+    }
+    /// `text` in one line, or with an ellipsis after `w` units, or in lines of that up to `h`.
+    fn set_out(&self, cr: &Context, text: &str, w: Option<f64>, h: Option<f64>) -> pango::Layout {
+        let [w, h] = [w, h].map(|v| v.map(|v| (v * pango::SCALE as f64) as i32));
+        let mut key = DefaultHasher::new();
+        (self.id, w, h, text).hash(&mut key);
+        let m = cr.matrix();
+        let on = ([m.xx(), m.xy(), m.yx(), m.yy()], cr.target().type_());
+        SET.with_borrow_mut(|set| {
+            let set = set.get_or_insert_with(|| Set { ctx: pangocairo::functions::create_context(cr), on, kept: HashMap::new() });
+            // (only then: it makes every kept one set itself out again)
+            if set.on != on {
+                pangocairo::functions::update_context(cr, &set.ctx);
+                set.on = on;
+            }
+            if set.kept.len() >= TEXTS {
+                set.kept.clear();
+            }
+            let new = || {
+                let l = pango::Layout::new(&set.ctx);
+                l.set_font_description(Some(&self.desc));
+                l.set_text(text);
+                if let Some(w) = w {
+                    l.set_width(w);
+                    l.set_ellipsize(pango::EllipsizeMode::End);
+                }
+                if let Some(h) = h {
+                    l.set_wrap(pango::WrapMode::WordChar);
+                    l.set_height(h);
+                }
+                l
+            };
+            set.kept.entry(key.finish()).or_insert_with(new).clone()
+        })
     }
     /// Pixel size of `text`.
     pub fn measure(&self, cr: &Context, text: &str) -> (f64, f64) {
@@ -645,11 +748,7 @@ impl Font {
     /// Draw text wrapped to `max_w` from the top-left corner (x, y), cut off with an ellipsis
     /// once it would pass `max_h`. Returns the height used.
     pub fn draw_wrapped(&self, cr: &Context, text: &str, (x, y): (f64, f64), (max_w, max_h): (f64, f64), c: Rgb) -> f64 {
-        let l = self.layout(cr, text);
-        l.set_width((max_w * pango::SCALE as f64) as i32);
-        l.set_wrap(pango::WrapMode::WordChar);
-        l.set_height((max_h * pango::SCALE as f64) as i32);
-        l.set_ellipsize(pango::EllipsizeMode::End);
+        let l = self.set_out(cr, text, Some(max_w), Some(max_h));
         let (_, h) = l.pixel_size();
         set(cr, c);
         cr.move_to(x.round(), y.round());
@@ -658,9 +757,7 @@ impl Font {
     }
     /// Draw text truncated with an ellipsis to `max_w`.
     pub fn draw_clipped(&self, cr: &Context, text: &str, x: f64, cy: f64, max_w: f64, c: Rgb) -> f64 {
-        let l = self.layout(cr, text);
-        l.set_width((max_w * pango::SCALE as f64) as i32);
-        l.set_ellipsize(pango::EllipsizeMode::End);
+        let l = self.set_out(cr, text, Some(max_w), None);
         let (w, h) = l.pixel_size();
         set(cr, c);
         cr.move_to(x.round(), (cy - h as f64 / 2.0).round());

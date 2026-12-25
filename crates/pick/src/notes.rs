@@ -15,7 +15,6 @@ use dusk_core::i3::{self, I3};
 use dusk_core::filekind;
 use dusk_core::notes::{self, Note, Received};
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, RowState, BTN, EDGE, FIELD, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, Key, Keymap, Res, Xc};
@@ -267,7 +266,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -430,8 +429,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             read_pics(&mut st);
         }
     };
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    xc.close(win);
     match chosen {
         Some(Out::Open(n)) => {
             if let Some(g) = &n.got {

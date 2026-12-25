@@ -224,7 +224,7 @@ pub fn pick(xc: &Xc, shot: &cairo::ImageSurface, p: &Palette) -> Res<Option<(u8,
     let mut cur = (q.root_x as i32, q.root_y as i32);
     let mut drawn = Some(paint(None, cur, true)?);
     let result = loop {
-        let mut ev = xc.conn.wait_for_event()?;
+        let mut ev = xc.wait()?;
         if matches!(ev, Event::MotionNotify(_)) {
             while let Some(next) = xc.conn.poll_for_event()? {
                 ev = next;

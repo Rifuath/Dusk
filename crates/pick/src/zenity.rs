@@ -226,7 +226,7 @@ fn message(xc: Xc, cfg: &Config, z: &Zargs) -> Res<Answer> {
     };
     draw(sel, hover)?;
     let answer = loop {
-        let Some(ev) = xc.mine(xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = xc.mine(xc.wait()?) else { continue };
         let ev = k.clicks(&keymap, ev);
         match ev {
             Event::Expose(_) => {}

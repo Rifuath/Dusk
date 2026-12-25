@@ -449,7 +449,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }

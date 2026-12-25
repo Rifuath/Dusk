@@ -139,7 +139,7 @@ fn panel(xc: &Xc, cfg: &Config, args: &Args) -> Res<Option<Mode>> {
     let mut chosen = None;
     loop {
         let before = (hover, sel);
-        let Some(ev) = k.event(xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(xc, &keymap, xc.wait()?) else { continue };
         match ev {
             Event::Expose(_) => draw(hover, sel)?,
             Event::KeyPress(e) => match keymap.lookup(e.detail, e.state).0 {
@@ -413,7 +413,7 @@ fn select(xc: &Xc, shot: &cairo::ImageSurface, p: &Palette) -> Res<Option<Rect>>
     let mut start: Option<(i16, i16)> = None;
     let mut cur = (0i16, 0i16);
     let result = loop {
-        let mut ev = xc.conn.wait_for_event()?;
+        let mut ev = xc.wait()?;
         // only the newest pointer position matters: skip queued motion
         if matches!(ev, Event::MotionNotify(_)) {
             while let Some(next) = xc.conn.poll_for_event()? {

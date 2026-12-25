@@ -196,7 +196,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
         let xc = xc.clone();
         let tx = tx.clone();
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -304,15 +304,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
             draw(&xc, win, gc, &mut ui)?;
         }
     }
-    xc.conn.ungrab_keyboard(x11rb_time())?;
-    xc.conn.ungrab_pointer(x11rb_time())?;
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    xc.close(win);
     Ok(())
-}
-
-fn x11rb_time() -> u32 {
-    0
 }
 
 /// Keycodes of the Alt (Mod1) and Super (Mod4) keys.
@@ -331,7 +324,8 @@ fn load_async(tx: &Sender<Msg>, kind: Kind, pal: Palette, with_refresh: bool) {
 
 /// Every popup but this one, and the key that opens it.
 fn popups(conf: &str) -> Vec<(&'static Popup, Option<String>)> {
-    groups::all().filter(|p| p.kinds[0] != "apps").map(|p| (p, p.key(conf))).collect()
+    let execs = dusk_core::i3::execs(conf);
+    groups::all().filter(|p| p.kinds[0] != "apps").map(|p| (p, p.key(&execs))).collect()
 }
 
 /// Which apps a tab holds. A search looks through every app you haven't hidden, whatever
@@ -700,7 +694,8 @@ fn choose(ui: &mut Ui, tx: &Sender<Msg>, term: &str, nvidia: bool) -> bool {
         }
     };
     if item.extra == "popup" {
-        return !groups::go(&item.id);
+        groups::go(&item.id);
+        return false;
     }
     if item.extra == "confirm" && ui.confirm.as_deref() != Some(item.label.as_str()) {
         ui.confirm = Some(item.label.clone());

@@ -10,7 +10,6 @@ use chrono::{Datelike, Days, NaiveDate, Timelike};
 use dusk_core::day::{self, Block, NORMAL};
 use dusk_core::ui::{self, BtnKind, Kit, RowState, EDGE, FOOT, INSET, ROW, TABS, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{ctx, glyphs, now, Config, Rgb};
@@ -365,7 +364,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         paint(&cairo::Context::new(&surf)?, &k, &st, h)?;
         xc.put_surface(win, gc, &surf, 0, 0)?;
         xc.conn.flush()?;
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         let last = st.days.len() - 1;
         match ev {
             Event::KeyPress(e) => {
@@ -436,8 +435,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
             _ => {}
         }
     }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    xc.close(win);
     Ok(())
 }
 

@@ -47,6 +47,7 @@ mod updates;
 use dusk_core::x::{fit, units, Rect, Res, Xc};
 use dusk_core::{groups, Config};
 
+#[derive(Default)]
 pub struct Args {
     pub kind: String,
     pub x: Option<i32>,
@@ -66,8 +67,7 @@ pub struct Args {
 
 fn parse_args() -> Option<Args> {
     let mut it = std::env::args().skip(1);
-    let kind = it.next()?;
-    let mut a = Args { kind, x: None, y: None, up: false, mode: None, title: None, text: None, ok: None, icon: None, cmd: None, files: vec![] };
+    let mut a = Args { kind: it.next()?, ..Default::default() };
     while let Some(s) = it.next() {
         match s.as_str() {
             "--x" => a.x = it.next().and_then(|v| v.parse().ok()),
@@ -115,7 +115,7 @@ fn main() {
     }
 }
 
-fn run(args: Args) -> Res<()> {
+fn run(mut args: Args) -> Res<()> {
     // not a popup: just shows or hides the dropdown terminal
     if args.kind == "drop" || args.kind == "dropdown" {
         return drop::run(&Config::load());
@@ -141,60 +141,20 @@ fn run(args: Args) -> Res<()> {
     if args.kind == "now" && args.mode.is_some() {
         return now::headless(&args);
     }
-    // Only one picker at a time: a second invocation closes the first (toggle behaviour). One opened
-    // from another popup takes its place once it's drawn.
-    groups::set_stepping(std::env::args().any(|a| a == "--step"));
-    if !groups::stepping() && single_instance_toggle(&args.kind) {
+    // Storage's search has eight threads: each would keep the memory it's done with to itself.
+    // SAFETY: only sets how many pools there are, before any thread starts.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    // Only one picker at a time: a second invocation closes the first (toggle behaviour).
+    if single_instance_toggle(&args.kind) {
         return Ok(());
     }
-    groups::set_open(groups::find(&args.kind));
-    let cfg = Config::load();
-    dusk_core::x::comfort(&cfg);
-    let xc = Xc::connect()?;
-    let done = match args.kind.as_str() {
-        "calendar" | "cal" | "date" => calendar::run(xc, &cfg, &args),
-        "clock" => panels::run(xc, &cfg, &args),
-        "screenshot" | "shot" => shot::run(xc, &cfg, &args),
-        "quick" | "qs" | "control" => quick::run(xc, &cfg, &args, None),
-        // the bar's Wi-Fi / Bluetooth icons: quick settings, opened on that page
-        "wifi" => quick::run(xc, &cfg, &args, Some("wifi")),
-        "bluetooth" | "bt" => quick::run(xc, &cfg, &args, Some("bluetooth")),
-        "color" | "colour" | "picker" | "eyedropper" => color::run(xc, &cfg),
-        "apps" | "launcher" | "run" => list::run(xc, &cfg, &args, sources::Kind::Apps),
-        "audio" | "sound" => list::run(xc, &cfg, &args, sources::Kind::Audio),
-        "power" => power::run(xc, &cfg, &args),
-        "confirm" => confirm::run(xc, &cfg, &args),
-        "send" | "localsend" => lsend::run(xc, &cfg, &args),
-        // the apps running in the background, with their menus
-        "tray" | "background" => tray::run(xc, &cfg, &args),
-        // files you're carrying somewhere
-        "shelf" => {
-            drop(xc);
-            shelf::run(&cfg, &args)
-        }
-        // screen time
-        "day" => day::run(xc, &cfg, &args),
-        // timers, reminders and what's running (the bar's context pill while something is)
-        "now" | "timer" => now::run(xc, &cfg, &args),
-        // search, install, uninstall; what's installing in the background; "updates" opens it
-        // on the waiting updates and the Arch news
-        "packages" | "pkg" | "install" | "updates" | "update" => packages::run(xc, &cfg, &args),
-        // CPU, memory, GPU, network: graphs and the apps using them (the bar's CPU pill)
-        "monitor" | "system" | "top" | "sys" => monitor::run(xc, &cfg, &args),
-        // what takes the space, what can go, the biggest files (the bar's disk icon)
-        "storage" | "disk" | "clean" | "cleaner" => storage::run(xc, &cfg, &args),
-        // the password vault (Bitwarden, through rbw)
-        "vault" | "passwords" | "pass" => vault::run(xc, &cfg, &args),
-        "emoji" => emoji::run(xc, &cfg, &args),
-        "clip" | "clipboard" => clip::run(xc, &cfg, &args),
-        "windows" | "switch" => switch::run(xc, &cfg, &args),
-        "keys" | "shortcuts" | "help" => keys::run(xc, &cfg, &args),
-        "notes" | "notifications" | "history" => notes::run(xc, &cfg, &args),
-        "ctx" | "context" | "contexts" => ctx::run(xc, &cfg, &args),
-        _ => {
-            eprintln!("{USAGE}");
-            Ok(())
-        }
+    let done = loop {
+        let done = popup(&args);
+        // one opened from another goes on in this program, and takes its place once it's drawn
+        let Some(kind) = groups::next().filter(|_| done.is_ok()) else { break done };
+        groups::write_pidfile(kind);
+        // (the switcher is there to stay: no Alt to let go of)
+        args = Args { kind: kind.into(), mode: (kind == "windows").then(|| "stay".into()), ..Default::default() };
     };
     // closed right after moving a slider: its tone still plays to the end
     // and a brightness or an app's volume on its way arrives
@@ -202,6 +162,59 @@ fn run(args: Args) -> Res<()> {
     sources::finish();
     dusk_core::pulse::finish();
     done
+}
+
+/// Show a popup until it closes.
+fn popup(args: &Args) -> Res<()> {
+    groups::set_open(groups::find(&args.kind));
+    let cfg = Config::load();
+    dusk_core::x::comfort(&cfg);
+    let xc = Xc::connect()?;
+    match args.kind.as_str() {
+        "calendar" | "cal" | "date" => calendar::run(xc, &cfg, args),
+        "clock" => panels::run(xc, &cfg, args),
+        "screenshot" | "shot" => shot::run(xc, &cfg, args),
+        "quick" | "qs" | "control" => quick::run(xc, &cfg, args, None),
+        // the bar's Wi-Fi / Bluetooth icons: quick settings, opened on that page
+        "wifi" => quick::run(xc, &cfg, args, Some("wifi")),
+        "bluetooth" | "bt" => quick::run(xc, &cfg, args, Some("bluetooth")),
+        "color" | "colour" | "picker" | "eyedropper" => color::run(xc, &cfg),
+        "apps" | "launcher" | "run" => list::run(xc, &cfg, args, sources::Kind::Apps),
+        "audio" | "sound" => list::run(xc, &cfg, args, sources::Kind::Audio),
+        "power" => power::run(xc, &cfg, args),
+        "confirm" => confirm::run(xc, &cfg, args),
+        "send" | "localsend" => lsend::run(xc, &cfg, args),
+        // the apps running in the background, with their menus
+        "tray" | "background" => tray::run(xc, &cfg, args),
+        // files you're carrying somewhere
+        "shelf" => {
+            drop(xc);
+            shelf::run(&cfg, args)
+        }
+        // screen time
+        "day" => day::run(xc, &cfg, args),
+        // timers, reminders and what's running (the bar's context pill while something is)
+        "now" | "timer" => now::run(xc, &cfg, args),
+        // search, install, uninstall; what's installing in the background; "updates" opens it
+        // on the waiting updates and the Arch news
+        "packages" | "pkg" | "install" | "updates" | "update" => packages::run(xc, &cfg, args),
+        // CPU, memory, GPU, network: graphs and the apps using them (the bar's CPU pill)
+        "monitor" | "system" | "top" | "sys" => monitor::run(xc, &cfg, args),
+        // what takes the space, what can go, the biggest files (the bar's disk icon)
+        "storage" | "disk" | "clean" | "cleaner" => storage::run(xc, &cfg, args),
+        // the password vault (Bitwarden, through rbw)
+        "vault" | "passwords" | "pass" => vault::run(xc, &cfg, args),
+        "emoji" => emoji::run(xc, &cfg, args),
+        "clip" | "clipboard" => clip::run(xc, &cfg, args),
+        "windows" | "switch" => switch::run(xc, &cfg, args),
+        "keys" | "shortcuts" | "help" => keys::run(xc, &cfg, args),
+        "notes" | "notifications" | "history" => notes::run(xc, &cfg, args),
+        "ctx" | "context" | "contexts" => ctx::run(xc, &cfg, args),
+        _ => {
+            eprintln!("{USAGE}");
+            Ok(())
+        }
+    }
 }
 
 /// Close the focused window (i3's `kill`, the polite close) without the app opening its menu

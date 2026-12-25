@@ -13,7 +13,6 @@
 
 use crate::clipdata::{self as data, Entry, Kind};
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
@@ -226,7 +225,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let half = (LIST_H / STEP / 2.0).max(1.0) as isize;
     let chosen = loop {
         let before = (st.sel, st.scroll, st.query.clone(), st.searching, st.hover, st.all.len(), st.note.clone());
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         match ev {
             Event::Expose(e) if e.count == 0 => draw(&st)?,
             Event::KeyPress(e) => {
@@ -314,8 +313,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             draw(&st)?;
         }
     };
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    xc.close(win);
     if let Some(e) = chosen {
         copy_back(&e);
     }

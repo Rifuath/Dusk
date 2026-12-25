@@ -1008,7 +1008,7 @@ pub fn pick(xc: Xc, cfg: &Config, opts: Opts) -> Res<Option<Vec<PathBuf>>> {
     };
     put(&st, hov)?;
     let result = loop {
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         let flow = match ev {
             Event::Expose(_) => Flow::Stay,
             Event::KeyPress(e) => {

@@ -16,7 +16,6 @@
 
 use crate::keyparse::{self, Group, Row};
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::groups;
 use dusk_core::ui::{self, FieldState, Kit, RowState, FOOT, TOP};
@@ -68,6 +67,18 @@ struct State {
     scroll: f64,
 }
 
+/// The shortcuts' tab: a column's keys, words and width, how many columns, its size, and the
+/// height that scrolls.
+struct Lay {
+    key_w: f64,
+    desc_w: f64,
+    col_w: f64,
+    cols: usize,
+    w: f64,
+    h: f64,
+    view_h: f64,
+}
+
 /// A popup in the first tab: what it is, its key, and where it's drawn (x, y, width).
 struct Cell {
     popup: &'static groups::Popup,
@@ -93,15 +104,16 @@ impl Cell {
 /// Every popup in its place: a column for each group, then the strip.
 fn cells(cr: &cairo::Context, k: &Kit, conf: &str) -> Vec<Cell> {
     let col = (W - PAD * 2.0) / groups::GROUPS.len() as f64;
+    let execs = dusk_core::i3::execs(conf);
     let mut v = vec![];
     for (g, group) in groups::GROUPS.iter().enumerate() {
         for (i, popup) in group.popups.iter().enumerate() {
-            v.push(Cell { popup, key: popup.key(conf), x: PAD + g as f64 * col, y: BODY + 26.0 + i as f64 * CELL_H, w: col - 8.0, alone: false });
+            v.push(Cell { popup, key: popup.key(&execs), x: PAD + g as f64 * col, y: BODY + 26.0 + i as f64 * CELL_H, w: col - 8.0, alone: false });
         }
     }
     let mut x = PAD + 12.0 + k.sb.measure(cr, "ON THEIR OWN").0 + 14.0;
     for popup in &groups::ALONE {
-        let mut c = Cell { popup, key: popup.key(conf), x, y: ALONE_Y + (ALONE_H - CELL_H) / 2.0, w: 0.0, alone: true };
+        let mut c = Cell { popup, key: popup.key(&execs), x, y: ALONE_Y + (ALONE_H - CELL_H) / 2.0, w: 0.0, alone: true };
         c.w = 8.0 + k.key_w(cr, c.chip()) + 7.0 + k.sb.measure(cr, popup.name).0 + 8.0;
         x += c.w + 4.0;
         v.push(c);
@@ -223,29 +235,27 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let k = Kit::new(cfg);
     let p = &k.p;
 
-    // measure once on a scratch surface
     let cr = cairo::Context::new(x::new_surface(1, 1))?;
     let cells = cells(&cr, &k, &conf);
-    let (key_w, desc_w) = {
+    let mon = xc.pointer_monitor();
+    let content_for = |gs: &[Group], c: usize| columns(gs, c).iter().map(|c| col_height(c)).fold(0.0, f64::max);
+    let top = BODY;
+    // the shortcuts' tab, measured the first time it's opened: there are many
+    let lay = std::cell::LazyCell::new(|| {
         let rows = groups.iter().flat_map(|g| g.rows.iter());
         let kw = rows.clone().map(|r| keys_width(&cr, &k, r)).fold(0.0, f64::max);
         let dw = rows.map(|r| k.f.measure(&cr, &r.desc).0).fold(0.0, f64::max).min(MAX_DESC);
-        (kw.max(80.0), dw.max(120.0))
-    };
-    let col_w = key_w + KEY_GAP + desc_w;
-
-    let mon = xc.pointer_monitor();
-    let width_for = |c: usize| PAD * 2.0 + c as f64 * col_w + (c - 1) as f64 * COL_GAP;
-    let content_for = |gs: &[Group], c: usize| columns(gs, c).iter().map(|c| col_height(c)).fold(0.0, f64::max);
-    let top = BODY;
-    let max_h = (mon.h as f64 * 0.85).floor();
-    let max_cols = (1..=4).filter(|&c| width_for(c) <= mon.w as f64 - 60.0).max().unwrap_or(1);
-    // fewest columns that fit the height; otherwise as many as fit the width, and it scrolls
-    let cols = (1..=max_cols).find(|&c| top + content_for(&groups, c) + 12.0 + FOOT <= max_h).unwrap_or(max_cols);
-    let w = width_for(cols).max(560.0);
-    let h = (top + content_for(&groups, cols) + 12.0 + FOOT).clamp(260.0, max_h);
-    let view_h = h - top - 12.0 - FOOT;
-    let size = |st: &State| if st.shortcuts { (w, h) } else { (W, H) };
+        let (key_w, desc_w) = (kw.max(80.0), dw.max(120.0));
+        let col_w = key_w + KEY_GAP + desc_w;
+        let width_for = |c: usize| PAD * 2.0 + c as f64 * col_w + (c - 1) as f64 * COL_GAP;
+        let max_h = (mon.h as f64 * 0.85).floor();
+        let max_cols = (1..=4).filter(|&c| width_for(c) <= mon.w as f64 - 60.0).max().unwrap_or(1);
+        // fewest columns that fit the height; otherwise as many as fit the width, and it scrolls
+        let cols = (1..=max_cols).find(|&c| top + content_for(&groups, c) + 12.0 + FOOT <= max_h).unwrap_or(max_cols);
+        let h = (top + content_for(&groups, cols) + 12.0 + FOOT).clamp(260.0, max_h);
+        Lay { key_w, desc_w, col_w, cols, w: width_for(cols).max(560.0), h, view_h: h - top - 12.0 - FOOT }
+    });
+    let size = |st: &State| if st.shortcuts { (lay.w, lay.h) } else { (W, H) };
     let at = |st: &State| crate::place(&xc, cfg, args, size(st).0 as u16, size(st).1 as u16);
     let mut st = State::default();
     let (win, gc) = xc.popup(at(&st), "dusk keys")?;
@@ -266,7 +276,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     };
     let max_scroll = |query: &str| -> f64 {
         let shown = filtered(query);
-        (content_for(&shown, cols.min(shown.len().max(1))) - view_h).max(0.0)
+        (content_for(&shown, lay.cols.min(shown.len().max(1))) - lay.view_h).max(0.0)
     };
 
     let draw = |st: &State| -> Res<()> {
@@ -280,6 +290,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             draw_top(&cr, &k, W, st, "Press a letter, or / to search");
             draw_popups(&cr, &k, &cells, st);
         } else {
+            let Lay { key_w, desc_w, col_w, cols, w, h, view_h } = *lay;
             let cr = cairo::Context::new(&surf)?;
             let n: usize = groups.iter().map(|g| g.rows.len()).sum();
             draw_top(&cr, &k, w, st, &format!("{n} shortcuts, as i3 has them now"));
@@ -330,11 +341,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     loop {
         let before = st.clone();
         let mut open = None;
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         match ev {
             Event::Expose(e) if e.count == 0 => draw(&st)?,
             Event::KeyPress(e) => {
                 let (key, ctrl) = keymap.lookup(e.detail, e.state);
+                let view_h = if st.shortcuts { lay.view_h } else { 0.0 };
                 let half = (view_h / 2.0).max(ROW_H);
                 match (key, ctrl) {
                     (Key::Tab, _) => {
@@ -423,11 +435,12 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             // (this popup's own row: its other tab)
             if c.popup.kinds.contains(&"keys") {
                 (st.shortcuts, st.scroll) = (true, 0.0);
-            } else if groups::go(c.popup.kinds[0]) {
+            } else {
+                groups::go(c.popup.kinds[0]);
                 break;
             }
         }
-        st.scroll = st.scroll.clamp(0.0, max_scroll(&st.query));
+        st.scroll = if st.shortcuts { st.scroll.clamp(0.0, max_scroll(&st.query)) } else { 0.0 };
         if st.shortcuts != before.shortcuts {
             xc.resize(win, at(&st))?;
         }
@@ -435,8 +448,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             draw(&st)?;
         }
     }
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    xc.close(win);
     Ok(())
 }
 

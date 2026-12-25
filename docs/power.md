@@ -27,6 +27,8 @@
   thread from its pool stays behind waking twice a second (bar, notifications, password
   agent).
 - **Pickers are short-lived processes.** They exit when you close them, so they cost nothing.
+  One opened from another (`Ctrl+L`, `Super+/`) goes on in the same process, with the fonts it has
+  already loaded.
   The clipboard recorder sleeps until X reports a new copy, and night light / battery checks ride
   on the bar's once-a-minute wake-up.
   The volume/brightness popup is the same: it only exists for 1.5 s after a key press. While

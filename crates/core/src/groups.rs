@@ -4,7 +4,6 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::process::{exit, Command};
 
 pub struct Popup {
     /// What `dusk-pick` calls it; the first is the one to use.
@@ -19,11 +18,11 @@ pub struct Popup {
 }
 
 impl Popup {
-    /// The key that opens it in this i3 config ("Super+Shift+D").
-    pub fn key(&self, conf: &str) -> Option<String> {
-        let own = self.kinds.iter().find_map(|k| crate::i3::key_of(conf, &format!("dusk-pick {k}")));
+    /// The key that opens it, of those in i3's config (`i3::execs`): "Super+Shift+D".
+    pub fn key(&self, execs: &[(String, String)]) -> Option<String> {
+        let own = self.kinds.iter().find_map(|k| crate::i3::key_of(execs, &format!("dusk-pick {k}")));
         // (that key goes to the newest notification first, if one is on screen)
-        own.or_else(|| self.kinds.contains(&"notes").then(|| crate::i3::key_of(conf, "dusk-notify focus")).flatten())
+        own.or_else(|| self.kinds.contains(&"notes").then(|| crate::i3::key_of(execs, "dusk-notify focus")).flatten())
     }
 }
 
@@ -116,7 +115,7 @@ pub fn line(g: usize) -> f64 {
 
 thread_local! {
     static OPEN: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-    static STEP: Cell<bool> = const { Cell::new(false) };
+    static NEXT: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// The grouped popup this program is showing. The bar never sets it, nor do the popups that
@@ -148,58 +147,31 @@ pub fn write_pidfile(kind: &str) {
     let _ = std::fs::write(pidfile(), format!("{} {kind}", std::process::id()));
 }
 
-/// This popup was opened from another one (`dusk-pick KIND --step`), which stays, with the
-/// keyboard, until this one has drawn itself (`arrived`).
-pub fn stepping() -> bool {
-    STEP.get()
-}
-
-pub fn set_stepping(on: bool) {
-    STEP.set(on);
-}
-
-/// Take the place of the popup this one was opened from. If yet another was opened in between,
-/// that one stays and this one goes.
-pub fn arrived(kind: &str) {
-    if !STEP.replace(false) {
-        return;
-    }
-    match showing() {
-        Some((pid, _)) if pid == std::os::unix::process::parent_id() => {
-            write_pidfile(kind);
-            let _ = Command::new("kill").arg(pid.to_string()).status();
-        }
-        Some(_) => exit(0),
-        None => write_pidfile(kind),
+/// Open popup `kind` in this one's place: the one that's showing closes now, and this program goes
+/// on with the next (its fonts are there already).
+pub fn go(kind: &str) {
+    let kind = all().map(|p| p.kinds[0]).find(|k| *k == kind);
+    match kind {
+        // (these take a picture of the screen: not with this popup still on it)
+        Some("screenshot" | "color") => crate::sys::spawn(&format!("sh -c 'sleep 0.1; exec dusk-pick {}'", kind.unwrap_or_default())),
+        _ => NEXT.set(kind),
     }
 }
 
-/// Open popup `kind` in this one's place. Comes back only when it had nothing to show.
-pub fn step(kind: &str) {
-    let Ok(mut child) = Command::new("dusk-pick").args([kind, "--step"]).spawn() else { return };
-    // it ends this one; 5 s is for a slow disk
-    for _ in 0..500 {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+/// Is `cmd` just a popup? Then it comes in this one's place, as `go` does.
+pub fn opens(cmd: &str) -> bool {
+    let kind = cmd.strip_prefix("dusk-pick ").filter(|k| all().any(|p| p.kinds[0] == *k));
+    kind.inspect(|k| go(k)).is_some()
 }
 
-/// Open popup `kind` from the one that's showing. True: that one should close now, the new one
-/// stands alone and comes after it.
-pub fn go(kind: &str) -> bool {
-    if find(kind).is_some() {
-        step(kind);
-        return false;
-    }
-    // (the switcher is opened to stay: there's no Alt to let go of)
-    let stay = if kind == "windows" { " --mode stay" } else { "" };
-    // (the colour picker takes a picture of the screen: not with this popup still on it)
-    crate::sys::spawn(&format!("sh -c 'sleep 0.1; exec dusk-pick {kind}{stay}'"));
-    true
+/// Is another popup coming in this one's place?
+pub fn leaving() -> bool {
+    NEXT.get().is_some()
+}
+
+/// That one, once.
+pub fn next() -> Option<&'static str> {
+    NEXT.take()
 }
 
 #[cfg(test)]
@@ -221,6 +193,18 @@ mod tests {
     }
 
     #[test]
+    fn one_popup_opens_another() {
+        go("storage");
+        assert!(leaving());
+        assert_eq!((next(), next()), (Some("storage"), None));
+        assert!(opens("dusk-pick vault") && next() == Some("vault"));
+        // not a popup, or one with more to say: that's run as it is
+        for cmd in ["loginctl lock-session", "dusk", "dusk-pick screenshot --mode area", "dusk-pick ctx --mode start --cmd 'a/b'"] {
+            assert!(!opens(cmd) && !leaving(), "{cmd}");
+        }
+    }
+
+    #[test]
     fn each_popup_has_its_own_letter() {
         let letters: Vec<&str> = all().map(|p| p.letter).filter(|l| !l.is_empty()).collect();
         for (i, l) in letters.iter().enumerate() {
@@ -229,7 +213,7 @@ mod tests {
         }
         assert_eq!(letters.len(), all().count() - 3);
         let conf = "bindsym Mod4+Shift+d exec --no-startup-id dusk-pick storage\nbindsym Mod4+g exec --no-startup-id dusk-notify focus\nbindsym Mod4+Shift+n exec dusk-pick wifi";
-        let key = |k: &str| all().find(|p| p.kinds[0] == k).unwrap().key(conf);
+        let key = |k: &str| all().find(|p| p.kinds[0] == k).unwrap().key(&crate::i3::execs(conf));
         assert_eq!(key("storage").as_deref(), Some("Super+Shift+D"));
         assert_eq!(key("notes").as_deref(), Some("Super+G"));
         assert_eq!(key("send"), None);

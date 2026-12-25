@@ -975,7 +975,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         } else {
-            Some(xc.conn.wait_for_event()?)
+            Some(xc.wait()?)
         };
         let Some(ev) = ev else {
             draw(&xc, win, gc, &mut st, &kit, h)?;
@@ -1044,8 +1044,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         }
         draw(&xc, win, gc, &mut st, &kit, h)?;
     }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    xc.close(win);
     if let Some(f) = then {
         f();
     }
@@ -1793,7 +1792,7 @@ pub fn ask_label(xc: &Xc, cfg: &Config, session: &str, shot: &cairo::ImageSurfac
     draw(&typed)?;
     let mut name = None;
     loop {
-        let Some(ev) = k.event(xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(xc, &keymap, xc.wait()?) else { continue };
         match ev {
             Event::Expose(_) => {}
             Event::KeyPress(e) => {

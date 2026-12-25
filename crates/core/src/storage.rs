@@ -141,16 +141,16 @@ struct Haul {
 }
 
 /// Walk `root` (not into other filesystems, not along symlinks). `progress` hears the count
-/// of files so far, after each folder.
-pub fn scan(root: &Path, progress: &mut dyn FnMut(u64)) -> Scan {
+/// of files so far, after each folder. None: `go_on` said to stop.
+pub fn scan(root: &Path, progress: &mut dyn FnMut(u64), go_on: &(dyn Fn() -> bool + Sync)) -> Option<Scan> {
     let dev = std::fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
     let todo = Mutex::new(Todo { dirs: vec![(root.to_path_buf(), 0, 0)], busy: 0, next: 1 });
     let (wake, count) = (Condvar::new(), AtomicU64::new(0));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(THREADS);
     let mut all = Haul::default();
     std::thread::scope(|sc| {
-        let more: Vec<_> = (1..threads).map(|_| sc.spawn(|| work(dev, &todo, &wake, &count, &mut |_| {}))).collect();
-        all = work(dev, &todo, &wake, &count, progress);
+        let more: Vec<_> = (1..threads).map(|_| sc.spawn(|| work(dev, &todo, &wake, &count, &mut |_| {}, go_on))).collect();
+        all = work(dev, &todo, &wake, &count, progress, go_on);
         for t in more {
             let p = t.join().expect("a storage thread");
             all.dirs.extend(p.dirs);
@@ -158,14 +158,14 @@ pub fn scan(root: &Path, progress: &mut dyn FnMut(u64)) -> Scan {
             all.tagged.extend(p.tagged);
         }
     });
-    let s = add_up(root, all, count.into_inner());
+    let s = go_on().then(|| add_up(root, all, count.into_inner()));
     // SAFETY: gives the threads' freed memory back to the system; no arguments that matter.
     unsafe { libc::malloc_trim(0) };
     s
 }
 
 /// One thread: look in folders until there are none left.
-fn work(dev: u64, todo: &Mutex<Todo>, wake: &Condvar, count: &AtomicU64, progress: &mut dyn FnMut(u64)) -> Haul {
+fn work(dev: u64, todo: &Mutex<Todo>, wake: &Condvar, count: &AtomicU64, progress: &mut dyn FnMut(u64), go_on: &(dyn Fn() -> bool + Sync)) -> Haul {
     let mut haul = Haul::default();
     let mut subs = vec![];
     loop {
@@ -186,6 +186,10 @@ fn work(dev: u64, todo: &Mutex<Todo>, wake: &Condvar, count: &AtomicU64, progres
         progress(count.fetch_add(n, Relaxed) + n);
         let mut t = todo.lock().unwrap();
         t.busy -= 1;
+        if !go_on() {
+            t.dirs.clear();
+            subs.clear();
+        }
         let new = subs.len();
         for p in subs.drain(..) {
             let n = t.next;
@@ -272,14 +276,15 @@ fn repo(p: &Path) -> Option<&Path> {
 }
 
 /// Of the files that are as long as another, those that are the same to the last byte: the
-/// oldest first in each set, and the set with the most to win first. Reads them all.
-pub fn copies(alike: &[Vec<BigFile>]) -> Vec<Vec<BigFile>> {
+/// oldest first in each set, and the set with the most to win first. Reads them all, until `go_on`
+/// says to stop.
+pub fn copies(alike: &[Vec<BigFile>], go_on: &dyn Fn() -> bool) -> Vec<Vec<BigFile>> {
     let mut all: Vec<Vec<BigFile>> = vec![];
     for g in alike {
         let mut sets: Vec<Vec<BigFile>> = vec![];
         for f in g {
             // one that can't be read isn't a copy of anything
-            match sets.iter_mut().find(|s| same(&s[0].path, &f.path).unwrap_or(false)) {
+            match sets.iter_mut().find(|s| same(&s[0].path, &f.path, go_on).unwrap_or(false)) {
                 Some(s) => s.push(f.clone()),
                 None => sets.push(vec![f.clone()]),
             }
@@ -295,7 +300,7 @@ pub fn to_win(set: &[BigFile]) -> u64 {
     set.iter().skip(1).map(|f| f.size).sum()
 }
 
-fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+fn same(a: &Path, b: &Path, go_on: &dyn Fn() -> bool) -> std::io::Result<bool> {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
     // looking doesn't count as using it
     let open = |p| std::fs::File::options().read(true).custom_flags(libc::O_NOATIME).open(p);
@@ -307,7 +312,7 @@ fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
             return Ok(b.read(&mut y)? == 0);
         }
         b.read_exact(&mut y[..n])?;
-        if x[..n] != y[..n] {
+        if x[..n] != y[..n] || !go_on() {
             return Ok(false);
         }
     }
@@ -907,7 +912,7 @@ mod tests {
         std::fs::write(d.join("proj/target/debug/big"), vec![1u8; 2_000_000]).unwrap();
         std::fs::write(d.join("proj/target/release/app"), vec![1u8; 1_500_000]).unwrap();
         std::fs::hard_link(d.join("proj/target/debug/big"), d.join("proj/target/debug/big-link")).unwrap();
-        let s = scan(&d, &mut |_| {});
+        let s = scan(&d, &mut |_| {}, &|| true).unwrap();
         assert_eq!(s.builds, [d.join("proj/target")]);
         let debug = s.root.find(Path::new("proj/target/debug")).unwrap().size;
         assert!((2_000_000..2_100_000).contains(&debug), "hard link counted once: {debug}");
@@ -966,7 +971,7 @@ mod tests {
             let f = std::fs::File::options().write(true).open(d.join("app/dist/arch/target").join(p)).unwrap();
             f.set_times(std::fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
         }
-        let s = scan(&d, &mut |_| {});
+        let s = scan(&d, &mut |_| {}, &|| true).unwrap();
         assert_eq!(s.builds, [d.join("app/dist/arch/target"), d.join("app/out")]);
         let v: Vec<Part> = parts(&s).into_iter().filter(|p| p.of == "rust").collect();
         let is: Vec<_> = v.iter().map(|p| (p.name.as_str(), p.kind, p.on, p.again)).collect();
@@ -1007,7 +1012,7 @@ mod tests {
         std::fs::write(d.join("tiny/x/note"), vec![1u8; 9_000]).unwrap();
         // the same answer every time, whichever thread got there first
         for _ in 0..20 {
-            let s = scan(&d, &mut |_| {});
+            let s = scan(&d, &mut |_| {}, &|| true).unwrap();
             assert_eq!(s.root.dirs.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["a", "b"], "biggest first, the small one folded");
             assert_eq!(s.root.at(&["a".into()]).unwrap().files[0].0, "film", "a linked file is at the first of its paths");
             let deep = s.root.at(&["b".into(), "deep".into()]).unwrap();
@@ -1046,7 +1051,7 @@ mod tests {
         let before = kb("VmRSS:");
         let t = std::time::Instant::now();
         let rest = std::thread::spawn(|| cleaners().iter().for_each(|c| drop(measure(c.id))));
-        let mut s = scan(&home(), &mut |_| {});
+        let mut s = scan(&home(), &mut |_| {}, &|| true).unwrap();
         let walked = t.elapsed();
         // the sizes kept, and compared with a week ago's
         let (d, t2) = (std::env::temp_dir().join(format!("dusk-storage-cost-{}", std::process::id())), std::time::Instant::now());
@@ -1062,7 +1067,7 @@ mod tests {
         let took = t.elapsed();
         println!("{} bytes, {} files, walk {walked:.2?}, all {took:.2?}, memory +{} KB, peak +{} KB", s.root.size, s.files, kb("VmRSS:") - before, kb("VmHWM:") - before);
         let t = std::time::Instant::now();
-        let (n, same) = (s.alike.iter().map(Vec::len).sum::<usize>(), copies(&s.alike));
+        let (n, same) = (s.alike.iter().map(Vec::len).sum::<usize>(), copies(&s.alike, &|| true));
         println!("{n} files as long as another, compared in {:.2?}, peak +{} KB", t.elapsed(), kb("VmHWM:") - before);
         for set in same {
             println!("{} to win: {:?}", human(to_win(&set)), set.iter().map(|f| &f.path).collect::<Vec<_>>());
@@ -1114,9 +1119,9 @@ mod tests {
         // one file with two names isn't a copy: it takes its space once
         std::fs::hard_link(d.join("Videos/a"), d.join("Videos/z")).unwrap();
         std::fs::File::options().write(true).open(d.join("Videos/a")).unwrap().set_modified(old).unwrap();
-        let s = scan(&d, &mut |_| {});
+        let s = scan(&d, &mut |_| {}, &|| true).unwrap();
         assert_eq!(s.alike.iter().map(Vec::len).collect::<Vec<_>>(), [4], "b is as long, but isn't the same; not the hidden one, nor what a build needs");
-        let v = copies(&s.alike);
+        let v = copies(&s.alike, &|| true);
         let is: Vec<Vec<_>> = v.iter().map(|g| g.iter().map(|f| f.path.strip_prefix(&d).unwrap().to_str().unwrap()).collect()).collect();
         assert_eq!(is.len(), 1);
         assert_eq!(is[0][0], "Videos/a", "the oldest first");

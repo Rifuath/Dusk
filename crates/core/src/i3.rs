@@ -250,7 +250,7 @@ pub fn windows_mru(tree: &Value) -> Vec<(WinInfo, String)> {
 }
 
 /// The `exec` bindings of this config: (key, command), with `$vars` filled in. Modes are skipped.
-fn execs(conf: &str) -> Vec<(String, String)> {
+pub fn execs(conf: &str) -> Vec<(String, String)> {
     let mut vars: Vec<(&str, &str)> = conf.lines().filter_map(|l| l.trim().strip_prefix("set ")?.trim().split_once(char::is_whitespace)).map(|(k, v)| (k, v.trim())).collect();
     vars.sort_by_key(|(k, _)| std::cmp::Reverse(k.len())); // $mod before $m
     let subst = |s: &str| vars.iter().fold(s.to_string(), |s, (k, v)| s.replace(k, v));
@@ -286,10 +286,10 @@ pub fn exec_bound(conf: &str, sym: u32, mods: u16) -> Option<String> {
     })
 }
 
-/// The key that runs `cmd` in this config, the first if there are more: "Super+Shift+D".
-pub fn key_of(conf: &str, cmd: &str) -> Option<String> {
+/// The key that runs `cmd`, the first of these (`execs`) if there are more: "Super+Shift+D".
+pub fn key_of(execs: &[(String, String)], cmd: &str) -> Option<String> {
     let runs = |c: &str| c.trim_start_matches("exec").trim_start().trim_start_matches("--no-startup-id").trim() == cmd;
-    execs(conf).into_iter().find(|(_, c)| runs(c)).map(|(key, _)| chips(&key).join("+"))
+    execs.iter().find(|(_, c)| runs(c)).map(|(key, _)| chips(key).join("+"))
 }
 
 /// "Mod4+Shift+h" → ["Super", "Shift", "H"]
@@ -360,9 +360,9 @@ mod bound_tests {
         assert_eq!(exec_bound(c, 0xff0d, 64).as_deref(), Some("exec kitty"));
         assert_eq!(exec_bound(c, 'h' as u32, 64), None); // not an exec
         assert_eq!(exec_bound(c, 'x' as u32, 64), None); // inside a mode
-        assert_eq!(key_of(c, "dusk-pick clip").as_deref(), Some("Super+Shift+V"));
-        assert_eq!(key_of(c, "dusk-pick quick").as_deref(), Some("Super+O"));
-        assert_eq!(key_of(c, "kitty").as_deref(), Some("Super+Enter"));
-        assert_eq!(key_of(c, "nope"), None); // inside a mode
+        assert_eq!(key_of(&super::execs(c), "dusk-pick clip").as_deref(), Some("Super+Shift+V"));
+        assert_eq!(key_of(&super::execs(c), "dusk-pick quick").as_deref(), Some("Super+O"));
+        assert_eq!(key_of(&super::execs(c), "kitty").as_deref(), Some("Super+Enter"));
+        assert_eq!(key_of(&super::execs(c), "nope"), None); // inside a mode
     }
 }

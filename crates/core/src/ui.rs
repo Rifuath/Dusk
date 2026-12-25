@@ -14,7 +14,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, CreateGCAux, KeyPressEvent, KEY_PRESS_EVENT};
+use x11rb::protocol::xproto::{ButtonPressEvent, ConnectionExt as _, CreateGCAux, KeyPressEvent, BUTTON_PRESS_EVENT, KEY_PRESS_EVENT};
 use x11rb::protocol::Event;
 
 /// Where text, buttons, fields and tiles start and end.
@@ -147,6 +147,8 @@ pub struct Kit {
     framed: Cell<(f64, Rgb)>,
     names: RefCell<Vec<(f64, f64)>>,
     over: Cell<Option<usize>>,
+    /// The popup has been on the screen.
+    shown: Cell<bool>,
 }
 
 /// "All keys", while it's open.
@@ -333,6 +335,7 @@ impl Kit {
             framed: Cell::new((0.0, p.lavender)),
             names: RefCell::default(),
             over: Cell::default(),
+            shown: Cell::default(),
             f,
             p,
         }
@@ -430,33 +433,26 @@ impl Kit {
     /// picture, which starts under the line.
     pub fn on_line(&self, xc: &Xc, keymap: &Keymap, ev: Event) -> Option<Event> {
         let mut ev = xc.mine(ev)?;
-        let Some((g, at)) = groups::open() else { return Some(ev) };
         let win = xc.grabbed.load(Relaxed);
+        if matches!(&ev, Event::Expose(e) if e.window == win) {
+            if let Some(at) = groups::open() {
+                let _ = self.show_line(xc, at);
+            }
+            // it's all there: now the popup it was opened from can go
+            xc.arrived();
+            // (the popup drew itself as it opened)
+            if !self.shown.replace(true) {
+                return None;
+            }
+        }
+        let Some((g, at)) = groups::open() else { return Some(ev) };
         let n = groups::GROUPS[g].popups.len();
-        let step = |to: usize| {
-            if to != at {
-                groups::step(groups::GROUPS[g].popups[to].kinds[0]);
-            }
-        };
         let line = groups::line(g) as i16;
+        let mut to = at;
         match &mut ev {
-            Event::Expose(e) if e.window == win => {
-                let _ = self.show_line(xc, (g, at));
-                if groups::stepping() {
-                    // it's all there: now the popup it was opened from can go
-                    groups::arrived(&std::env::args().nth(1).unwrap_or_default());
-                    let _ = xc.grab(win);
-                }
-            }
             Event::KeyPress(e) if line > 0 => match keymap.lookup(e.detail, e.state) {
-                (Key::Char('l'), true) => {
-                    step((at + 1) % n);
-                    return None;
-                }
-                (Key::Char('h'), true) => {
-                    step((at + n - 1) % n);
-                    return None;
-                }
+                (Key::Char('l'), true) => to = (at + 1) % n,
+                (Key::Char('h'), true) => to = (at + n - 1) % n,
                 _ => {}
             },
             Event::MotionNotify(e) if e.event == win => {
@@ -468,15 +464,20 @@ impl Kit {
             }
             Event::ButtonPress(e) if e.event == win => {
                 if (0..line).contains(&e.event_y) && e.event_x >= 0 && (e.event_x as f64) < self.framed.get().0 {
-                    if let (1, Some(i)) = (e.detail, self.name_at(e.event_x, e.event_y)) {
-                        step(i);
+                    match (e.detail, self.name_at(e.event_x, e.event_y)) {
+                        (1, Some(i)) if i != at => to = i,
+                        _ => return None,
                     }
-                    return None;
                 }
                 e.event_y -= line;
             }
             Event::ButtonRelease(e) if e.event == win => e.event_y -= line,
             _ => {}
+        }
+        if to != at {
+            groups::go(groups::GROUPS[g].popups[to].kinds[0]);
+            // a click outside it: every popup closes on that
+            return Some(Event::ButtonPress(ButtonPressEvent { response_type: BUTTON_PRESS_EVENT, detail: 1, event: win, event_x: -1, event_y: -1, same_screen: true, ..Default::default() }));
         }
         Some(ev)
     }

@@ -33,7 +33,7 @@ use dusk_core::x::x11rb::protocol::xproto::*;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, FieldState, Glide, Kit, FRAME, RowState, EDGE, FOOT, INSET, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
-use dusk_core::{msi, gpu, sys, Config, Palette, Rgb};
+use dusk_core::{groups, msi, gpu, sys, Config, Palette, Rgb};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -466,7 +466,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, page: Option<&str>) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -736,10 +736,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, page: Option<&str>) -> Res<()> {
         }
     }
 
-    xc.conn.ungrab_keyboard(0u32)?;
-    xc.conn.ungrab_pointer(0u32)?;
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    let after = after.filter(|c| !groups::opens(c));
+    xc.close(win);
     if st.hsp.dirty {
         // closed right after moving the slider
         let _ = hotspot::set_limit(st.hsp.limit);

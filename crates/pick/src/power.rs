@@ -153,7 +153,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(sel, armed)?;
     let mut run_cmd = None;
     loop {
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         let before = (sel, armed);
         match ev {
             Event::Expose(_) => draw(sel, armed)?,

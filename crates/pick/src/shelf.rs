@@ -553,7 +553,7 @@ fn drag(k: &Kit, what: &[Item]) -> Res<bool> {
     {
         let xc = xc.clone();
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(e).is_err() {
                     break;
                 }
@@ -684,7 +684,7 @@ fn show(cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, 
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -752,6 +752,10 @@ fn show(cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, 
             Event::ButtonPress(e) => {
                 let (px, py) = (e.event_x as f64, e.event_y as f64);
                 if px < 0.0 || py < 0.0 || px > W || py > h {
+                    // (the next popup waits until everything is moved)
+                    if st.busy && groups::next().is_some() {
+                        continue;
+                    }
                     break After::Close; // click outside closes
                 }
                 let on = |b: (f64, f64, f64, f64)| (b.0..b.0 + b.2).contains(&px) && (b.1..b.1 + b.3).contains(&py);
@@ -877,8 +881,7 @@ fn show(cfg: &Config, args: &Args, k: &Kit, st: &mut St, go: Option<(Vec<Item>, 
             _ => {}
         }
     };
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    xc.close(win);
     // closed during a move: it still finishes, and the shelf knows
     while st.busy {
         match rx.recv() {

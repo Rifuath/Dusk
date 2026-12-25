@@ -216,7 +216,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     draw(sel, hover, &menu, armed, &note, h)?;
     let kit = &k;
     loop {
-        let Some(ev) = kit.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = kit.event(&xc, &keymap, xc.wait()?) else { continue };
         let before_h = h;
         let mut open_menu: Option<usize> = None;
         note = None;

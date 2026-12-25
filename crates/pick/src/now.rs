@@ -15,10 +15,9 @@ use dusk_core::ctx::{self, Upcoming};
 use dusk_core::now::{self, Kind, Plan, Transfer};
 use dusk_core::ui::{self, BtnKind, FieldState, Kit, Moment, RowState, EDGE, FIELD, FOOT, HERO, INSET, ROW, ROW1, STRIP, TOP};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::x::{self, Key, Keymap, Res, Xc};
-use dusk_core::{sys, Config, Rgb};
+use dusk_core::{groups, sys, Config, Rgb};
 use dusk_pkg::Job;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
@@ -589,7 +588,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     {
         let xc = xc.clone();
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(e).is_err() {
                     break;
                 }
@@ -785,8 +784,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         st.refresh();
         st.follow(st.height(max_h));
     }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    let then = then.filter(|c| !groups::opens(c));
+    xc.close(win);
     if let Some(c) = then {
         sys::spawn(&c);
     }

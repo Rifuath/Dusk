@@ -20,7 +20,7 @@ use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, RowState, EDGE, FIELD, FOOT, INSET, ROW, TOP};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
-use dusk_core::{groups, sys, Config, Palette, Rgb};
+use dusk_core::{sys, Config, Palette, Rgb};
 use std::process::Command;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::Arc;
@@ -282,7 +282,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
                 // the master password prompt (dusk-pinentry) appears here when locked
                 if !sys::run_ok("rbw", &["unlocked"]) {
                     // it needs the keyboard, so the popup this one was opened from goes now
-                    groups::arrived(&args.kind);
+                    xc.arrived();
                     if !sys::run_ok("rbw", &["unlock"]) {
                         return Ok(()); // cancelled
                     }
@@ -301,7 +301,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Some(e)).is_err() {
                     break;
                 }

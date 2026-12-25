@@ -9,7 +9,7 @@
 
 use crate::emojidata::{self as data, Emoji, Line};
 use dusk_core::x::x11rb::connection::Connection;
-use dusk_core::x::x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+use dusk_core::x::x11rb::protocol::xproto::KeyButMask;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, FieldState, Kit, EDGE, FIELD, FOOT};
 use dusk_core::x::{self, fill_rounded, Font, Key, Keymap, Res, Xc};
@@ -238,7 +238,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
     let half = (VIEW_ROWS / 2.0) as usize;
     let chosen = loop {
         let before = (st.row, st.col, st.scroll, st.query.clone(), st.searching, st.hover);
-        let Some(ev) = k.event(&xc, &keymap, xc.conn.wait_for_event()?) else { continue };
+        let Some(ev) = k.event(&xc, &keymap, xc.wait()?) else { continue };
         match ev {
             Event::Expose(e) if e.count == 0 => draw(&st)?,
             Event::KeyPress(e) => {
@@ -343,8 +343,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &crate::Args) -> Res<()> {
             draw(&st)?;
         }
     };
-    xc.conn.destroy_window(win)?;
-    xc.conn.flush()?;
+    xc.close(win);
     if let Some(i) = chosen {
         let em = &list[i];
         crate::sources::copy_text(&em.e);

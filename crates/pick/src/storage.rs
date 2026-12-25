@@ -14,14 +14,13 @@
 use crate::{place, Args};
 use dusk_core::storage::{self, human, BigFile, Cleaner, Dir, Part, Scan, IN_PARTS};
 use dusk_core::x::x11rb::connection::Connection as _;
-use dusk_core::x::x11rb::protocol::xproto::ConnectionExt as _;
 use dusk_core::x::x11rb::protocol::Event;
 use dusk_core::ui::{self, BtnKind, Kit, RowState, BTN, EDGE, FOOT, INSET, ROW, ROW1, TOP};
 use dusk_core::x::{self, fill_rounded, Key, Keymap, Res, Xc};
 use dusk_core::{trash, Config, Rgb};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 const W: f64 = 780.0;
@@ -117,6 +116,8 @@ enum Entry {
 
 #[derive(Default)]
 struct St {
+    /// There as long as the popup is: what searches in the background stops without it.
+    here: Arc<()>,
     tab: Tab,
     scan: Option<Scan>,
     files_seen: u64,
@@ -248,7 +249,7 @@ impl St {
     fn again(&mut self, tx: &Sender<Msg>) {
         self.busy = Some("Looking".into());
         self.relit(|st| st.cleaners.iter_mut().for_each(|c| c.size = None));
-        look(tx);
+        look(tx, Arc::downgrade(&self.here));
     }
 }
 
@@ -371,7 +372,7 @@ fn files(n: u64) -> String {
 }
 
 /// Look at everything (on threads): the walk of home, and what isn't in it meanwhile.
-fn look(tx: &Sender<Msg>) {
+fn look(tx: &Sender<Msg>, here: Weak<()>) {
     let rest = tx.clone();
     std::thread::spawn(move || {
         for c in storage::cleaners() {
@@ -385,12 +386,13 @@ fn look(tx: &Sender<Msg>) {
     let tx = tx.clone();
     std::thread::spawn(move || {
         let mut last = Instant::now();
-        let mut s = storage::scan(&home(), &mut |n| {
+        let found = storage::scan(&home(), &mut |n| {
             if last.elapsed() > Duration::from_millis(120) {
                 last = Instant::now();
                 let _ = tx.send(Msg::Progress(n));
             }
-        });
+        }, &|| here.strong_count() > 0);
+        let Some(mut s) = found else { return };
         storage::remember(&mut s);
         let parts = storage::parts(&s);
         let _ = tx.send(Msg::Scanned(Box::new(s), parts));
@@ -448,7 +450,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     {
         let (xc, tx) = (xc.clone(), tx.clone());
         std::thread::spawn(move || {
-            while let Ok(e) = xc.conn.wait_for_event() {
+            while let Ok(e) = xc.wait() {
                 if tx.send(Msg::X(e)).is_err() {
                     break;
                 }
@@ -461,7 +463,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         _ => Tab::Clean,
     };
     let mut st = St { tab, cleaners: storage::cleaners(), busy: Some("Looking".into()), disk: space_now(), ..Default::default() };
-    look(&tx);
+    look(&tx, Arc::downgrade(&st.here));
 
     let draw = |st: &St| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
@@ -479,9 +481,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
     loop {
         // copies: only once you look at Big files
         if let (Tab::Big, None, false, Some(s)) = (st.tab, &st.copies, st.comparing || st.busy.is_some(), &st.scan) {
-            let (tx, alike) = (tx.clone(), s.alike.clone());
+            let (tx, alike, here) = (tx.clone(), s.alike.clone(), Arc::downgrade(&st.here));
             st.comparing = true;
-            std::thread::spawn(move || tx.send(Msg::Copies(storage::copies(&alike))));
+            std::thread::spawn(move || tx.send(Msg::Copies(storage::copies(&alike, &|| here.strong_count() > 0))));
             draw(&st)?;
         }
         // the password prompt needs the keyboard and pointer: let go while it's up
@@ -720,8 +722,7 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         follow(&mut st);
         draw(&st)?;
     }
-    let _ = xc.conn.destroy_window(win);
-    let _ = xc.conn.flush();
+    xc.close(win);
     if let Some((how, path)) = open_after {
         // a file: open it; "show": the folder it's in (a folder: itself)
         let target = if how == "show" && !path.is_dir() { path.parent().map(Path::to_path_buf).unwrap_or(path) } else { path };
