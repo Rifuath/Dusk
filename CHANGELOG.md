@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.29.6 | Storage opens in half the time (120 ms on battery, it was 245): it shows itself first and searches your files after. Telling the bar that something changed no longer holds up the popup, so Notifications opens faster (140 ms, it was 195), going to it from Calendar takes 11 to 54 ms, and every switch in Quick settings answers 30 ms sooner |
 | 1.29.5 | Quick settings opens in half the time (180 ms on battery, it was 365) and Sound in 175 ms (it was 250): they ask about Wi-Fi, Bluetooth, the music and the sound devices all at once instead of one after another, while the fonts load. The fonts start loading sooner in every popup |
 | 1.29.4 | A popup opens in its own colour instead of black while its picture is on the way |
 | 1.29.3 | Going from one popup to the next is about ten times faster: 9 to 30 ms on battery, it was 95 to 300 (Notifications and the first visit to Emoji still take longer). The next popup opens in the same program, with its fonts already there, from Ctrl+H and Ctrl+L, a click on a name, the launcher, Super+/ and the Quick settings tiles. Every popup also draws itself once when it opens, not some twenty times, and keeps the texts it has laid out. Storage stops searching when you leave it and gives its memory back, and leaving the Shelf during a move no longer cuts the move off |

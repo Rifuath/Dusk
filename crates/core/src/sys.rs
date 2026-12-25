@@ -440,7 +440,10 @@ pub fn player() -> String {
 /// Ask dusk-bar to re-read Wi-Fi, Bluetooth, brightness and keep-awake right now
 /// (it handles SIGUSR1) instead of at its next slow tick.
 pub fn poke_bar() {
-    let _ = Command::new("pkill").args(["-USR1", "-x", "dusk-bar"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    // started, not waited for: looking through every program takes it 30 ms
+    if let Ok(mut c) = Command::new("pkill").args(["-USR1", "-x", "dusk-bar"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        std::thread::spawn(move || c.wait());
+    }
 }
 
 /// Album art from an MPRIS artUrl, as a file: file:// as it is; http(s) and data: (mpv puts

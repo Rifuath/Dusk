@@ -463,7 +463,6 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         _ => Tab::Clean,
     };
     let mut st = St { tab, cleaners: storage::cleaners(), busy: Some("Looking".into()), disk: space_now(), ..Default::default() };
-    look(&tx, Arc::downgrade(&st.here));
 
     let draw = |st: &St| -> Res<()> {
         let surf = x::new_surface(W as u16, H as u16);
@@ -476,6 +475,8 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args) -> Res<()> {
         Ok(())
     };
     draw(&st)?;
+    // only now: the search takes every core
+    look(&tx, Arc::downgrade(&st.here));
     let mut yielded = false;
     let mut open_after: Option<(&str, PathBuf)> = None;
     loop {
