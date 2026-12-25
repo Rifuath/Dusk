@@ -1,13 +1,13 @@
-//! The gear tones for each step of the volume and the brightness, made here: a few ringing
-//! metal modes and a burst of noise per hit. `at` (0–2, where on the slider) raises the pitch a
-//! little, so going up sounds like going up.
+//! The tones for each step of the volume and the brightness, made here: gears (a few ringing
+//! metal modes and a burst of noise per hit) and a click (only noise). `at` (0–2, where on the
+//! slider) raises the pitch a little, so going up sounds like going up.
 
 use std::f64::consts::TAU;
 
 pub const RATE: u32 = 48_000;
 
 /// The tones Settings offers: (config value, name).
-pub const ALL: [(&str, &str); 3] = [("ratchet", "Ratchet"), ("dial", "Dial"), ("watch", "Watch")];
+pub const ALL: [(&str, &str); 4] = [("ratchet", "Ratchet"), ("dial", "Dial"), ("watch", "Watch"), ("click", "Click")];
 
 /// The volume at which a tone plays at full scale. Louder volumes turn it down to match, so
 /// it's always as loud as here; under it, it can only follow the volume down.
@@ -15,6 +15,8 @@ const LEVEL: f64 = 63.0;
 /// How hard the tone is pressed against its peak. A plain click is one thin spike that laptop
 /// speakers all but swallow; pressed, it's ~7 dB louder at the same peak.
 const DENSE: f64 = 3.0;
+/// The same for the click, which has to stay dry.
+const DENSE_CLICK: f64 = 1.2;
 
 /// One step of the tone `name` ("ratchet" when it isn't one of `ALL`).
 pub fn tick(name: &str, at: f64) -> Vec<f32> {
@@ -29,6 +31,14 @@ pub fn tick(name: &str, at: f64) -> Vec<f32> {
             let v = add(tick.clone(), &tick, 11.0, 0.5);
             add(v, &body, 11.0, 0.4)
         }
+        // a mouse wheel's notch: bright, and gone in 5 ms. Each level has its own noise, so no two
+        // steps in a row are alike
+        "click" => {
+            let mut seed = (0x2545_f491 ^ ((at * 1000.0) as u32).wrapping_mul(0x9e37_79b9)) | 1;
+            let p = 0.98 + 0.04 * at.clamp(0.0, 2.0) + 0.03 * white(&mut seed);
+            let bands = [(9300.0, 11.0, 1.0, 1.0), (7050.0, 11.0, 1.1, 0.55), (3000.0, 9.0, 2.0, 0.36), (1400.0, 2.0, 2.5, 0.16)];
+            bands.iter().fold(vec![], |v, (hz, q, decay, amp)| add(v, &knock(&mut seed, hz * p, *q, *decay), 0.0, *amp))
+        }
         // a steel tooth, then the catch dropping in behind it
         _ => {
             let tooth = hit(34.0, &[(2350.0 * p, 0.9, 5.0), (3720.0 * p, 0.6, 3.6), (5900.0 * p, 0.35, 2.2), (310.0 * p, 0.35, 7.0)], (0.8, 1.2));
@@ -37,7 +47,8 @@ pub fn tick(name: &str, at: f64) -> Vec<f32> {
         }
     };
     let top = v.iter().fold(1e-9, |m: f64, x| m.max(x.abs()));
-    v.iter().map(|x| (0.95 * (DENSE * x / top).tanh() / DENSE.tanh()) as f32).collect()
+    let dense = if name == "click" { DENSE_CLICK } else { DENSE };
+    v.iter().map(|x| (0.95 * (dense * x / top).tanh() / dense.tanh()) as f32).collect()
 }
 
 /// How much to turn a tone down (0–1) so it's equally loud at any volume `pct`. (Volumes are
@@ -61,16 +72,41 @@ fn hit(ms: f64, modes: &[(f64, f64, f64)], (noise, fade): (f64, f64)) -> Vec<f64
         .map(|i| {
             let t = i as f64 / RATE as f64 * 1000.0; // ms
             let ring: f64 = modes.iter().map(|(hz, amp, decay)| amp * (-t / decay).exp() * (TAU * hz * t / 1000.0).sin()).sum();
-            // xorshift: the same noise every time
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            let white = seed as f64 / u32::MAX as f64 * 2.0 - 1.0;
+            let white = white(&mut seed);
             low += 0.55 * (white - low);
             let end = ((n - i) as f64 / (0.004 * RATE as f64)).min(1.0);
             (ring + noise * (-t / fade).exp() * (white - low)) * (1.0 - (-t / 0.3).exp()) * end
         })
         .collect()
+}
+
+/// 14 ms of noise in a band around `hz` (narrower with a higher `q`), decaying in `decay` ms.
+fn knock(seed: &mut u32, hz: f64, q: f64, decay: f64) -> Vec<f64> {
+    let n = (RATE as f64 * 0.014) as usize;
+    let w = TAU * hz / RATE as f64;
+    let width = w.sin() / (2.0 * q);
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    let v: Vec<f64> = (0..n)
+        .map(|i| {
+            let t = i as f64 / RATE as f64 * 1000.0; // ms
+            let x = white(seed) * (-t / decay).exp() * (1.0 - (-t / 0.35).exp());
+            // a band-pass biquad
+            let y = (width * (x - x2) + 2.0 * w.cos() * y1 - (1.0 - width) * y2) / (1.0 + width);
+            (x2, x1, y2, y1) = (x1, x, y1, y);
+            let end = ((n - i) as f64 / (0.003 * RATE as f64)).min(1.0);
+            y * (0.5 - 0.5 * (TAU / 2.0 * end).cos())
+        })
+        .collect();
+    let top = v.iter().fold(1e-9, |m: f64, x| m.max(x.abs()));
+    v.iter().map(|x| x / top).collect()
+}
+
+/// White noise from -1 to 1 (xorshift: the same from the same seed).
+fn white(seed: &mut u32) -> f64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed as f64 / u32::MAX as f64 * 2.0 - 1.0
 }
 
 /// `b` on top of `a`, from `ms` on.
@@ -122,6 +158,7 @@ mod tests {
             }
         }
         assert_ne!(tick("ratchet", 0.5), tick("dial", 0.5));
+        assert_ne!(tick("ratchet", 0.5), tick("click", 0.5));
         assert_eq!(tick("", 0.5), tick("ratchet", 0.5));
     }
 }

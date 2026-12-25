@@ -381,7 +381,7 @@ pub struct PanelsConfig {
     pub osd: bool,
     /// A click for each step of the volume or brightness (keys and sliders).
     pub volume_sound: bool,
-    /// Which gear tone that is: "ratchet", "dial" or "watch".
+    /// Which tone that is: "ratchet", "dial", "watch" or "click".
     pub click_tone: String,
     /// Your own instead: a short sound file (wav, ogg, flac); empty = `click_tone`.
     pub click_sound: String,

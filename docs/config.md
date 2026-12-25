@@ -34,7 +34,7 @@ media_card = true
 notify_volume = 100     # how loud the chime is, 0–100, at any main volume (never louder than it)
 osd = true              # volume / brightness popup
 volume_sound = true     # a tone for each volume / brightness step
-click_tone = "ratchet"  # which one: ratchet, dial, watch
+click_tone = "ratchet"  # which one: ratchet, dial, watch, click
 click_sound = ""        # your own instead (wav, ogg, flac); empty = click_tone
 clipboard = true        # clipboard history (dusk-clip)
 notify_history = true   # notification history (mod+g)

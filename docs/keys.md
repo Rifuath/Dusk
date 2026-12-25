@@ -61,10 +61,10 @@ Volume goes up to **200 %**. It stops once at 100 %, plays two low beeps and sho
 "Press again for over 100 %". Press again within a few seconds to go louder. Above 100 % the
 popup, bar pill and quick settings slider turn peach, because amplifying past 100 % can
 distort or strain your speakers. Every step of the volume (and of the brightness) plays a
-gear tone, a little higher the further up you are, and dragging a slider sounds like a ratchet.
+tone, a little higher the further up you are, and dragging a slider sounds like a ratchet.
 It's equally loud whatever the volume (below about 63 % it gets quieter with it: there's nothing
-left to turn up). Choose Ratchet, Dial or Watch in Settings → Sound → Slider tone, use your own
-short sound file with `click_sound = "~/path/to/click.wav"`, or turn it off with
+left to turn up). Choose Ratchet, Dial, Watch or Click (a mouse wheel) in Settings → Sound →
+Slider tone, use your own short sound file with `click_sound = "~/path/to/click.wav"`, or turn it off with
 `volume_sound = false` (Slider sounds). The keys, scrolling
 on the bar, quick settings and the audio picker all behave this way.
 
