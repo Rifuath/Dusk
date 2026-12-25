@@ -359,12 +359,10 @@ impl Kit {
         x::set(cr, self.p.base);
         let _ = cr.paint();
         // a grouped popup goes on above its own picture, in its line
-        let line = if groups::open().is_some() {
+        let line = groups::open().map_or(0.0, |(g, _)| groups::line(g));
+        if line > 0.0 {
             self.framed.set((w, c));
-            groups::LINE
-        } else {
-            0.0
-        };
+        }
         self.outline(cr, w, -line, h, c);
     }
 
@@ -440,7 +438,7 @@ impl Kit {
                 groups::step(groups::GROUPS[g].popups[to].kinds[0]);
             }
         };
-        let line = groups::LINE as i16;
+        let line = groups::line(g) as i16;
         match &mut ev {
             Event::Expose(e) if e.window == win => {
                 let _ = self.show_line(xc, (g, at));
@@ -450,7 +448,7 @@ impl Kit {
                     let _ = xc.grab(win);
                 }
             }
-            Event::KeyPress(e) => match keymap.lookup(e.detail, e.state) {
+            Event::KeyPress(e) if line > 0 => match keymap.lookup(e.detail, e.state) {
                 (Key::Char('l'), true) => {
                     step((at + 1) % n);
                     return None;
@@ -1168,8 +1166,8 @@ mod tests {
     #[test]
     fn the_line_fits() {
         let k = Kit::with(Palette::theme("mocha", 0.6), "JetBrainsMono Nerd Font 9");
-        let widths: [&[f64]; 5] = [&[520.0, 436.0, 780.0], &[440.0, 460.0, 520.0], &[600.0, 780.0], &[356.0, 440.0, 460.0], &[384.0, 780.0]];
-        let surf = x::new_surface(840, 13 * 110 + 20);
+        let widths: [&[f64]; 5] = [&[520.0, 436.0, 780.0], &[440.0, 460.0, 520.0], &[600.0, 780.0], &[], &[384.0, 780.0]];
+        let surf = x::new_surface(840, 10 * 110 + 20);
         let cr = Context::new(&surf).unwrap();
         x::set(&cr, k.p.surface0);
         let _ = cr.paint();

@@ -348,7 +348,7 @@ pub fn place(xc: &Xc, cfg: &Config, args: &Args, w: u16, h: u16) -> Rect {
     let mon = on();
     // under the bar, with its line
     let under = Rect { h: mon.h.saturating_sub(units(cfg.bar_px()).ceil() as u16), ..mon };
-    fit(under, w as f64 + 12.0, h as f64 + 12.0 + if group.is_some() { groups::LINE } else { 0.0 });
+    fit(under, w as f64 + 12.0, h as f64 + 12.0 + group.map_or(0.0, groups::line));
     let mon = on();
     if let Some(g) = group {
         return spot(g, xc.bar_groups()[g], mon, cfg, w, h);
@@ -387,7 +387,7 @@ fn spot(g: usize, pill: Option<i32>, mon: Rect, cfg: &Config, w: u16, h: u16) ->
         _ => right,
     };
     // its line is above it
-    let line = groups::LINE as i32;
+    let line = groups::line(g) as i32;
     let y = if g == groups::START {
         my + mh / 5
     } else if cfg.bar.position == "bottom" {
@@ -446,7 +446,7 @@ mod tests {
             assert_eq!(at(TODAY, today, &cfg, 460, 364), (6, 77));
             assert_eq!(at(COMPUTER, sys, &cfg, 600, 644), (660, 77));
             assert_eq!(at(COMPUTER, sys, &cfg, 780, 620), (660, 77)); // Storage: the same left edge
-            assert_eq!(at(CONTROLS, status, &cfg, 356, 776), (1558, 77));
+            assert_eq!(at(CONTROLS, status, &cfg, 356, 776), (1558, 41)); // no line
             assert_eq!(at(TIME, clock, &cfg, 780, 520), (1134, 77));
         }
         assert_eq!(at(START, Some(20), &cfg, 520, 400), (700, 252));

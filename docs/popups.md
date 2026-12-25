@@ -17,7 +17,7 @@ mouse. That pill stays lit, with a line under it, until the popup closes:
 
 The line on top of a popup names the others in its group: `Ctrl+L` goes to the next, `Ctrl+H` to the
 one before, or click a name. The next one opens in the same spot. (A narrow popup shows the others as
-icons.)
+icons.) The Controls popups have no such line: each stands by itself, at the same spot.
 
 **One key for all of them:** `mod+slash` shows every popup by group with a letter: press it (`s` for
 storage, `c` for the calendar), or `/` and a few letters of the name. The line at the bottom says the

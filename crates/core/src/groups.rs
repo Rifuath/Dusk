@@ -109,6 +109,11 @@ pub fn find(kind: &str) -> Option<(usize, usize)> {
 /// The height of the line on top of a grouped popup that names the others (`Kit::on_line`).
 pub const LINE: f64 = 36.0;
 
+/// The same for a popup of group `g`: those of Controls share their spot, but each stands by itself.
+pub fn line(g: usize) -> f64 {
+    if g == CONTROLS { 0.0 } else { LINE }
+}
+
 thread_local! {
     static OPEN: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     static STEP: Cell<bool> = const { Cell::new(false) };

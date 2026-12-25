@@ -344,11 +344,8 @@ impl Xc {
 
     /// How much of popup `win` is above its own picture: the line that names its group.
     pub fn line(&self, win: Window) -> i16 {
-        if win == self.grabbed.load(Relaxed) && crate::groups::open().is_some() {
-            crate::groups::LINE as i16
-        } else {
-            0
-        }
+        let group = crate::groups::open().filter(|_| win == self.grabbed.load(Relaxed));
+        group.map_or(0, |(g, _)| crate::groups::line(g) as i16)
     }
 
     /// Move and size a popup; `r` is for its own picture, as `popup` took it.
@@ -364,7 +361,7 @@ impl Xc {
     pub fn popup(&self, r: Rect, title: &str) -> Res<(Window, Gcontext)> {
         let first = self.grabbed.load(Relaxed) == x11rb::NONE;
         let group = crate::groups::open().filter(|_| first);
-        let line = if group.is_some() { crate::groups::LINE as i16 } else { 0 };
+        let line = group.map_or(0, |(g, _)| crate::groups::line(g) as i16);
         let r = with_line(r, line);
         // over the popup it was opened from: no black while it's drawn
         let look = CreateWindowAux::new();
