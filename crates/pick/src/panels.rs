@@ -49,7 +49,8 @@ const KEYS: &[ui::Keys] = &[
 /// The Hijri months under a first day; Shaban and Shawwal need a fourth letter.
 const HIJRI_SHORT: [&str; 12] = ["Muh", "Saf", "Rab", "Rab", "Jum", "Jum", "Raj", "Shab", "Ram", "Shaw", "DhuQ", "DhuH"];
 
-fn panel_h() -> f64 {
+/// (Notifications, the other one in its group, is as high.)
+pub const fn panel_h() -> f64 {
     HEAD_H + TABS + INSET + CAL_H + GAP + WX_H + 4.0 + FOOT
 }
 

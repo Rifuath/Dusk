@@ -1167,7 +1167,7 @@ mod tests {
     #[test]
     fn the_line_fits() {
         let k = Kit::with(Palette::theme("mocha", 0.6), "JetBrainsMono Nerd Font 9");
-        let widths: [&[f64]; 5] = [&[520.0, 436.0, 780.0, 860.0], &[440.0, 460.0, 520.0], &[600.0, 780.0], &[], &[384.0, 780.0]];
+        let widths: [&[f64]; 5] = [&[520.0, 436.0, 780.0, 860.0], &[440.0, 460.0, 520.0], &[600.0, 780.0], &[], &[384.0, 384.0]];
         let surf = x::new_surface(900, 11 * 110 + 20);
         let cr = Context::new(&surf).unwrap();
         x::set(&cr, k.p.surface0);

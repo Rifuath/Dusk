@@ -59,12 +59,14 @@ updates, the apps in the background, screenshot, the eyedropper and power stand 
   Esc closes. Stored only for you in `~/.cache/dusk/clip`; copies that password managers mark as
   secret are never kept. Turn it off in Settings → Night & power.
 - **Notification history** (`mod+g` when no notification is on screen, or the bell in the bar's clock): every notification, including the ones Do-not-disturb
-  kept quiet (marked *missed*), grouped by app with the newest app first, and the highlighted
-  one in full on the right. `j k` move, `Ctrl+d` / `Ctrl+u` half a page, `g` / `G` first and
-  last. Enter or Space goes to that app's window (or copies the text when it has no window), `y`
-  copies. Files you received with LocalSend show as small pictures (other files as their icon), and
-  Enter or **Open the folder** opens where they are; a transfer is one row, and an offer you
-  didn't answer stays as *missed*. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
+  kept quiet (marked *missed*), grouped by app with the newest app first, in one list as big as
+  the Calendar. The lit one opens in its place: a message shows its whole text, a screenshot the
+  picture, and files you received are cards in one row (`h l` or the wheel slide it, a click opens
+  that file). One with nothing more to show stays a row. `j k` move, `Ctrl+d` / `Ctrl+u` half a
+  page, `g` / `G` first and last. The button says what Enter or Space does: **Open the folder**,
+  **Open the picture**, **Go to** the app that sent it, or **Copy the text** when it has no window;
+  `y` always copies. A click opens a row, a second one does the same as Enter. A transfer is one
+  row, and an offer you didn't answer stays as *missed*. `x`, `dd` or Delete dismisses one (`u` brings it back), `D` twice clears them all. `/` searches; Enter keeps
   the results, Esc clears. `q` or Esc closes. The last 200 are kept in `~/.cache/dusk/notes`;
   apps can opt out of history by marking a notification transient. Turn it off in Settings →
   Notifications & sharing.
