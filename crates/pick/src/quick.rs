@@ -284,11 +284,17 @@ struct HsPage {
 
 impl State {
     fn read() -> State {
+        // each of these waits for programs: all at once
+        let wifi = std::thread::spawn(sys::wifi_status);
+        let bt = std::thread::spawn(sys::bluetooth);
+        let bt_bat = std::thread::spawn(sys::bt_connected_battery);
+        let vault = std::thread::spawn(vault_state);
+        let media = media(None);
         let (vol, light) = (dusk_core::volume::get(), sys::brightness());
         State {
-            wifi: sys::wifi_status(),
-            bt: sys::bluetooth(),
-            bt_bat: sys::bt_connected_battery(),
+            wifi: wifi.join().unwrap_or(sys::WifiStatus { enabled: false, ssid: None, signal: 0, wired: false }),
+            bt: bt.join().ok().flatten(),
+            bt_bat: bt_bat.join().ok().flatten(),
             dnd: sys::dnd_file().exists(),
             awake: sys::caffeine_file().exists(),
             night: dusk_core::gamma::night_wanted(&Config::load().night),
@@ -299,7 +305,7 @@ impl State {
             vol_at: Glide::at(vol.map_or(0.0, |v| v.0 as f64)),
             light_at: Glide::at(light.unwrap_or(0) as f64),
             mute_at: Glide::at(vol.is_some_and(|v| v.1) as u8 as f64),
-            media: media(None),
+            media,
             nets: vec![],
             scanning: false,
             devs: vec![],
@@ -311,7 +317,7 @@ impl State {
             gpu: gpu::state(),
             gpu_busy: false,
             send_on: send_running(),
-            vault: vault_state(),
+            vault: vault.join().ok().flatten(),
             msi_laptop: msi::is_msi(),
             msi: msi::state(),
             cpu_temp: msi::state().and_then(|m| m.cpu_temp).or_else(msi::cpu_temp),

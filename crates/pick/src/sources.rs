@@ -439,11 +439,12 @@ pub fn notes_row(cfg: &dusk_core::config::PanelsConfig, p: &Palette) -> Item {
 }
 
 fn audio(p: &Palette) -> Vec<Item> {
-    let dump = std::thread::spawn(|| output("pw-dump", &[]));
+    use dusk_core::sys::ask;
+    let dump = ask("pw-dump", &[]);
+    let sinks = (ask("pactl", &["get-default-sink"]), ask("pactl", &["-f", "json", "list", "sinks"]));
+    let sources = (ask("pactl", &["get-default-source"]), ask("pactl", &["-f", "json", "list", "sources"]));
     let mut out = vec![];
-    for (kind, def_cmd, list_kind) in [("sink", "get-default-sink", "sinks"), ("source", "get-default-source", "sources")] {
-        let def = output("pactl", &[def_cmd]);
-        let json = output("pactl", &["-f", "json", "list", list_kind]);
+    for (kind, def, json) in [("sink", sinks.0(), sinks.1()), ("source", sources.0(), sources.1())] {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         let Some(arr) = v.as_array() else { continue };
         let mut rows = vec![];
@@ -488,7 +489,7 @@ fn audio(p: &Palette) -> Vec<Item> {
             out.extend(rows);
         }
     }
-    let apps = playing(&serde_json::from_str(&dump.join().unwrap_or_default()).unwrap_or_default(), p);
+    let apps = playing(&serde_json::from_str(&dump()).unwrap_or_default(), p);
     if !apps.is_empty() {
         out.splice(0..0, std::iter::once(Item::header("PLAYING", p)).chain(apps));
     }

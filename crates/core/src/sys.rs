@@ -94,6 +94,12 @@ pub fn output(prog: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// `output`, asked in the background: several at once take as long as the slowest.
+pub fn ask(prog: &'static str, args: &'static [&'static str]) -> impl FnOnce() -> String {
+    let t = std::thread::spawn(move || output(prog, args));
+    move || t.join().unwrap_or_default()
+}
+
 /// Run a program, return whether it exited 0.
 pub fn run_ok(prog: &str, args: &[&str]) -> bool {
     Command::new(prog)
@@ -223,17 +229,20 @@ pub struct WifiStatus {
     pub wired: bool,
 }
 
-/// One `nmcli` call; returns current connection state.
+/// The connection now, from three `nmcli` calls at once.
 pub fn wifi_status() -> WifiStatus {
-    let radio = output("nmcli", &["-t", "radio", "wifi"]);
+    let radio = ask("nmcli", &["-t", "radio", "wifi"]);
+    let devices = ask("nmcli", &["-t", "-f", "TYPE,STATE", "device"]);
+    let list = output("nmcli", &["-t", "-f", "ACTIVE,SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"]);
+    let radio = radio();
     let mut st = WifiStatus { enabled: radio.trim() == "enabled", ssid: None, signal: 0, wired: false };
-    for l in output("nmcli", &["-t", "-f", "TYPE,STATE", "device"]).lines() {
+    for l in devices().lines() {
         let f = nmcli_fields(l);
         if f.first().map(|s| s == "ethernet").unwrap_or(false) && f.get(1).map(|s| s == "connected").unwrap_or(false) {
             st.wired = true;
         }
     }
-    for l in output("nmcli", &["-t", "-f", "ACTIVE,SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"]).lines() {
+    for l in list.lines() {
         let f = nmcli_fields(l);
         if f.first().map(|s| s == "yes").unwrap_or(false) {
             st.ssid = f.get(1).cloned();

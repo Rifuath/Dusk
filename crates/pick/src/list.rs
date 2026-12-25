@@ -205,7 +205,9 @@ pub fn run(xc: Xc, cfg: &Config, args: &Args, kind: Kind) -> Res<()> {
     }
 
     // Load fast data synchronously-ish on a thread so the window paints instantly.
-    load_async(&tx, kind, ui.pal.clone(), true);
+    if kind != Kind::Audio {
+        load_async(&tx, kind, ui.pal.clone(), true);
+    }
 
     let terminal = cfg.terminal.clone();
     draw(&xc, win, gc, &mut ui)?;

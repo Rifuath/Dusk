@@ -163,6 +163,8 @@ pub struct Xc {
 
 impl Xc {
     pub fn connect() -> Res<Xc> {
+        // the fonts load on their own from here on, while the rest gets ready
+        pangocairo::FontMap::default();
         let (conn, n) = x11rb::connect(None)?;
         let s = &conn.setup().roots[n];
         let (root, depth, visual, sw, sh) =
