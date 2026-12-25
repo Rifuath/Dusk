@@ -14,7 +14,7 @@ use x11rb::rust_connection::RustConnection;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -62,6 +62,8 @@ static SCALE: AtomicU64 = AtomicU64::new(1f64.to_bits());
 static STILL: AtomicBool = AtomicBool::new(false);
 /// Popups stay open: how high the bar is, in pixels, below 0 when it's at the bottom. 0: they don't.
 static KEEP: AtomicI32 = AtomicI32::new(0);
+/// What a popup is filled with until it's drawn (0xRRGGBB).
+static FILL: AtomicU32 = AtomicU32::new(0);
 
 /// Follow Settings › Comfort from here on: the size, the motion, what a click outside does.
 /// Programs that don't ask for it (Settings, the lock screen, the apps) stay as they are.
@@ -70,6 +72,8 @@ pub fn comfort(cfg: &Config) {
     STILL.store(cfg.comfort.less_motion, Relaxed);
     let bar = if cfg.bar.position == "bottom" { -cfg.bar_px() } else { cfg.bar_px() };
     KEEP.store(if cfg.comfort.keep_open { bar } else { 0 }, Relaxed);
+    let Rgb(r, g, b) = cfg.palette().base;
+    FILL.store(u32::from_be_bytes([0, r, g, b]), Relaxed);
 }
 
 pub fn scale() -> f64 {
@@ -386,7 +390,7 @@ impl Xc {
         // over the popup it was opened from: no black while it's drawn
         let look = CreateWindowAux::new();
         let stepping = BEFORE.with_borrow(|b| b.is_some());
-        let look = if stepping { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(0) };
+        let look = if stepping { look.background_pixmap(x11rb::NONE) } else { look.background_pixel(FILL.load(Relaxed)) };
         let win = self.conn.generate_id()?;
         self.conn.create_window(
             self.depth,

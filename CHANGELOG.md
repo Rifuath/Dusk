@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.29.4 | A popup opens in its own colour instead of black while its picture is on the way |
 | 1.29.3 | Going from one popup to the next is about ten times faster: 9 to 30 ms on battery, it was 95 to 300 (Notifications and the first visit to Emoji still take longer). The next popup opens in the same program, with its fonts already there, from Ctrl+H and Ctrl+L, a click on a name, the launcher, Super+/ and the Quick settings tiles. Every popup also draws itself once when it opens, not some twenty times, and keeps the texts it has laid out. Storage stops searching when you leave it and gives its memory back, and leaving the Shelf during a move no longer cuts the move off |
 | 1.29.2 | The window switcher is on its own again: it’s out of the launcher’s line (Ctrl+L goes from Apps to Clipboard) and opens in the middle of the screen your pointer is on. The launcher and Super+/ still find it by name, and from there it stays open until you choose |
 | 1.29.1 | Quick settings, Sound, LocalSend and Passwords stand by themselves again: no line on top with the others’ names, and Ctrl+H and Ctrl+L don’t go from one to the next. They open at the same spot, under the right end of the bar |
