@@ -4,6 +4,7 @@ What changed in each version of Dusk, newest first.
 
 | Version | What changed |
 |---|---|
+| 1.31.1 | Bluetooth earbuds and speakers you pair from Dusk stay paired. The pairing was never saved, so they were forgotten as soon as they disconnected and had to be paired again |
 | 1.31.0 | A fourth slider tone, Click: the short, bright tick of a mouse wheel for each step of the volume and the brightness, a little different at every level (Settings → Sound → Slider tone) |
 | 1.30.0 | Notifications is one list as big as the Calendar, so going between the two moves nothing. The lit one opens in its place: a message shows its whole text, a screenshot its picture, and files you received are cards in one row (h, l or the wheel slide it, a click opens that file). Its button says what Enter does: Open the folder, Open the picture, Go to the app, or Copy the text. A click now opens a notification, and a second click does what Enter does |
 | 1.29.6 | Storage opens in half the time (120 ms on battery, it was 245): it shows itself first and searches your files after. Telling the bar that something changed no longer holds up the popup, so Notifications opens faster (140 ms, it was 195), going to it from Calendar takes 11 to 54 ms, and every switch in Quick settings answers 30 ms sooner |

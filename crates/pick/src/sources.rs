@@ -167,6 +167,8 @@ pub fn activate(k: Kind, it: &Item, cfg_terminal: &str) -> Outcome {
                 return result(run_ok("bluetoothctl", &["disconnect", &it.id]), "Disconnected", "Could not disconnect");
             }
             if it.extra != "paired" {
+                // without this BlueZ pairs but doesn't save the key, so it's gone at the next disconnect
+                run_ok("bluetoothctl", &["pairable", "on"]);
                 if !run_ok("bluetoothctl", &["--timeout", "20", "pair", &it.id]) {
                     return Outcome::Status("Pairing failed — is the device in pairing mode?".into());
                 }
